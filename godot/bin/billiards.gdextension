@@ -1,0 +1,11 @@
+[configuration]
+
+entry_symbol = "billiards_gdext_init"
+compatibility_minimum = "4.7"
+
+[libraries]
+
+macos.debug.arm64 = "res://bin/libbilliards_gdext.macos.arm64.dylib"
+macos.release.arm64 = "res://bin/libbilliards_gdext.macos.arm64.dylib"
+macos.debug = "res://bin/libbilliards_gdext.macos.arm64.dylib"
+macos.release = "res://bin/libbilliards_gdext.macos.arm64.dylib"

@@ -1,0 +1,9 @@
+build/
+godot/.godot/
+godot/bin/*.dylib
+godot/bin/*.so
+godot/bin/*.dll
+.DS_Store
+.env
+.env.*
+

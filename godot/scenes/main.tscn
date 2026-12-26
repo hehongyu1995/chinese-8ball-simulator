@@ -1,0 +1,112 @@
+[gd_scene load_steps=18 format=3 uid="uid://c8b_main_scene"]
+
+[ext_resource type="Script" path="res://scripts/presentation/main.gd" id="1_main"]
+[ext_resource type="Script" path="res://scripts/presentation/table_builder.gd" id="2_table"]
+[ext_resource type="Script" path="res://scripts/presentation/ball_manager.gd" id="3_balls"]
+[ext_resource type="Script" path="res://scripts/presentation/cue_visual.gd" id="4_cue"]
+[ext_resource type="Script" path="res://scripts/training/aim_assist.gd" id="5_assist"]
+[ext_resource type="Script" path="res://scripts/presentation/camera_rig.gd" id="6_cam"]
+[ext_resource type="Script" path="res://scripts/presentation/hud_controller.gd" id="7_hud"]
+[ext_resource type="Script" path="res://scripts/presentation/procedural_audio.gd" id="8_audio"]
+[ext_resource type="Script" path="res://scripts/training/sand_table_overlay.gd" id="9_sand"]
+[ext_resource type="Script" path="res://scripts/presentation/menu_controller.gd" id="10_menu"]
+[ext_resource type="Script" path="res://scripts/presentation/vfx_manager.gd" id="11_vfx"]
+[ext_resource type="Script" path="res://scripts/presentation/graphics_manager.gd" id="12_gfx"]
+[ext_resource type="Script" path="res://scripts/presentation/settings_menu.gd" id="13_settings"]
+[ext_resource type="Script" path="res://scripts/presentation/voice_manager.gd" id="14_voice"]
+
+[sub_resource type="ProceduralSkyMaterial" id="SkyMat_room"]
+sky_top_color = Color(0.04, 0.06, 0.09, 1)
+sky_horizon_color = Color(0.11, 0.14, 0.19, 1)
+ground_bottom_color = Color(0.03, 0.04, 0.05, 1)
+ground_horizon_color = Color(0.08, 0.10, 0.13, 1)
+
+[sub_resource type="Sky" id="Sky_room"]
+sky_material = SubResource("SkyMat_room")
+
+[sub_resource type="Environment" id="Env_room"]
+background_mode = 2
+sky = SubResource("Sky_room")
+ambient_light_source = 2
+ambient_light_color = Color(0.72, 0.78, 0.86, 1)
+ambient_light_energy = 0.24
+tonemap_mode = 4
+tonemap_exposure = 1.04
+ssr_enabled = true
+ssr_max_steps = 48
+ssr_fade_in = 0.15
+ssr_fade_out = 1.8
+ssr_depth_tolerance = 0.08
+ssao_enabled = true
+ssao_radius = 0.22
+ssao_intensity = 1.35
+ssao_power = 1.6
+ssao_detail = 0.65
+ssil_enabled = true
+ssil_radius = 0.7
+ssil_intensity = 0.55
+ssil_normal_rejection = 1.0
+glow_enabled = true
+glow_normalized = true
+glow_intensity = 0.32
+glow_bloom = 0.08
+glow_blend_mode = 1
+glow_hdr_threshold = 1.15
+adjustment_enabled = true
+adjustment_contrast = 1.05
+adjustment_saturation = 1.04
+
+[node name="Main" type="Node3D"]
+script = ExtResource("1_main")
+
+[node name="WorldEnvironment" type="WorldEnvironment" parent="."]
+environment = SubResource("Env_room")
+
+[node name="FillLight" type="DirectionalLight3D" parent="."]
+transform = Transform3D(0.866025, -0.353553, 0.353553, 0, 0.707107, 0.707107, -0.5, -0.612372, 0.612372, 2, 3.5, 2)
+light_color = Color(0.82, 0.90, 1, 1)
+light_energy = 0.30
+shadow_enabled = false
+
+[node name="TableBuilder" type="Node3D" parent="."]
+script = ExtResource("2_table")
+
+[node name="BallManager" type="Node3D" parent="."]
+script = ExtResource("3_balls")
+
+[node name="CueVisual" type="Node3D" parent="."]
+script = ExtResource("4_cue")
+
+[node name="AimAssist" type="Node3D" parent="."]
+script = ExtResource("5_assist")
+
+[node name="SandTableOverlay" type="Node3D" parent="."]
+script = ExtResource("9_sand")
+
+[node name="VfxManager" type="Node3D" parent="."]
+script = ExtResource("11_vfx")
+
+[node name="CameraRig" type="Camera3D" parent="."]
+current = true
+fov = 48.0
+near = 0.05
+far = 40.0
+script = ExtResource("6_cam")
+
+[node name="HudController" type="CanvasLayer" parent="."]
+script = ExtResource("7_hud")
+
+[node name="MenuController" type="CanvasLayer" parent="."]
+script = ExtResource("10_menu")
+
+[node name="SettingsMenu" type="CanvasLayer" parent="."]
+script = ExtResource("13_settings")
+
+[node name="ProceduralAudio" type="Node" parent="."]
+script = ExtResource("8_audio")
+
+[node name="VoiceManager" type="Node" parent="."]
+script = ExtResource("14_voice")
+
+[node name="GraphicsManager" type="Node" parent="."]
+script = ExtResource("12_gfx")

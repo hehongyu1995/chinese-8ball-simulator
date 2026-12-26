@@ -1,0 +1,709 @@
+class_name MenuController
+extends CanvasLayer
+
+## 4K/HiDPI-ready UI layer hosting Main Menu, 4-Tier 15-Stage Roadmap,
+## bottom-docked Sand-Table Briefing Panel, and Result/Coach Review Modal.
+
+signal enter_free_play_requested()
+signal open_stage_select_requested()
+signal back_to_main_menu_requested()
+signal stage_selected(stage_index: int)
+signal coach_guided_requested()
+signal solo_start_requested()
+signal retry_stage_requested()
+signal next_stage_requested()
+signal open_settings_requested()
+signal replay_briefing_voice_requested()
+
+var _ui_font: Font = null
+var _root: Control = null
+var _main_menu_view: Control = null
+var _stage_select_view: Control = null
+var _briefing_view: Control = null
+var _result_view: Control = null
+
+var _tier_filter: String = "all"
+var _cached_stages: Array = []
+var _cached_store: ProgressStore = null
+var _current_stage_idx: int = -1
+
+# Dynamic widgets updated on open
+var _hero_progress_lbl: Label = null
+var _stage_summary_lbl: Label = null
+var _stage_grid: GridContainer = null
+var _tier_buttons: Dictionary = {}
+
+var _brief_badge_lbl: Label = null
+var _brief_stars_lbl: Label = null
+var _brief_story_lbl: Label = null
+var _brief_tactical_lbl: Label = null
+var _brief_recipe_lbl: Label = null
+
+var _res_title_lbl: Label = null
+var _res_stars_lbl: Label = null
+var _res_checklist_box: VBoxContainer = null
+var _res_feedback_lbl: Label = null
+var _res_btn_row: HBoxContainer = null
+
+
+func _init() -> void:
+	layer = 10
+
+
+func _ready() -> void:
+	_ui_font = _create_cjk_font()
+	_root = Control.new()
+	_root.name = "MenuRoot"
+	_root.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	_root.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	add_child(_root)
+
+	_build_main_menu()
+	_build_stage_select()
+	_build_sand_table_brief()
+	_build_result_modal()
+	hide_all()
+
+
+func hide_all() -> void:
+	if _main_menu_view != null:
+		_main_menu_view.visible = false
+	if _stage_select_view != null:
+		_stage_select_view.visible = false
+	if _briefing_view != null:
+		_briefing_view.visible = false
+	if _result_view != null:
+		_result_view.visible = false
+
+
+func is_main_menu_visible() -> bool:
+	return _main_menu_view != null and _main_menu_view.visible
+
+
+func is_stage_select_visible() -> bool:
+	return _stage_select_view != null and _stage_select_view.visible
+
+
+func is_briefing_visible() -> bool:
+	return _briefing_view != null and _briefing_view.visible
+
+
+func is_result_visible() -> bool:
+	return _result_view != null and _result_view.visible
+
+
+func show_main_menu(progress_summary: Dictionary) -> void:
+	hide_all()
+	var comp := int(progress_summary.get("completed_count", 0))
+	var tot := int(progress_summary.get("total_stages", 15))
+	var stars := int(progress_summary.get("total_stars", 0))
+	var max_s := int(progress_summary.get("max_stars", 45))
+	if _hero_progress_lbl != null:
+		_hero_progress_lbl.text = "已完成 %d / %d 关   ★ %d / %d" % [comp, tot, stars, max_s]
+	if _main_menu_view != null:
+		_main_menu_view.visible = true
+
+
+func show_stage_select(stages: Array, store: ProgressStore) -> void:
+	hide_all()
+	_cached_stages = stages
+	_cached_store = store
+	_tier_filter = "all"
+	_rebuild_stage_grid()
+	if _stage_select_view != null:
+		_stage_select_view.visible = true
+
+
+func show_sand_table_brief(stage: Dictionary, best_stars: int) -> void:
+	hide_all()
+	_current_stage_idx = int(stage.get("index", 0))
+	if _brief_badge_lbl != null:
+		_brief_badge_lbl.text = "%s · %s %s" % [
+			str(stage.get("tier_label", "")),
+			str(stage.get("id", "")),
+			str(stage.get("title", "")),
+		]
+	if _brief_stars_lbl != null:
+		_brief_stars_lbl.text = _format_stars(best_stars)
+	var story := str(stage.get("story_hook", ""))
+	if _brief_story_lbl != null:
+		_brief_story_lbl.visible = not story.is_empty()
+		_brief_story_lbl.text = story
+	if _brief_tactical_lbl != null:
+		_brief_tactical_lbl.text = str(stage.get("tactical_analysis", ""))
+	if _brief_recipe_lbl != null:
+		_brief_recipe_lbl.text = str(stage.get("coach_recipe", ""))
+	if _briefing_view != null:
+		_briefing_view.visible = true
+
+
+func show_stage_result(stage: Dictionary, eval_res: Dictionary, has_next: bool) -> void:
+	hide_all()
+	var outcome := str(eval_res.get("outcome", "failed"))
+	var passed := (outcome == "passed")
+	var stars := int(eval_res.get("stars", 0))
+
+	if _res_title_lbl != null:
+		_res_title_lbl.text = ("挑战成功！· %s %s" % [str(stage.get("id", "")), str(stage.get("title", ""))]) if passed else ("差一点！再试一杆 · %s" % str(stage.get("id", "")))
+		_res_title_lbl.add_theme_color_override("font_color", Color(0.32, 0.96, 0.68) if passed else Color(1.0, 0.72, 0.34))
+	if _res_stars_lbl != null:
+		_res_stars_lbl.text = _format_stars(stars) if passed else "☆☆☆"
+		_res_stars_lbl.add_theme_color_override("font_color", Color(1.0, 0.84, 0.24) if passed else Color(0.45, 0.50, 0.56))
+
+	if _res_checklist_box != null:
+		for ch in _res_checklist_box.get_children():
+			ch.queue_free()
+		var checks: Array = eval_res.get("checklist", [])
+		for c_var in checks:
+			if c_var is Dictionary:
+				var c := c_var as Dictionary
+				var ok := bool(c.get("ok", false))
+				var prefix := "✓ " if ok else "✗ "
+				var col := Color(0.38, 0.95, 0.65) if ok else Color(1.0, 0.45, 0.42)
+				_res_checklist_box.add_child(_make_label(prefix + str(c.get("text", "")), 14, col))
+
+	if _res_feedback_lbl != null:
+		_res_feedback_lbl.text = str(eval_res.get("coach_feedback", ""))
+
+	if _res_btn_row != null:
+		for ch in _res_btn_row.get_children():
+			ch.queue_free()
+		if passed:
+			if has_next:
+				_res_btn_row.add_child(_make_accent_button("下一关 →", Color(0.14, 0.58, 0.42), func() -> void: next_stage_requested.emit()))
+			_res_btn_row.add_child(_make_std_button("重打刷三星 (R)", func() -> void: retry_stage_requested.emit()))
+			_res_btn_row.add_child(_make_std_button("看教练示范", func() -> void: coach_guided_requested.emit()))
+			_res_btn_row.add_child(_make_std_button("课程目录", func() -> void: open_stage_select_requested.emit()))
+		else:
+			_res_btn_row.add_child(_make_accent_button("再来一杆 (R)", Color(0.16, 0.52, 0.72), func() -> void: retry_stage_requested.emit()))
+			_res_btn_row.add_child(_make_accent_button("教练带我打", Color(0.68, 0.48, 0.14), func() -> void: coach_guided_requested.emit()))
+			_res_btn_row.add_child(_make_std_button("课程目录", func() -> void: open_stage_select_requested.emit()))
+
+	if _result_view != null:
+		_result_view.visible = true
+
+
+func _build_main_menu() -> void:
+	_main_menu_view = Control.new()
+	_main_menu_view.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	_main_menu_view.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_root.add_child(_main_menu_view)
+
+	# Subtle radial vignette dark scrim so the live orbiting Xingpai table gleams behind crisp typography.
+	var scrim := ColorRect.new()
+	scrim.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	scrim.color = Color(0.02, 0.035, 0.055, 0.42)
+	scrim.mouse_filter = Control.MOUSE_FILTER_STOP
+	_main_menu_view.add_child(scrim)
+
+	var center := CenterContainer.new()
+	center.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	center.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_main_menu_view.add_child(center)
+
+	var vbox := VBoxContainer.new()
+	vbox.alignment = BoxContainer.ALIGNMENT_CENTER
+	vbox.add_theme_constant_override("separation", 20)
+	center.add_child(vbox)
+
+	# Title block.
+	var title_box := VBoxContainer.new()
+	title_box.alignment = BoxContainer.ALIGNMENT_CENTER
+	title_box.add_theme_constant_override("separation", 8)
+	vbox.add_child(title_box)
+
+	var title := _make_label("中式八球物理学院", 46, Color(0.97, 0.98, 1.0))
+	title.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	title_box.add_child(title)
+
+	var sub := _make_label("高拟真 C++20 物理引擎 · 星牌圆弧袋口 · 15 关进阶课程", 17, Color(0.76, 0.88, 0.94))
+	sub.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	title_box.add_child(sub)
+
+	# Two prominent dark-glass mode cards.
+	var cards_row := HBoxContainer.new()
+	cards_row.alignment = BoxContainer.ALIGNMENT_CENTER
+	cards_row.add_theme_constant_override("separation", 28)
+	vbox.add_child(cards_row)
+
+	# Card 1: Academy Challenges.
+	var card_ch := _make_glass_panel(Color(0.048, 0.078, 0.112, 0.90), Color(0.28, 0.84, 0.72, 0.65), 14, 24)
+	card_ch.custom_minimum_size = Vector2(360, 224)
+	cards_row.add_child(card_ch)
+	var ch_v := VBoxContainer.new()
+	ch_v.add_theme_constant_override("separation", 12)
+	card_ch.add_child(ch_v)
+	ch_v.add_child(_make_label("🎯 单球教学挑战（含传奇名局）", 21, Color(0.98, 0.99, 1.0)))
+	var ch_desc := _make_label("初级基本杆法 · 吃库加塞 · 贴库抬杆\n翻袋组合 · 三大经典中式八球绝杀名场面", 14, Color(0.76, 0.86, 0.92))
+	ch_desc.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	ch_v.add_child(ch_desc)
+	_hero_progress_lbl = _make_label("已完成 0 / 15 关   ★ 0 / 45", 16, Color(1.0, 0.84, 0.28))
+	ch_v.add_child(_hero_progress_lbl)
+	var spacer1 := Control.new()
+	spacer1.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	ch_v.add_child(spacer1)
+	var btn_ch := _make_accent_button("进入课程路线", Color(0.14, 0.58, 0.44), func() -> void: open_stage_select_requested.emit())
+	btn_ch.custom_minimum_size = Vector2(0, 44)
+	ch_v.add_child(btn_ch)
+
+	# Card 2: Free Play.
+	var card_fp := _make_glass_panel(Color(0.048, 0.078, 0.112, 0.90), Color(0.32, 0.68, 0.94, 0.65), 14, 24)
+	card_fp.custom_minimum_size = Vector2(360, 224)
+	cards_row.add_child(card_fp)
+	var fp_v := VBoxContainer.new()
+	fp_v.add_theme_constant_override("separation", 12)
+	card_fp.add_child(fp_v)
+	fp_v.add_child(_make_label("🎱 自由练球模式", 21, Color(0.98, 0.99, 1.0)))
+	var fp_desc := _make_label("16 球标准开球阵 / 切球与加塞练习\n双球沙盒 / 自由摆球 / 慢放复盘", 14, Color(0.76, 0.86, 0.92))
+	fp_desc.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	fp_v.add_child(fp_desc)
+	fp_v.add_child(_make_label("完全自由物理沙盒 · 实时预览轨迹", 15, Color(0.46, 0.86, 1.0)))
+	var spacer2 := Control.new()
+	spacer2.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	fp_v.add_child(spacer2)
+	var btn_fp := _make_accent_button("进入自由练球", Color(0.16, 0.46, 0.72), func() -> void: enter_free_play_requested.emit())
+	btn_fp.custom_minimum_size = Vector2(0, 44)
+	fp_v.add_child(btn_fp)
+
+	# Sleek graphics & audio settings entry directly below the two mode cards.
+	var util_row := HBoxContainer.new()
+	util_row.alignment = BoxContainer.ALIGNMENT_CENTER
+	vbox.add_child(util_row)
+	var btn_settings := _make_accent_button("⚙ 图形与系统设置 (F10)", Color(0.11, 0.17, 0.24), func() -> void: open_settings_requested.emit())
+	btn_settings.custom_minimum_size = Vector2(246, 40)
+	util_row.add_child(btn_settings)
+
+
+func _build_stage_select() -> void:
+	_stage_select_view = Control.new()
+	_stage_select_view.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	_stage_select_view.mouse_filter = Control.MOUSE_FILTER_STOP
+	_root.add_child(_stage_select_view)
+
+	var bg := ColorRect.new()
+	bg.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	bg.color = Color(0.025, 0.042, 0.068, 0.82)
+	bg.mouse_filter = Control.MOUSE_FILTER_STOP
+	_stage_select_view.add_child(bg)
+
+	var margin := MarginContainer.new()
+	margin.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	margin.add_theme_constant_override("margin_left", 42)
+	margin.add_theme_constant_override("margin_right", 42)
+	margin.add_theme_constant_override("margin_top", 28)
+	margin.add_theme_constant_override("margin_bottom", 26)
+	_stage_select_view.add_child(margin)
+
+	var vbox := VBoxContainer.new()
+	vbox.add_theme_constant_override("separation", 14)
+	margin.add_child(vbox)
+
+	# Top bar.
+	var top_bar := HBoxContainer.new()
+	top_bar.add_theme_constant_override("separation", 16)
+	vbox.add_child(top_bar)
+
+	var title := _make_label("15 关进阶课程目录（全关卡已解锁）", 26, Color(0.96, 0.98, 1.0))
+	top_bar.add_child(title)
+	var sp := Control.new()
+	sp.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	top_bar.add_child(sp)
+	_stage_summary_lbl = _make_label("已完成 0/15 · ★ 0/45", 17, Color(1.0, 0.84, 0.28))
+	top_bar.add_child(_stage_summary_lbl)
+	top_bar.add_child(_make_std_button("返回主菜单", func() -> void: back_to_main_menu_requested.emit()))
+
+	# Tier filter tabs.
+	var tabs := HBoxContainer.new()
+	tabs.add_theme_constant_override("separation", 8)
+	vbox.add_child(tabs)
+	var tier_defs := [
+		["all", "全部 15 关"],
+		["beginner", "🟢 初级 (L1-L4)"],
+		["intermediate", "🟡 中级 (L5-L8)"],
+		["advanced", "🔴 高级 (L9-L12)"],
+		["legendary", "🏆 传奇名局 (H1-H3)"],
+	]
+	for td in tier_defs:
+		var tkey: String = td[0]
+		var btn := _make_std_button(td[1], func() -> void:
+			_tier_filter = tkey
+			_rebuild_stage_grid()
+		)
+		btn.custom_minimum_size = Vector2(138, 34)
+		_tier_buttons[tkey] = btn
+		tabs.add_child(btn)
+
+	# Compact scrollable 5-column card grid (fits all 15 cards inside 1440×810 cleanly!).
+	var scroll := ScrollContainer.new()
+	scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	vbox.add_child(scroll)
+
+	_stage_grid = GridContainer.new()
+	_stage_grid.columns = 5
+	_stage_grid.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_stage_grid.add_theme_constant_override("h_separation", 12)
+	_stage_grid.add_theme_constant_override("v_separation", 12)
+	scroll.add_child(_stage_grid)
+
+
+func _rebuild_stage_grid() -> void:
+	if _stage_grid == null:
+		return
+	for ch in _stage_grid.get_children():
+		ch.queue_free()
+
+	for tkey in _tier_buttons.keys():
+		var b: Button = _tier_buttons[tkey]
+		var style := StyleBoxFlat.new()
+		if tkey == _tier_filter:
+			style.bg_color = Color(0.16, 0.52, 0.46, 0.96)
+			style.border_color = Color(0.36, 0.96, 0.78, 0.90)
+		else:
+			style.bg_color = Color(0.09, 0.13, 0.18, 0.88)
+			style.border_color = Color(0.28, 0.42, 0.52, 0.55)
+		style.set_border_width_all(1)
+		style.set_corner_radius_all(7)
+		b.add_theme_stylebox_override("normal", style)
+
+	var total := _cached_stages.size()
+	if _cached_store != null and _stage_summary_lbl != null:
+		var sm := _cached_store.get_summary(total)
+		_stage_summary_lbl.text = "已完成 %d/%d · ★ %d/%d" % [
+			int(sm["completed_count"]),
+			int(sm["total_stages"]),
+			int(sm["total_stars"]),
+			int(sm["max_stars"]),
+		]
+
+	# Highlight first uncompleted stage as "推荐下一关".
+	var recommended_id := ""
+	if _cached_store != null:
+		for st_var in _cached_stages:
+			var st := st_var as Dictionary
+			var sid := str(st.get("id", ""))
+			if _cached_store.get_stage_stars(sid) == 0:
+				recommended_id = sid
+				break
+
+	for st_var in _cached_stages:
+		var st := st_var as Dictionary
+		var tier := str(st.get("tier", "beginner"))
+		if _tier_filter != "all" and tier != _tier_filter:
+			continue
+		var sid := str(st.get("id", ""))
+		var sidx := int(st.get("index", 0))
+		var stars := _cached_store.get_stage_stars(sid) if _cached_store != null else 0
+		var is_rec := (sid == recommended_id)
+		_stage_grid.add_child(_make_stage_card(st, sidx, stars, is_rec))
+
+
+func _make_stage_card(stage: Dictionary, stage_idx: int, stars: int, is_recommended: bool) -> Button:
+	var tier := str(stage.get("tier", "beginner"))
+	var accent := Color(0.28, 0.86, 0.54)
+	match tier:
+		"intermediate":
+			accent = Color(0.96, 0.78, 0.24)
+		"advanced":
+			accent = Color(0.96, 0.36, 0.34)
+		"legendary":
+			accent = Color(1.0, 0.74, 0.18)
+
+	var btn := Button.new()
+	btn.custom_minimum_size = Vector2(246, 178)
+	btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	btn.focus_mode = Control.FOCUS_NONE
+	btn.mouse_filter = Control.MOUSE_FILTER_STOP
+	btn.pressed.connect(func() -> void: stage_selected.emit(stage_idx))
+
+	var normal := StyleBoxFlat.new()
+	normal.bg_color = Color(0.055, 0.088, 0.125, 0.92) if tier != "legendary" else Color(0.095, 0.075, 0.048, 0.94)
+	normal.border_color = Color(0.32, 0.98, 0.82, 0.95) if is_recommended else Color(accent.r, accent.g, accent.b, 0.55)
+	normal.set_border_width_all(2 if is_recommended else 1)
+	normal.set_corner_radius_all(10)
+	normal.set_content_margin_all(12)
+	btn.add_theme_stylebox_override("normal", normal)
+
+	var hover := normal.duplicate() as StyleBoxFlat
+	hover.bg_color = normal.bg_color.lightened(0.08)
+	hover.border_color = Color(accent.r, accent.g, accent.b, 0.95)
+	btn.add_theme_stylebox_override("hover", hover)
+	btn.add_theme_stylebox_override("pressed", hover)
+
+	var inner := VBoxContainer.new()
+	inner.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	inner.offset_left = 12
+	inner.offset_top = 10
+	inner.offset_right = -12
+	inner.offset_bottom = -10
+	inner.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	inner.add_theme_constant_override("separation", 5)
+	btn.add_child(inner)
+
+	var top_r := HBoxContainer.new()
+	top_r.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	inner.add_child(top_r)
+
+	var code_lbl := _make_label(str(stage.get("id", "")), 18, accent)
+	top_r.add_child(code_lbl)
+	var sp := Control.new()
+	sp.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	sp.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	top_r.add_child(sp)
+	var st_lbl := _make_label(_format_stars(stars), 16, Color(1.0, 0.84, 0.24) if stars > 0 else Color(0.42, 0.48, 0.54))
+	top_r.add_child(st_lbl)
+
+	var title_lbl := _make_label(str(stage.get("title", "")), 15, Color(0.95, 0.97, 1.0))
+	title_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	inner.add_child(title_lbl)
+
+	var tag_lbl := _make_label(str(stage.get("skill_tag", "")), 12, Color(0.72, 0.84, 0.92))
+	tag_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	inner.add_child(tag_lbl)
+
+	var vsp := Control.new()
+	vsp.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	vsp.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	inner.add_child(vsp)
+
+	if is_recommended:
+		var rec := _make_label("★ 推荐下一关", 12, Color(0.32, 0.98, 0.82))
+		inner.add_child(rec)
+	elif tier == "legendary":
+		var leg := _make_label("🏆 传奇名局复刻", 12, Color(1.0, 0.80, 0.26))
+		inner.add_child(leg)
+	else:
+		inner.add_child(_make_label("点击进入沙盘", 12, Color(0.58, 0.72, 0.82)))
+
+	return btn
+
+
+func _build_sand_table_brief() -> void:
+	_briefing_view = Control.new()
+	_briefing_view.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	_briefing_view.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_root.add_child(_briefing_view)
+
+	# Docked cleanly along the bottom edge so the ENTIRE central 3D table stays unobstructed!
+	var dock := _make_glass_panel(Color(0.042, 0.068, 0.098, 0.93), Color(0.30, 0.78, 0.88, 0.65), 12, 16)
+	dock.anchor_left = 0.5
+	dock.anchor_right = 0.5
+	dock.anchor_top = 1.0
+	dock.anchor_bottom = 1.0
+	dock.grow_vertical = Control.GROW_DIRECTION_BEGIN
+	dock.offset_left = -590
+	dock.offset_right = 590
+	dock.offset_top = -172
+	dock.offset_bottom = -14
+	_briefing_view.add_child(dock)
+
+	var hbox := HBoxContainer.new()
+	hbox.add_theme_constant_override("separation", 20)
+	dock.add_child(hbox)
+
+	# Left text briefing column.
+	var text_col := VBoxContainer.new()
+	text_col.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	text_col.add_theme_constant_override("separation", 5)
+	hbox.add_child(text_col)
+
+	var hdr_row := HBoxContainer.new()
+	hdr_row.add_theme_constant_override("separation", 12)
+	text_col.add_child(hdr_row)
+	_brief_badge_lbl = _make_label("", 18, Color(0.98, 0.99, 1.0))
+	hdr_row.add_child(_brief_badge_lbl)
+	_brief_stars_lbl = _make_label("☆☆☆", 16, Color(1.0, 0.84, 0.24))
+	hdr_row.add_child(_brief_stars_lbl)
+	var hdr_sp := Control.new()
+	hdr_sp.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	hdr_sp.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	hdr_row.add_child(hdr_sp)
+	var btn_replay_voice := _make_std_button("🔊 重听讲解", func() -> void: replay_briefing_voice_requested.emit())
+	btn_replay_voice.add_theme_font_size_override("font_size", 12)
+	btn_replay_voice.add_theme_color_override("font_color", Color(0.92, 0.98, 1.0))
+	var rv_style := StyleBoxFlat.new()
+	rv_style.bg_color = Color(0.10, 0.28, 0.38, 0.94)
+	rv_style.border_color = Color(0.36, 0.82, 0.96, 0.72)
+	rv_style.set_border_width_all(1)
+	rv_style.set_corner_radius_all(7)
+	rv_style.content_margin_left = 10
+	rv_style.content_margin_right = 10
+	rv_style.content_margin_top = 4
+	rv_style.content_margin_bottom = 4
+	btn_replay_voice.add_theme_stylebox_override("normal", rv_style)
+	var rv_hover := rv_style.duplicate() as StyleBoxFlat
+	rv_hover.bg_color = rv_style.bg_color.lightened(0.12)
+	btn_replay_voice.add_theme_stylebox_override("hover", rv_hover)
+	btn_replay_voice.add_theme_stylebox_override("pressed", rv_hover)
+	hdr_row.add_child(btn_replay_voice)
+
+	_brief_story_lbl = _make_label("", 13, Color(1.0, 0.82, 0.42))
+	_brief_story_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	text_col.add_child(_brief_story_lbl)
+
+	var grid := HBoxContainer.new()
+	grid.add_theme_constant_override("separation", 18)
+	text_col.add_child(grid)
+
+	var col1 := VBoxContainer.new()
+	col1.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	col1.add_theme_constant_override("separation", 2)
+	grid.add_child(col1)
+	col1.add_child(_make_label("战局特点", 13, Color(0.46, 0.88, 1.0)))
+	_brief_tactical_lbl = _make_label("", 13, Color(0.86, 0.92, 0.96))
+	_brief_tactical_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	col1.add_child(_brief_tactical_lbl)
+
+	var col2 := VBoxContainer.new()
+	col2.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	col2.add_theme_constant_override("separation", 2)
+	grid.add_child(col2)
+	col2.add_child(_make_label("教练打法", 13, Color(0.36, 0.96, 0.68)))
+	_brief_recipe_lbl = _make_label("", 13, Color(0.86, 0.92, 0.96))
+	_brief_recipe_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	col2.add_child(_brief_recipe_lbl)
+
+	# Right action button column.
+	var btn_col := VBoxContainer.new()
+	btn_col.alignment = BoxContainer.ALIGNMENT_CENTER
+	btn_col.custom_minimum_size = Vector2(218, 0)
+	btn_col.add_theme_constant_override("separation", 8)
+	hbox.add_child(btn_col)
+
+	var btn_coach := _make_accent_button("👨‍🏫 教练带我打", Color(0.68, 0.46, 0.14), func() -> void: coach_guided_requested.emit())
+	btn_coach.custom_minimum_size = Vector2(0, 40)
+	btn_col.add_child(btn_coach)
+
+	var btn_solo := _make_accent_button("🎱 我自己直接打", Color(0.14, 0.56, 0.42), func() -> void: solo_start_requested.emit())
+	btn_solo.custom_minimum_size = Vector2(0, 40)
+	btn_col.add_child(btn_solo)
+
+	var btn_back := _make_std_button("返回目录", func() -> void: open_stage_select_requested.emit())
+	btn_col.add_child(btn_back)
+
+
+func _build_result_modal() -> void:
+	_result_view = Control.new()
+	_result_view.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	_result_view.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_root.add_child(_result_view)
+
+	var scrim := ColorRect.new()
+	scrim.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	scrim.color = Color(0.02, 0.03, 0.05, 0.55)
+	scrim.mouse_filter = Control.MOUSE_FILTER_STOP
+	_result_view.add_child(scrim)
+
+	var center := CenterContainer.new()
+	center.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	center.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_result_view.add_child(center)
+
+	var card := _make_glass_panel(Color(0.045, 0.072, 0.105, 0.96), Color(0.36, 0.72, 0.88, 0.72), 14, 24)
+	card.custom_minimum_size = Vector2(540, 0)
+	center.add_child(card)
+
+	var vbox := VBoxContainer.new()
+	vbox.add_theme_constant_override("separation", 12)
+	card.add_child(vbox)
+
+	_res_title_lbl = _make_label("挑战成功！", 24, Color(0.32, 0.96, 0.68))
+	_res_title_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	vbox.add_child(_res_title_lbl)
+
+	_res_stars_lbl = _make_label("★★★", 34, Color(1.0, 0.84, 0.24))
+	_res_stars_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	vbox.add_child(_res_stars_lbl)
+
+	_res_checklist_box = VBoxContainer.new()
+	_res_checklist_box.add_theme_constant_override("separation", 5)
+	vbox.add_child(_res_checklist_box)
+
+	var sep := HSeparator.new()
+	vbox.add_child(sep)
+
+	vbox.add_child(_make_label("教练复盘点评", 14, Color(0.46, 0.88, 1.0)))
+	_res_feedback_lbl = _make_label("", 14, Color(0.92, 0.95, 0.98))
+	_res_feedback_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	vbox.add_child(_res_feedback_lbl)
+
+	_res_btn_row = HBoxContainer.new()
+	_res_btn_row.alignment = BoxContainer.ALIGNMENT_CENTER
+	_res_btn_row.add_theme_constant_override("separation", 10)
+	vbox.add_child(_res_btn_row)
+
+
+func _format_stars(stars: int) -> String:
+	var s := clampi(stars, 0, 3)
+	return "★".repeat(s) + "☆".repeat(3 - s)
+
+
+func _make_glass_panel(bg_col: Color, border_col: Color, radius: int, pad: int) -> PanelContainer:
+	var panel := PanelContainer.new()
+	panel.mouse_filter = Control.MOUSE_FILTER_STOP
+	var style := StyleBoxFlat.new()
+	style.bg_color = bg_col
+	style.border_color = border_col
+	style.set_border_width_all(1)
+	style.set_corner_radius_all(radius)
+	style.set_content_margin_all(pad)
+	panel.add_theme_stylebox_override("panel", style)
+	return panel
+
+
+func _make_label(text: String, font_size: int, col: Color) -> Label:
+	var lbl := Label.new()
+	lbl.text = text
+	lbl.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	if _ui_font != null:
+		lbl.add_theme_font_override("font", _ui_font)
+	lbl.add_theme_font_size_override("font_size", font_size)
+	lbl.add_theme_color_override("font_color", col)
+	return lbl
+
+
+func _make_std_button(text: String, cb: Callable) -> Button:
+	var btn := Button.new()
+	btn.text = text
+	btn.mouse_filter = Control.MOUSE_FILTER_STOP
+	btn.focus_mode = Control.FOCUS_NONE
+	if _ui_font != null:
+		btn.add_theme_font_override("font", _ui_font)
+	btn.add_theme_font_size_override("font_size", 14)
+	btn.pressed.connect(cb)
+	return btn
+
+
+func _make_accent_button(text: String, base_col: Color, cb: Callable) -> Button:
+	var btn := _make_std_button(text, cb)
+	var normal := StyleBoxFlat.new()
+	normal.bg_color = base_col
+	normal.border_color = base_col.lightened(0.32)
+	normal.set_border_width_all(1)
+	normal.set_corner_radius_all(8)
+	normal.content_margin_left = 14
+	normal.content_margin_right = 14
+	normal.content_margin_top = 8
+	normal.content_margin_bottom = 8
+	btn.add_theme_stylebox_override("normal", normal)
+
+	var hover := normal.duplicate() as StyleBoxFlat
+	hover.bg_color = base_col.lightened(0.12)
+	btn.add_theme_stylebox_override("hover", hover)
+	btn.add_theme_stylebox_override("pressed", hover)
+	btn.add_theme_color_override("font_color", Color(0.98, 0.99, 1.0))
+	return btn
+
+
+func _create_cjk_font() -> Font:
+	var sys := SystemFont.new()
+	sys.font_names = PackedStringArray([
+		"Hiragino Sans GB",
+		"Heiti SC",
+		"STHeiti",
+		"PingFang SC",
+		"Noto Sans CJK SC",
+		"Microsoft YaHei",
+		"Helvetica Neue",
+	])
+	return sys

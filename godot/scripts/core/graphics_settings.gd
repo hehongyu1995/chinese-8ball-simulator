@@ -1,0 +1,389 @@
+class_name GraphicsSettings
+extends RefCounted
+
+## Persistent JSON-backed graphics, display, material, VFX, and audio settings store.
+## Defaults to "ultra" for immediate AAA showcase quality on Apple Silicon.
+
+const DEFAULT_PATH := "user://graphics_settings.json"
+
+const PRESET_ORDER: Array[String] = ["low", "medium", "high", "ultra"]
+
+const PRESET_LABELS := {
+	"low": "低 Low",
+	"medium": "中 Medium",
+	"high": "高 High",
+	"ultra": "极致 Ultra",
+	"custom": "自定义 Custom",
+}
+
+const GRAPHICS_KEYS: Array[String] = [
+	"msaa_3d",
+	"post_aa",
+	"render_scale",
+	"ssao",
+	"ssil",
+	"ssr",
+	"reflection_probe",
+	"shadow_quality",
+	"glow",
+	"tonemap",
+	"debanding",
+	"ball_wear",
+	"contact_ao",
+	"vfx_enabled",
+]
+
+const PRESETS := {
+	"low": {
+		"msaa_3d": 0,
+		"post_aa": "off",
+		"render_scale": 0.75,
+		"ssao": "off",
+		"ssil": false,
+		"ssr": false,
+		"reflection_probe": false,
+		"shadow_quality": 0,
+		"glow": "off",
+		"tonemap": "filmic",
+		"debanding": false,
+		"ball_wear": 0.0,
+		"contact_ao": false,
+		"vfx_enabled": false,
+	},
+	"medium": {
+		"msaa_3d": 1,
+		"post_aa": "fxaa",
+		"render_scale": 0.85,
+		"ssao": "medium",
+		"ssil": false,
+		"ssr": false,
+		"reflection_probe": true,
+		"shadow_quality": 1,
+		"glow": "soft",
+		"tonemap": "agx",
+		"debanding": true,
+		"ball_wear": 0.5,
+		"contact_ao": true,
+		"vfx_enabled": true,
+	},
+	"high": {
+		"msaa_3d": 2,
+		"post_aa": "fxaa",
+		"render_scale": 1.0,
+		"ssao": "medium",
+		"ssil": true,
+		"ssr": false,
+		"reflection_probe": true,
+		"shadow_quality": 2,
+		"glow": "soft",
+		"tonemap": "agx",
+		"debanding": true,
+		"ball_wear": 1.0,
+		"contact_ao": true,
+		"vfx_enabled": true,
+	},
+	"ultra": {
+		"msaa_3d": 2,
+		"post_aa": "fxaa",
+		"render_scale": 1.0,
+		"ssao": "high",
+		"ssil": true,
+		"ssr": true,
+		"reflection_probe": true,
+		"shadow_quality": 3,
+		"glow": "soft",
+		"tonemap": "agx",
+		"debanding": true,
+		"ball_wear": 1.0,
+		"contact_ao": true,
+		"vfx_enabled": true,
+	},
+}
+
+var _save_path: String = DEFAULT_PATH
+
+# Preset
+var preset: String = "ultra"
+
+# Display & AA
+var window_mode: String = "windowed"
+var vsync: String = "enabled"
+var fps_cap: int = 0
+var msaa_3d: int = 2
+var post_aa: String = "fxaa"
+var render_scale: float = 1.0
+var ui_scale: float = 1.0
+var show_fps: bool = false
+
+# Lighting & Post-FX
+var ssao: String = "high"
+var ssil: bool = true
+var ssr: bool = true
+var reflection_probe: bool = true
+var shadow_quality: int = 3
+var glow: String = "soft"
+var tonemap: String = "agx"
+var debanding: bool = true
+
+# Materials & VFX
+var ball_wear: float = 1.0
+var contact_ao: bool = true
+var vfx_enabled: bool = true
+var cloth_theme: String = "green"
+
+# Audio
+var master_volume: float = 1.0
+var sfx_volume: float = 1.0
+var roll_volume: float = 1.0
+var voice_enabled: bool = true
+var voice_volume: float = 1.0
+var voice_space: String = "hall"
+
+
+func _init(path: String = DEFAULT_PATH) -> void:
+	_save_path = path
+	reset_defaults()
+	load_settings()
+
+
+func get_save_path() -> String:
+	return _save_path
+
+
+func reset_defaults() -> void:
+	window_mode = "windowed"
+	vsync = "enabled"
+	fps_cap = 0
+	ui_scale = 1.0
+	show_fps = false
+	cloth_theme = "green"
+	master_volume = 1.0
+	sfx_volume = 1.0
+	roll_volume = 1.0
+	voice_enabled = true
+	voice_volume = 1.0
+	voice_space = "hall"
+	apply_preset("ultra")
+
+
+func apply_preset(preset_name: String) -> void:
+	var key := preset_name.to_lower()
+	if not PRESETS.has(key):
+		return
+	var p: Dictionary = PRESETS[key]
+	msaa_3d = int(p["msaa_3d"])
+	post_aa = str(p["post_aa"])
+	render_scale = float(p["render_scale"])
+	ssao = str(p["ssao"])
+	ssil = bool(p["ssil"])
+	ssr = bool(p["ssr"])
+	reflection_probe = bool(p["reflection_probe"])
+	shadow_quality = int(p["shadow_quality"])
+	glow = str(p["glow"])
+	tonemap = str(p["tonemap"])
+	debanding = bool(p["debanding"])
+	ball_wear = float(p["ball_wear"])
+	contact_ao = bool(p["contact_ao"])
+	vfx_enabled = bool(p["vfx_enabled"])
+	preset = key
+
+
+func set_value(key: String, value: Variant) -> void:
+	match key:
+		"preset":
+			var ps := str(value).to_lower()
+			if PRESETS.has(ps):
+				apply_preset(ps)
+		"window_mode":
+			var wm := str(value).to_lower()
+			if wm in ["windowed", "borderless", "fullscreen"]:
+				window_mode = wm
+		"vsync":
+			var vs := str(value).to_lower()
+			if vs in ["enabled", "disabled", "adaptive"]:
+				vsync = vs
+		"fps_cap":
+			var fc := int(value)
+			if fc in [0, 60, 120, 144]:
+				fps_cap = fc
+		"msaa_3d":
+			msaa_3d = clampi(int(value), 0, 3)
+		"post_aa":
+			var paa := str(value).to_lower()
+			if paa in ["off", "fxaa", "taa"]:
+				post_aa = paa
+		"render_scale":
+			render_scale = _snap_float(float(value), [0.75, 0.85, 1.0], 1.0)
+		"ui_scale":
+			ui_scale = _snap_float(float(value), [0.85, 1.0, 1.15, 1.30], 1.0)
+		"show_fps":
+			show_fps = bool(value)
+		"ssao":
+			var sa := str(value).to_lower()
+			if sa in ["off", "medium", "high"]:
+				ssao = sa
+		"ssil":
+			ssil = bool(value)
+		"ssr":
+			ssr = bool(value)
+		"reflection_probe":
+			reflection_probe = bool(value)
+		"shadow_quality":
+			shadow_quality = clampi(int(value), 0, 3)
+		"glow":
+			var gl := str(value).to_lower()
+			if gl in ["off", "soft", "strong"]:
+				glow = gl
+		"tonemap":
+			var tm := str(value).to_lower()
+			if tm in ["agx", "aces", "filmic"]:
+				tonemap = tm
+		"debanding":
+			debanding = bool(value)
+		"ball_wear":
+			ball_wear = _snap_float(float(value), [0.0, 0.5, 1.0, 1.4], 1.0)
+		"contact_ao":
+			contact_ao = bool(value)
+		"vfx_enabled":
+			vfx_enabled = bool(value)
+		"cloth_theme":
+			var ct := str(value).to_lower()
+			if ct in ["green", "blue"]:
+				cloth_theme = ct
+		"master_volume":
+			master_volume = clampf(float(value), 0.0, 1.0)
+		"sfx_volume":
+			sfx_volume = clampf(float(value), 0.0, 1.0)
+		"roll_volume":
+			roll_volume = clampf(float(value), 0.0, 1.0)
+		"voice_enabled":
+			voice_enabled = bool(value)
+		"voice_volume":
+			voice_volume = clampf(float(value), 0.0, 1.0)
+		"voice_space":
+			var sp := str(value).to_lower()
+			if sp in ["hall", "dry"]:
+				voice_space = sp
+
+	if key in GRAPHICS_KEYS:
+		preset = detect_preset()
+
+
+func detect_preset() -> String:
+	for pname in PRESET_ORDER:
+		var p: Dictionary = PRESETS[pname]
+		if (
+			msaa_3d == int(p["msaa_3d"])
+			and post_aa == str(p["post_aa"])
+			and is_equal_approx(render_scale, float(p["render_scale"]))
+			and ssao == str(p["ssao"])
+			and ssil == bool(p["ssil"])
+			and ssr == bool(p["ssr"])
+			and reflection_probe == bool(p["reflection_probe"])
+			and shadow_quality == int(p["shadow_quality"])
+			and glow == str(p["glow"])
+			and tonemap == str(p["tonemap"])
+			and debanding == bool(p["debanding"])
+			and is_equal_approx(ball_wear, float(p["ball_wear"]))
+			and contact_ao == bool(p["contact_ao"])
+			and vfx_enabled == bool(p["vfx_enabled"])
+		):
+			return pname
+	return "custom"
+
+
+func get_preset_label() -> String:
+	return str(PRESET_LABELS.get(preset, "自定义 Custom"))
+
+
+func to_dict() -> Dictionary:
+	return {
+		"version": 1,
+		"preset": preset,
+		"window_mode": window_mode,
+		"vsync": vsync,
+		"fps_cap": fps_cap,
+		"msaa_3d": msaa_3d,
+		"post_aa": post_aa,
+		"render_scale": render_scale,
+		"ui_scale": ui_scale,
+		"show_fps": show_fps,
+		"ssao": ssao,
+		"ssil": ssil,
+		"ssr": ssr,
+		"reflection_probe": reflection_probe,
+		"shadow_quality": shadow_quality,
+		"glow": glow,
+		"tonemap": tonemap,
+		"debanding": debanding,
+		"ball_wear": ball_wear,
+		"contact_ao": contact_ao,
+		"vfx_enabled": vfx_enabled,
+		"cloth_theme": cloth_theme,
+		"master_volume": master_volume,
+		"sfx_volume": sfx_volume,
+		"roll_volume": roll_volume,
+		"voice_enabled": voice_enabled,
+		"voice_volume": voice_volume,
+		"voice_space": voice_space,
+	}
+
+
+func from_dict(d: Dictionary) -> void:
+	if d.has("preset"):
+		var ps := str(d["preset"]).to_lower()
+		if PRESETS.has(ps):
+			apply_preset(ps)
+	for k in [
+		"window_mode", "vsync", "fps_cap", "msaa_3d", "post_aa",
+		"render_scale", "ui_scale", "show_fps",
+		"ssao", "ssil", "ssr", "reflection_probe", "shadow_quality",
+		"glow", "tonemap", "debanding",
+		"ball_wear", "contact_ao", "vfx_enabled", "cloth_theme",
+		"master_volume", "sfx_volume", "roll_volume",
+		"voice_enabled", "voice_volume", "voice_space",
+	]:
+		if d.has(k):
+			set_value(k, d[k])
+	preset = detect_preset()
+
+
+func load_settings() -> bool:
+	if not FileAccess.file_exists(_save_path):
+		return false
+	var f := FileAccess.open(_save_path, FileAccess.READ)
+	if f == null:
+		return false
+	var text := f.get_as_text()
+	f.close()
+	var parsed: Variant = JSON.parse_string(text)
+	if parsed is Dictionary:
+		from_dict(parsed as Dictionary)
+		return true
+	return false
+
+
+func save_settings() -> bool:
+	var f := FileAccess.open(_save_path, FileAccess.WRITE)
+	if f == null:
+		return false
+	f.store_string(JSON.stringify(to_dict(), "\t"))
+	f.close()
+	return true
+
+
+func delete_file() -> void:
+	if FileAccess.file_exists(_save_path):
+		DirAccess.remove_absolute(ProjectSettings.globalize_path(_save_path))
+
+
+func _snap_float(v: float, allowed: Array, fallback: float) -> float:
+	var best := fallback
+	var best_diff := INF
+	for a_var in allowed:
+		var a := float(a_var)
+		var diff := absf(v - a)
+		if diff < best_diff:
+			best_diff = diff
+			best = a
+	return best
