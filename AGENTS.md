@@ -17,7 +17,7 @@
   - **物理内核**：独立零依赖 **C++20 事件驱动连续碰撞物理引擎**（`core/`，详见 [docs/PHYSICS_SPEC.md](docs/PHYSICS_SPEC.md)）
   - **跨语言桥接**：原生 **GDExtension C ABI**（`gdext/`，不依赖臃肿第三方绑定，编译生成 `.dylib` 与 Android `.so`）
 - **当前版本与 Git 状态**：
-  - Git `main` 分支里程碑 Tag：`v1.0-pc-complete`（`b2ff348`）→ `v1.1.3-mobile-pve-vr`（`0605079`）→ `v1.2.1-lan-pvp` → `v1.3.0-feel-equipment`（`2ff8cc4`）→ **`v1.3.1-tour-ghost-lan4`**（当前最新）：
+  - Git `main` 分支里程碑 Tag：`v1.0-pc-complete`（`b2ff348`）→ `v1.1.3-mobile-pve-vr`（`0605079`）→ `v1.2.1-lan-pvp` → `v1.3.0-feel-equipment`（`2ff8cc4`）→ `v1.3.1-tour-ghost-lan4`（`ff1aa93`）→ **`v1.3.2-feel-dramatic`**（当前最新）：
     - `v1.0.1 ~ v1.0.2`：Android arm64 移植、触控中间层 `InputRouter` + `MobileControls`、崩溃诊断 `CrashDiag` + 原生信号崩溃记录器（`gdext/src/android_crash_logger.hpp`）+ 修复 Godot 4.7 WAV `loop_end` 越界 SIGSEGV。
     - `v1.0.3 ~ v1.0.4`：初始爵士 BGM + 移动端 GPU/CPU 60 FPS 深度优化（全 `CPUParticles3D`、阴影裁剪、打包 16 球接触 AO、2K 屏分辨率归一化、碰撞音效限流）。
     - `v1.0.5 ~ v1.0.6`：3D 陪练助教（`CoachAvatarController`，42K 三角面、`23` 骨骼、视线自动避让、ETC2/BPTC 贴图压缩）+ 修复 `TableReflectionProbe` 绿光溢出问题。
@@ -35,9 +35,12 @@
       - **5 站球房踢馆、战前选杆与多局抢分**：`TourCatalog` 5 站递增锁定真实物理球台与 AI 球风、`PreMatchModal`（首次简报选杆/再战一键直开）、`SeriesState` + 显式 `MatchStage` 抢局生命周期与严格交替开球、统一 `SessionRulePolicy` 显式白名单、CBSA 严格炸清/接清判定；
       - **幽灵清台（Playing the Ghost）与完整六阶成长档案**：`GhostLayoutGenerator` 三级真实几何可解生成（`N=2..10` 零重复黑八、顺逆毛禁 X 镜像、保底模板全矩阵验证）、`GhostChallengeMode`（3–10 球抢 3 认证 / 双轨防刷本地每日挑战 / 练习残局与重练失败局）、`RankSystem` L1–L6 防宽袋跳级与 6 枚独立荣誉称号、`ProgressStore` v3 原子幂等账本、`ProfileModal` 3 页签（含 9 类神球图鉴与 `WeaknessDrillCatalog` 弱点专项练直达）、`BestShotTracker` 跨局零污染最佳神球回放；
       - **LAN v4 抢局联机**：`LanProtocol` 升至 `PROTOCOL_VERSION=2` / `PHYSICS_REVISION="c8b-phys-2"` / `RULES_SCHEMA_VERSION=4`（能力集 `["aim_mode_str_v2", "equipment_v1", "race_to_v1"]`）、`单局 / 抢2 / 抢3 / 抢5` 赛制配置与广播、称号名片透传、三级身份（`match_id / frame_index / shot_index`）迟到旧包拒接、双端异速 `frame_ready / frame_next` 局间准备屏障与中局断线 `ABORTED` 无损恢复。
+    - `v1.3.2`（`v1.3d` + `v1.3e`）：
+      - **校准版拟真直拉出杆与连续抓合衰减滑杆（`v1.3d`）**：C++20 `PhysicsConfig.enable_miscue`（默认关零回归）+ `C^1` 连续抓合衰减曲线（`grip_factor ∈ [0.28, 1.0]`，零 55% 断崖）、`ShotSummary` 透出 `miscued / grip_factor`、程序化干木滑杆音效与双脉冲触感、`StrikePad` 珊瑚琥珀警示外环与 `◆ 越界易滑杆`；`StrokeCalibrator`（局部触点原点 + 3 次自然拇指弧线学习/左右手镜像 + 抬指孤立跳点剔除 + 取消区清历史 + 仅 `yaw_error` 校准公式硬上限 `0.32°`）、`SettingsMenu` 独立第 5 页签「手感与操控」（绝不污染画质 `preset`）及第 7 枚独立荣誉「拟真出杆大师」（不卡 L1–L6 主段位）；
+      - **非剧透戏剧慢镜与三时钟安全回放（`v1.3e`）**：`DramaticCameraDirector` 仅基于当下可观察危险度触发（黑八/决胜球进与擦角弹出同触发、绝不剧透结果），实战轻缓 `0.55x` / 大片 `0.45x` / 回放 `0.22x` / LAN `0.70x`；`ReplayController` 严格分离 `physics_time / playback_time / match_logic_time` 三时钟，支持 `skip_to_end(true)` 静默跳过剩余瞬时事件与严格单次结算保证；`CameraRig` 非侵入式后置平滑聚焦与 `100%` FOV/位置还原。
     - `1.0.0-vr`（实验性 Meta Quest 2 VR OpenXR 端口，当前搁置保留）：严格隔离于 `godot/scripts/vr/` 与 `godot/openxr_action_map.tres`，实机验证 Quest 2 90 Hz。
-  - **最新已签名导出的安卓包**（**102 项 C++ 单测 + 34 项 Godot 冒烟测试全部 `0 failure(s)`**）：
-    - 手机端 `[preset.0]` `"Android"`：`dist/Chinese8Ball-arm64-1.3.1.apk`（`com.chinese8ball.simulator`，`versionCode=20`，`versionName="1.3.1"`，非 Gradle 快速导出，5 项权限齐全：`INTERNET` / `ACCESS_NETWORK_STATE` / `ACCESS_WIFI_STATE` / `CHANGE_WIFI_MULTICAST_STATE` / `VIBRATE`）。
+  - **最新已签名导出的安卓包**（**119 项 C++ 单测 + 36 项 Godot 冒烟测试全部 `0 failure(s)`**）：
+    - 手机端 `[preset.0]` `"Android"`：`dist/Chinese8Ball-arm64-1.3.2.apk`（`com.chinese8ball.simulator`，`versionCode=21`，`versionName="1.3.2"`，非 Gradle 快速导出，5 项权限齐全：`INTERNET` / `ACCESS_NETWORK_STATE` / `ACCESS_WIFI_STATE` / `CHANGE_WIFI_MULTICAST_STATE` / `VIBRATE`）。
     - 实验 VR 端 `[preset.1]` `"Android Quest VR"`：`dist/Chinese8Ball-QuestVR-arm64.apk`（`109.6 MiB`，`com.chinese8ball.simulator.vr`，`versionCode=1`，`versionName="1.0.0-vr"`，`custom_features="quest_vr"`，Gradle 构建 + `GodotVR/godot_openxr_vendors` `5.2.1-stable`）。
 
 ---
@@ -116,14 +119,14 @@ make android-arm64
 # 2. 新增任何 class_name 脚本、音频或贴图后，务必先导入刷新缓存！
 godot --headless --path godot --import --quit
 
-# 3. 完整 34 项自动化冒烟测试（交付硬门禁：必须 0 failure(s)）
+# 3. 完整 36 项自动化冒烟测试（交付硬门禁：必须 0 failure(s)）
 godot --headless --path godot --script res://tests/smoke_test.gd
 
 # 4. 移动端渲染器本地桌面预览（1600x720 模拟小米 15 Pro 横屏比例）
 godot --path godot --rendering-method mobile --windowed --resolution 1600x720 -- --mobile-preview
 ```
 
-> **测试扩展习惯**：每新增一个核心系统，都应在 `godot/tests/smoke_test.gd` 末尾追加新的测试 Section（目前已到 **Section 34**：Section 26–28 `v1.3a` 纯几何瞄准/因果复盘/沙盒/LAN v2、Section 29 `v1.3c` 48 组合器材与 13 张贴图、Section 30–31 `v1.3b-1` 踢馆/抢局/规则锁/6 阶段位、Section 32–33 `v1.3b-2` 幽灵三级几何/双轨每日/弱点专练/最佳神球回放、**Section 34 `v1.3b-3` LAN v4 抢局联机与异速屏障回归**），并在 `GraphicsSettings` 新增非画质开关时务必验证它不破坏 `preset == "ultra"`。
+> **测试扩展习惯**：每新增一个核心系统，都应在 `godot/tests/smoke_test.gd` 末尾追加新的测试 Section（目前已到 **Section 36**：Section 26–28 `v1.3a` 纯几何瞄准/因果复盘/沙盒/LAN v2、Section 29 `v1.3c` 48 组合器材与 13 张贴图、Section 30–31 `v1.3b-1` 踢馆/抢局/规则锁/6 阶段位/7 独立荣誉、Section 32–33 `v1.3b-2` 幽灵三级几何/双轨每日/弱点专练/最佳神球回放、Section 34 `v1.3b-3` LAN v4 抢局联机与异速屏障、**Section 35 `v1.3d` 拟真直拉出杆/拇指校准/连续抓合滑杆与荣誉、Section 36 `v1.3e` 非剧透戏剧慢镜与三时钟回放回归**），并在 `GraphicsSettings` 新增非画质开关时务必验证它不破坏 `preset == "ultra"`。
 
 ---
 
@@ -145,7 +148,7 @@ godot --path godot --rendering-method mobile --windowed --resolution 1600x720 --
 ## 6. Android 打包与 APK 分发传输规范
 
 ### 6.1 签名 APK 导出与核验
-1. **手机端 `[preset.0]` `"Android"`**：递增 `godot/export_presets.cfg` 中的 `version/code`（当前 `20` → 下次 `21`）和 `version/name`（当前 `"1.3.1"`）；非 Gradle 快速导出，已开启 5 项权限：`permissions/internet=true`、`permissions/access_network_state=true`、`permissions/access_wifi_state=true`、`permissions/change_wifi_multicast_state=true`、`permissions/vibrate=true`。
+1. **手机端 `[preset.0]` `"Android"`**：递增 `godot/export_presets.cfg` 中的 `version/code`（当前 `21` → 下次 `22`）和 `version/name`（当前 `"1.3.2"`）；非 Gradle 快速导出，已开启 5 项权限：`permissions/internet=true`、`permissions/access_network_state=true`、`permissions/access_wifi_state=true`、`permissions/change_wifi_multicast_state=true`、`permissions/vibrate=true`。
    - **切勿修改** `package/unique_name="com.chinese8ball.simulator"` 与 debug/release keystore，否则手机无法覆盖安装。
 2. 导出命令：
    ```bash
@@ -195,7 +198,7 @@ godot --path godot --rendering-method mobile --windowed --resolution 1600x720 --
 
 ## 7. 后续演进建议（Next Milestones）
 
-1. **`v1.3d`（拟真直拉出杆手感 + 连续抓合滑杆 + 魔鬼紧袋决赛台）**：局部触点原点 + 可选 3 次自然拇指弧线学习 + 仅 `yaw_error` 校准公式（中力 P95 `0.03°–0.05°`、硬上限 `0.25°–0.35°`）+ C++ 连续抓合衰减滑杆 + 独立荣誉认证 `拟真出杆大师`（不卡主段位）。
-2. **`v1.3e / v1.4`（非剧透预知戏剧慢镜）**：基于当下可观察危险度（进与不进均可触发，绝不剧透结果）+ 实战短促减速 `0.45–0.65x` / 回放大片 `0.22x` + `ReplayController` 严格物理/播放/对局三时钟隔离与瞬跳零重复结算。
-3. **3D 陪练助教精修**：微调脸部颧骨轮廓，增加火球/蓝焰模式下的专属惊呼/应援动作。
-4. **LAN 联机进阶互动**：局内快捷黑话/语音互动、可选出杆倒计时、断线重连恢复。
+1. **魔鬼紧袋总决赛台（`masters_tight` 80/82mm）与涂装收藏**：补齐第 5 款魔鬼紧袋职业台（`station_rules_revision = 2`，老玩家 L6 荣誉自动保留并单记新台战绩）、专属台呢/球杆涂装收藏。
+2. **3D 陪练助教精修**：微调脸部颧骨轮廓，增加火球/蓝焰模式下的专属惊呼/应援动作。
+3. **LAN 联机进阶互动**：局内快捷黑话/语音互动、可选出杆倒计时、断线重连恢复。
+4. **真机手感调优**：基于小米 15 Pro 实测拟真出杆长直球命中率，按需微调 `StrokeCalibrator` 触屏默认死区与 `DramaticCameraDirector` 慢镜触发距离。
