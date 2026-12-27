@@ -7,7 +7,7 @@
 ## 1. 项目概览与当前里程碑快照
 
 - **项目路径**：`/Users/hehongyu/.t3/projects/game-dev`
-- **项目目标**：高拟真 **中式八球（Chinese 8-Ball）** 3D 物理模拟器 + 15 关单球教学学院 + 自由练球 + **PVE AI 对战** + **LAN PVP 局域网联机对战** + 3D 陪练助教 + 地平线式连杆爽感、Android 线性马达触感与动态原创配乐（含搁置保留的实验性 Meta Quest 2 VR 端口）。
+- **项目目标**：高拟真 **中式八球（Chinese 8-Ball）** 3D 物理模拟器 + 15 关单球教学学院 + 自由练球 + **5 站球房踢馆 & PVE 抢局 AI 对战** + **幽灵清台（认证 / 本地每日双轨 / 练习）** + **LAN v4 抢局局域网联机对战** + 4 球台 × 4 球杆 × 3 皮头真实物理器材系统 + 3D 陪练助教 + 地平线式连杆爽感、Android 线性马达触感与动态原创配乐（含搁置保留的实验性 Meta Quest 2 VR 端口）。
 - **目标平台**：
   - **桌面端**：macOS（Apple M4, Metal 4.0 Forward+, 4K 屏友好 UI 缩放）
   - **移动端**：Android `arm64-v8a`（Vulkan Mobile 渲染器，优先适配 **小米 15 Pro** `3200×1440` OLED，极致画质稳定 **60 FPS**，支持线性马达触感反馈）
@@ -17,7 +17,7 @@
   - **物理内核**：独立零依赖 **C++20 事件驱动连续碰撞物理引擎**（`core/`，详见 [docs/PHYSICS_SPEC.md](docs/PHYSICS_SPEC.md)）
   - **跨语言桥接**：原生 **GDExtension C ABI**（`gdext/`，不依赖臃肿第三方绑定，编译生成 `.dylib` 与 Android `.so`）
 - **当前版本与 Git 状态**：
-  - Git `main` 分支里程碑 Tag：`v1.0-pc-complete`（`b2ff348`）→ `v1.1.3-mobile-pve-vr`（`0605079`）→ **`v1.2.1-lan-pvp`**（当前最新）：
+  - Git `main` 分支里程碑 Tag：`v1.0-pc-complete`（`b2ff348`）→ `v1.1.3-mobile-pve-vr`（`0605079`）→ `v1.2.1-lan-pvp` → `v1.3.0-feel-equipment`（`2ff8cc4`）→ **`v1.3.1-tour-ghost-lan4`**（当前最新）：
     - `v1.0.1 ~ v1.0.2`：Android arm64 移植、触控中间层 `InputRouter` + `MobileControls`、崩溃诊断 `CrashDiag` + 原生信号崩溃记录器（`gdext/src/android_crash_logger.hpp`）+ 修复 Godot 4.7 WAV `loop_end` 越界 SIGSEGV。
     - `v1.0.3 ~ v1.0.4`：初始爵士 BGM + 移动端 GPU/CPU 60 FPS 深度优化（全 `CPUParticles3D`、阴影裁剪、打包 16 球接触 AO、2K 屏分辨率归一化、碰撞音效限流）。
     - `v1.0.5 ~ v1.0.6`：3D 陪练助教（`CoachAvatarController`，42K 三角面、`23` 骨骼、视线自动避让、ETC2/BPTC 贴图压缩）+ 修复 `TableReflectionProbe` 绿光溢出问题。
@@ -27,14 +27,17 @@
     - `v1.0.11`：单一事实源情境化陪练进球反馈，新增 **14 条** 情境进球语音（空心/袋角亲吻/晃袋/翻袋/传球/开球/火热类别）。
     - `v1.1.0`：完整 CBSA 中式八球 **PVE AI 对战模式**（`MatchMode` + 三档 `AiPlayer` Easy/Medium/Hard 调用 C++ `SimBridge` 预演寻优 + **12 条** PVE 语音 + 助教 **12 段** IK 对手回合动画，经 `tools/bake_coach_billiard_anims.py` 烘焙）。
     - `v1.1.1 ~ v1.1.3`：**Android 线性马达触感反馈**（`HapticsManager`：游标齿轮刻度、4 档碰撞脉冲、拉弓张力刻度/蓄力保持、滚球屈服反馈、独立设置开关）+ 移动端自由球实时拖拽预览与出界夹紧优化。
-    - `v1.2.0 ~ v1.2.1`：**跨平台 LAN PVP 局域网联机对战**（Android ↔ Android / Android ↔ macOS）：
-      - 独立网络层 `godot/scripts/net/`（`LanProtocol` 4 字节大端长度头 JSON 帧、`LanDiscovery` UDP 局域网广播发现 + Android 原生 `WifiManager.MulticastLock` 守护、`LanSession` TCP `set_no_delay` 双端会话 + 心跳 RTT + 满员/版本拒接 + 15Hz 瞄准/拉杆/自由球观战同步 + Host 2ms 权威解算防分叉）；
-      - 建房竞技公平规则：房主建房/等待室可配置 **辅助瞄准类型（4 档）** 与 **俯视视角开关（允许/禁用拟真）**，实时同步至扫描房间卡片与客队界面，**进战局后双方强制锁定不可修改**（禁俯视时自由球自动切 `ORBIT` 环绕视角，离局无损恢复个人单机偏好）；
-      - 新增 **10 条** LAN PVP 专属中文语音（3 条防重复“轮到你了”、自由球送礼提示、对手回合、开局先后手与胜负，总语音 `79 → 89` 条）+ `HapticsManager.play_turn_notify()` 线性马达双脉冲回合唤醒 + 4 卡响应式主菜单与 `LanLobbyModal` 大厅；
-      - Android `[preset.0]` 补齐网络权限：`INTERNET`、`ACCESS_NETWORK_STATE`、`ACCESS_WIFI_STATE`、`CHANGE_WIFI_MULTICAST_STATE`。
-    - `1.0.0-vr`（实验性 Meta Quest 2 VR OpenXR 端口，当前搁置保留）：严格隔离于 `godot/scripts/vr/`（`VrSessionManager`、`VrCueController`、`VrWorldUi`、`VrHandTracker`）与 `godot/openxr_action_map.tres`，通过 `xr/openxr/enabled.quest_vr=true` 开关隔离，不影响 PC 桌面端与手机端；实机验证 **Meta Quest 2（Horizon OS v74, Android 12, Adreno 650）90 Hz**、`1.0x` 原生立体分辨率、`MSAA 4x`、温和低动态注视点渲染（`foveation_level=1`, `foveation_with_subsampled_images=false`）、零眩晕静态世界摇杆瞄准 + A/X 离散舒适转向、单右手/单左手/双手 Touch 手柄支持、`1152×384` 2Hz 节流 3D 计分板 + 自动翻转快捷栏 + 3D 悬浮菜单。
-  - **最新已签名导出的安卓包**（全部 **25 项冒烟测试 `0 failure(s)`**）：
-    - 手机端 `[preset.0]` `"Android"`：`dist/Chinese8Ball-arm64-1.2.1.apk`（`73.4 MiB`，`com.chinese8ball.simulator`，`versionCode=18`，`versionName="1.2.1"`，非 Gradle 快速导出，5 项权限齐全：`INTERNET` / `ACCESS_NETWORK_STATE` / `ACCESS_WIFI_STATE` / `CHANGE_WIFI_MULTICAST_STATE` / `VIBRATE`）。
+    - `v1.2.0 ~ v1.2.1`：**跨平台 LAN PVP 局域网联机对战**（Android ↔ Android / Android ↔ macOS）：独立网络层 `godot/scripts/net/` + 10 条 LAN PVP 专属中文语音（总语音 89 条）+ 线性马达双脉冲回合唤醒 + Android 5 项权限齐全。
+    - `v1.3.0`（`v1.3a` + `v1.3c`）：
+      - **去答案纯几何瞄准与练习闭环**：默认 `geometric_pro`（零实时 `preview_shot()`、中性 `0.16m` 短方向线、贴球/贴库/袋角/薄切渐隐/高抬隐藏）、独立临时趴台低机位、`ShotAnalysis` 三层因果误差复盘、`ShotPracticeSandbox` 零污染「重打此杆」隔离沙盒、教学关二周目「大师无辅金章」；
+      - **多型号真实物理器材系统**：`EquipmentCatalog`（4 球台 `91/85/84/81mm` 含顺逆毛 `mu_nap` × 4 球杆不同让点/质量/杆径避障 × 3 皮头 `S/M/H` 共 48 组合）、13 张 Nano Banana ETC2/BPTC 材质贴图（`godot/assets/textures/equipment/`）、`MatchPhysicsProfile` 原子快照与回滚、`AiPlayer` 同源 `k_squirt / mu_r / mu_nap` 适配、`EquipmentModal`。
+    - `v1.3.1`（`v1.3b-1` + `v1.3b-2` + `v1.3b-3`）：
+      - **5 站球房踢馆、战前选杆与多局抢分**：`TourCatalog` 5 站递增锁定真实物理球台与 AI 球风、`PreMatchModal`（首次简报选杆/再战一键直开）、`SeriesState` + 显式 `MatchStage` 抢局生命周期与严格交替开球、统一 `SessionRulePolicy` 显式白名单、CBSA 严格炸清/接清判定；
+      - **幽灵清台（Playing the Ghost）与完整六阶成长档案**：`GhostLayoutGenerator` 三级真实几何可解生成（`N=2..10` 零重复黑八、顺逆毛禁 X 镜像、保底模板全矩阵验证）、`GhostChallengeMode`（3–10 球抢 3 认证 / 双轨防刷本地每日挑战 / 练习残局与重练失败局）、`RankSystem` L1–L6 防宽袋跳级与 6 枚独立荣誉称号、`ProgressStore` v3 原子幂等账本、`ProfileModal` 3 页签（含 9 类神球图鉴与 `WeaknessDrillCatalog` 弱点专项练直达）、`BestShotTracker` 跨局零污染最佳神球回放；
+      - **LAN v4 抢局联机**：`LanProtocol` 升至 `PROTOCOL_VERSION=2` / `PHYSICS_REVISION="c8b-phys-2"` / `RULES_SCHEMA_VERSION=4`（能力集 `["aim_mode_str_v2", "equipment_v1", "race_to_v1"]`）、`单局 / 抢2 / 抢3 / 抢5` 赛制配置与广播、称号名片透传、三级身份（`match_id / frame_index / shot_index`）迟到旧包拒接、双端异速 `frame_ready / frame_next` 局间准备屏障与中局断线 `ABORTED` 无损恢复。
+    - `1.0.0-vr`（实验性 Meta Quest 2 VR OpenXR 端口，当前搁置保留）：严格隔离于 `godot/scripts/vr/` 与 `godot/openxr_action_map.tres`，实机验证 Quest 2 90 Hz。
+  - **最新已签名导出的安卓包**（**102 项 C++ 单测 + 34 项 Godot 冒烟测试全部 `0 failure(s)`**）：
+    - 手机端 `[preset.0]` `"Android"`：`dist/Chinese8Ball-arm64-1.3.1.apk`（`com.chinese8ball.simulator`，`versionCode=20`，`versionName="1.3.1"`，非 Gradle 快速导出，5 项权限齐全：`INTERNET` / `ACCESS_NETWORK_STATE` / `ACCESS_WIFI_STATE` / `CHANGE_WIFI_MULTICAST_STATE` / `VIBRATE`）。
     - 实验 VR 端 `[preset.1]` `"Android Quest VR"`：`dist/Chinese8Ball-QuestVR-arm64.apk`（`109.6 MiB`，`com.chinese8ball.simulator.vr`，`versionCode=1`，`versionName="1.0.0-vr"`，`custom_features="quest_vr"`，Gradle 构建 + `GodotVR/godot_openxr_vendors` `5.2.1-stable`）。
 
 ---
@@ -113,14 +116,14 @@ make android-arm64
 # 2. 新增任何 class_name 脚本、音频或贴图后，务必先导入刷新缓存！
 godot --headless --path godot --import --quit
 
-# 3. 完整 25 项自动化冒烟测试（交付硬门禁：必须 0 failure(s)）
+# 3. 完整 34 项自动化冒烟测试（交付硬门禁：必须 0 failure(s)）
 godot --headless --path godot --script res://tests/smoke_test.gd
 
 # 4. 移动端渲染器本地桌面预览（1600x720 模拟小米 15 Pro 横屏比例）
 godot --path godot --rendering-method mobile --windowed --resolution 1600x720 -- --mobile-preview
 ```
 
-> **测试扩展习惯**：每新增一个核心系统，都应在 `godot/tests/smoke_test.gd` 末尾追加新的测试 Section（目前已到 **Section 25**：Section 22 PVE 对战/AI/助教 12 段 IK、Section 23 Android 线性马达触感、Section 24 Quest 2 VR 90Hz 清晰度与零眩晕舒适性、**Section 25 LAN PVP 局域网联机全链路与房间规则锁定回归**），并在 `GraphicsSettings` 新增非画质开关时务必验证它不破坏 `preset == "ultra"`。
+> **测试扩展习惯**：每新增一个核心系统，都应在 `godot/tests/smoke_test.gd` 末尾追加新的测试 Section（目前已到 **Section 34**：Section 26–28 `v1.3a` 纯几何瞄准/因果复盘/沙盒/LAN v2、Section 29 `v1.3c` 48 组合器材与 13 张贴图、Section 30–31 `v1.3b-1` 踢馆/抢局/规则锁/6 阶段位、Section 32–33 `v1.3b-2` 幽灵三级几何/双轨每日/弱点专练/最佳神球回放、**Section 34 `v1.3b-3` LAN v4 抢局联机与异速屏障回归**），并在 `GraphicsSettings` 新增非画质开关时务必验证它不破坏 `preset == "ultra"`。
 
 ---
 
@@ -142,7 +145,7 @@ godot --path godot --rendering-method mobile --windowed --resolution 1600x720 --
 ## 6. Android 打包与 APK 分发传输规范
 
 ### 6.1 签名 APK 导出与核验
-1. **手机端 `[preset.0]` `"Android"`**：递增 `godot/export_presets.cfg` 中的 `version/code`（当前 `18` → 下次 `19`）和 `version/name`（当前 `"1.2.1"`）；非 Gradle 快速导出，已开启 5 项权限：`permissions/internet=true`、`permissions/access_network_state=true`、`permissions/access_wifi_state=true`、`permissions/change_wifi_multicast_state=true`、`permissions/vibrate=true`。
+1. **手机端 `[preset.0]` `"Android"`**：递增 `godot/export_presets.cfg` 中的 `version/code`（当前 `20` → 下次 `21`）和 `version/name`（当前 `"1.3.1"`）；非 Gradle 快速导出，已开启 5 项权限：`permissions/internet=true`、`permissions/access_network_state=true`、`permissions/access_wifi_state=true`、`permissions/change_wifi_multicast_state=true`、`permissions/vibrate=true`。
    - **切勿修改** `package/unique_name="com.chinese8ball.simulator"` 与 debug/release keystore，否则手机无法覆盖安装。
 2. 导出命令：
    ```bash
@@ -192,7 +195,7 @@ godot --path godot --rendering-method mobile --windowed --resolution 1600x720 --
 
 ## 7. 后续演进建议（Next Milestones）
 
-1. **主端持续精修（PC & 小米 15 Pro 手机端）**：PC 与 Android 手机仍为核心体验主战场（Quest 2 VR `1.0.0-vr` 暂搁置保留于 `godot/scripts/vr/`）；按需将 `dist/Chinese8Ball-arm64-1.2.1.apk` 上传至 Google Drive `Chinese8Ball-APK` 或实机局域网验证多机型联机体验。
-2. **LAN PVP 进阶增强**：支持联机对局内置快捷表情/台球黑话语音互动、三局两胜 / 五局三胜抢局赛制、出杆倒计时计时器（可选房间规则）与断线重连恢复。
-3. **3D 陪练助教精修**：微调脸部颧骨轮廓（用户反馈斜 45° 视角略显平），增加火球/蓝焰模式下的专属惊呼/应援动作。
-4. **街机连杆挑战模式**：基于现有 `ShotCalloutClassifier` + `ShotCalloutHud` + 4 阶动态音乐，推出限时清台 / 高分连击排行榜玩法。
+1. **`v1.3d`（拟真直拉出杆手感 + 连续抓合滑杆 + 魔鬼紧袋决赛台）**：局部触点原点 + 可选 3 次自然拇指弧线学习 + 仅 `yaw_error` 校准公式（中力 P95 `0.03°–0.05°`、硬上限 `0.25°–0.35°`）+ C++ 连续抓合衰减滑杆 + 独立荣誉认证 `拟真出杆大师`（不卡主段位）。
+2. **`v1.3e / v1.4`（非剧透预知戏剧慢镜）**：基于当下可观察危险度（进与不进均可触发，绝不剧透结果）+ 实战短促减速 `0.45–0.65x` / 回放大片 `0.22x` + `ReplayController` 严格物理/播放/对局三时钟隔离与瞬跳零重复结算。
+3. **3D 陪练助教精修**：微调脸部颧骨轮廓，增加火球/蓝焰模式下的专属惊呼/应援动作。
+4. **LAN 联机进阶互动**：局内快捷黑话/语音互动、可选出杆倒计时、断线重连恢复。
