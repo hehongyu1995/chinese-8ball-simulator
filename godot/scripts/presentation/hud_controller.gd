@@ -266,8 +266,11 @@ var _fps_panel: PanelContainer = null
 var _fps_label: Label = null
 var _fps_visible: bool = false
 var _fps_accum_t: float = 0.0
+var _btn_camera: Button = null
+var _btn_assist: Button = null
 var _btn_ball_in_hand: Button = null
 var _btn_undo: Button = null
+var _btn_replay: Button = null
 var _btn_preset_sep: VSeparator = null
 var _btn_presets: Array[Button] = []
 var _btn_coach_demo: Button = null
@@ -390,15 +393,26 @@ func apply_capabilities(caps: Dictionary) -> void:
 	var allow_presets := bool(caps.get("allow_rack_presets", true))
 	var allow_bih := bool(caps.get("allow_ball_in_hand", true))
 	var allow_undo := bool(caps.get("allow_undo", true))
+	var allow_replay := bool(caps.get("allow_replay", true))
 	var allow_coach := bool(caps.get("allow_coach_demo", false))
 	var allow_stages := bool(caps.get("allow_stage_select", false))
+	var allow_assist := bool(caps.get("allow_aim_assist_cycle", true))
+	var allow_top_down := bool(caps.get("allow_top_down", true))
 	_show_task_card = bool(caps.get("show_task_card", false))
 
+	if _btn_camera != null:
+		_btn_camera.disabled = not allow_top_down
+		_btn_camera.text = "视角(Tab)" if allow_top_down else "俯视(禁用)"
+	if _btn_assist != null:
+		_btn_assist.disabled = not allow_assist
+		_btn_assist.text = "辅助(G)" if allow_assist else "辅助(锁定)"
 	if _btn_ball_in_hand != null:
 		_btn_ball_in_hand.visible = allow_bih
 	if _btn_undo != null:
 		_btn_undo.visible = allow_undo
 		_btn_undo.text = "重打(R)" if allow_stages else "撤销(R)"
+	if _btn_replay != null:
+		_btn_replay.visible = allow_replay
 	if _btn_preset_sep != null:
 		_btn_preset_sep.visible = allow_presets or allow_coach or allow_stages
 	for pb in _btn_presets:
@@ -650,8 +664,69 @@ func is_match_hud_visible() -> bool:
 	return _match_hud_visible and _match_hud_panel != null and _match_hud_panel.visible
 
 
-func update_match_hud(snapshot: Dictionary, ai_status_text: String = "") -> void:
+func update_match_hud(snapshot: Dictionary, ai_status_text: String = "", extra_badge: String = "") -> void:
 	if _match_hud_panel == null or snapshot.is_empty():
+		return
+
+	var is_pvp := bool(snapshot.get("is_pvp", false))
+	if is_pvp:
+		var local_side := int(snapshot.get("local_side", 0))
+		var current_turn := int(snapshot.get("current_turn", 0))
+		var match_over := bool(snapshot.get("match_over", false))
+		var bih_req := bool(snapshot.get("ball_in_hand_required", false))
+		var local_name := str(snapshot.get("local_name", "我"))
+		var remote_name := str(snapshot.get("remote_name", "对手"))
+		var is_local_p0 := (local_side == 0)
+		var local_grp := int(snapshot.get("local_group", snapshot.get("player_group" if is_local_p0 else "ai_group", MatchMode.Group.OPEN)))
+		var remote_grp := int(snapshot.get("remote_group", snapshot.get("ai_group" if is_local_p0 else "player_group", MatchMode.Group.OPEN)))
+		var local_rem: Array = snapshot.get("local_remaining_ids", snapshot.get("player_remaining_ids" if is_local_p0 else "ai_remaining_ids", []))
+		var remote_rem: Array = snapshot.get("remote_remaining_ids", snapshot.get("ai_remaining_ids" if is_local_p0 else "player_remaining_ids", []))
+
+		var local_active := (not match_over and current_turn == local_side)
+		var remote_active := (not match_over and current_turn != local_side)
+
+		if _match_player_title_lbl != null:
+			_match_player_title_lbl.text = "%s · %s" % [local_name, _short_group_label(local_grp)]
+			_match_player_title_lbl.add_theme_color_override("font_color", Color(0.38, 0.98, 0.74) if local_active else Color(0.76, 0.84, 0.90))
+		if _match_player_style != null:
+			_match_player_style.bg_color = Color(0.05, 0.14, 0.11, 0.92) if local_active else Color(0.045, 0.068, 0.095, 0.72)
+			_match_player_style.border_color = Color(0.30, 0.96, 0.70, 0.92) if local_active else Color(0.28, 0.42, 0.52, 0.36)
+			_match_player_style.set_border_width_all(2 if local_active else 1)
+		if _match_player_balls != null:
+			_match_player_balls.set_balls(local_rem, local_active)
+
+		if _match_ai_title_lbl != null:
+			_match_ai_title_lbl.text = "%s · %s" % [remote_name, _short_group_label(remote_grp)]
+			_match_ai_title_lbl.add_theme_color_override("font_color", Color(1.0, 0.84, 0.34) if remote_active else Color(0.76, 0.84, 0.90))
+		if _match_ai_style != null:
+			_match_ai_style.bg_color = Color(0.14, 0.10, 0.04, 0.92) if remote_active else Color(0.045, 0.068, 0.095, 0.72)
+			_match_ai_style.border_color = Color(1.0, 0.78, 0.28, 0.92) if remote_active else Color(0.28, 0.42, 0.52, 0.36)
+			_match_ai_style.set_border_width_all(2 if remote_active else 1)
+		if _match_ai_balls != null:
+			_match_ai_balls.set_balls(remote_rem, remote_active)
+
+		if _match_diff_lbl != null:
+			_match_diff_lbl.text = ("局域网 · " + extra_badge) if not extra_badge.is_empty() else "局域网 PVP"
+			_match_diff_lbl.add_theme_color_override("font_color", Color(0.38, 0.90, 1.0))
+
+		if _match_status_lbl != null:
+			var status_txt := ""
+			var status_col := Color(0.92, 0.97, 1.0)
+			if match_over:
+				status_txt = "本局结束"
+				status_col = Color(1.0, 0.86, 0.38)
+			elif local_active:
+				if bih_req:
+					status_txt = "摆放自由球"
+					status_col = Color(0.42, 0.98, 0.76)
+				else:
+					status_txt = "你的回合"
+					status_col = Color(0.38, 0.96, 0.72)
+			else:
+				status_txt = ai_status_text if not ai_status_text.is_empty() else "等待对手…"
+				status_col = Color(1.0, 0.82, 0.32)
+			_match_status_lbl.text = status_txt
+			_match_status_lbl.add_theme_color_override("font_color", status_col)
 		return
 
 	var current_turn := int(snapshot.get("current_turn", MatchMode.Side.PLAYER))
@@ -779,6 +854,7 @@ func _build_match_hud_bar() -> void:
 	pv.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_match_player_box.add_child(pv)
 	_match_player_title_lbl = _make_label("我 · 未分色", 13, Color(0.38, 0.98, 0.74))
+	_match_player_title_lbl.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
 	pv.add_child(_match_player_title_lbl)
 	_match_player_balls = MatchBallsRow.new()
 	_match_player_balls.ui_font = _ui_font
@@ -823,6 +899,7 @@ func _build_match_hud_bar() -> void:
 	_match_ai_box.add_child(av)
 	_match_ai_title_lbl = _make_label("小妹 · 未分色", 13, Color(0.76, 0.84, 0.90))
 	_match_ai_title_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
+	_match_ai_title_lbl.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
 	av.add_child(_match_ai_title_lbl)
 	_match_ai_balls = MatchBallsRow.new()
 	_match_ai_balls.ui_font = _ui_font
@@ -1043,14 +1120,17 @@ func _build_bottom_center_power() -> void:
 	vbox.add_child(btn_row1)
 
 	btn_row1.add_child(_make_action_button("出杆", "shoot"))
-	btn_row1.add_child(_make_action_button("视角(Tab)", "toggle_camera"))
+	_btn_camera = _make_action_button("视角(Tab)", "toggle_camera")
+	btn_row1.add_child(_btn_camera)
 	btn_row1.add_child(_make_action_button("镜头(V)", "cycle_shot_cam"))
 	_btn_undo = _make_action_button("重打(R)", "undo")
 	btn_row1.add_child(_btn_undo)
-	btn_row1.add_child(_make_action_button("回放(T)", "replay"))
+	_btn_replay = _make_action_button("回放(T)", "replay")
+	btn_row1.add_child(_btn_replay)
 	btn_row1.add_child(_make_action_button("减速[", "speed_down"))
 	btn_row1.add_child(_make_action_button("加速]", "speed_up"))
-	btn_row1.add_child(_make_action_button("辅助(G)", "assist"))
+	_btn_assist = _make_action_button("辅助(G)", "assist")
+	btn_row1.add_child(_btn_assist)
 
 	var btn_row2 := HBoxContainer.new()
 	btn_row2.alignment = BoxContainer.ALIGNMENT_CENTER

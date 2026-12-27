@@ -98,6 +98,17 @@ const EXPECTED_FILES: Array[String] = [
 	"pve_player_foul_1.ogg",
 	"pve_win_player.ogg",
 	"pve_win_ai.ogg",
+	# LAN PVP Match Mode Coach Reactions (10)
+	"pvp_your_turn_1.ogg",
+	"pvp_your_turn_2.ogg",
+	"pvp_your_turn_3.ogg",
+	"pvp_your_turn_bih.ogg",
+	"pvp_opp_turn_1.ogg",
+	"pvp_opp_turn_2.ogg",
+	"pvp_match_start_you.ogg",
+	"pvp_match_start_opp.ogg",
+	"pvp_win.ogg",
+	"pvp_lose.ogg",
 ]
 
 const POT_POOL: Array[String] = ["pot_1", "pot_2", "pot_3", "pot_4", "pot_5", "pot_6"]
@@ -119,6 +130,8 @@ const PVE_AI_TURN_POOL: Array[String] = ["pve_ai_turn_1", "pve_ai_turn_2"]
 const PVE_AI_POT_POOL: Array[String] = ["pve_ai_pot_1", "pve_ai_pot_2"]
 const PVE_AI_MISS_POOL: Array[String] = ["pve_ai_miss_1", "pve_ai_miss_2"]
 const PVE_PLAYER_FOUL_POOL: Array[String] = ["pve_player_foul_1"]
+const PVP_YOUR_TURN_POOL: Array[String] = ["pvp_your_turn_1", "pvp_your_turn_2", "pvp_your_turn_3"]
+const PVP_OPP_TURN_POOL: Array[String] = ["pvp_opp_turn_1", "pvp_opp_turn_2"]
 
 const INTERRUPT_FADE_SEC := 0.045
 const QUEUE_GAP_SEC := 0.16
@@ -381,6 +394,34 @@ func play_pve_player_foul() -> bool:
 
 func play_pve_result(player_won: bool) -> bool:
 	return _play_clip_id("pve_win_player" if player_won else "pve_win_ai")
+
+
+func play_pvp_match_start(local_starts: bool) -> bool:
+	return _play_clip_id("pvp_match_start_you" if local_starts else "pvp_match_start_opp")
+
+
+func play_pvp_your_turn(ball_in_hand: bool = false) -> bool:
+	if ball_in_hand:
+		return _play_clip_id("pvp_your_turn_bih")
+	return _play_from_pool("pvp_your_turn", PVP_YOUR_TURN_POOL)
+
+
+func queue_pvp_your_turn(ball_in_hand: bool = false) -> bool:
+	if ball_in_hand:
+		return _enqueue_clip_id("pvp_your_turn_bih")
+	return _queue_from_pool("pvp_your_turn", PVP_YOUR_TURN_POOL)
+
+
+func play_pvp_opp_turn() -> bool:
+	return _play_from_pool("pvp_opp_turn", PVP_OPP_TURN_POOL)
+
+
+func queue_pvp_opp_turn() -> bool:
+	return _queue_from_pool("pvp_opp_turn", PVP_OPP_TURN_POOL)
+
+
+func play_pvp_result(local_won: bool) -> bool:
+	return _play_clip_id("pvp_win" if local_won else "pvp_lose")
 
 
 func _play_from_pool(pool_key: String, pool: Array[String]) -> bool:

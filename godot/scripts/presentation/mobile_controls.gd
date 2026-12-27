@@ -914,8 +914,11 @@ func apply_capabilities(caps: Dictionary) -> void:
 	var allow_presets := bool(caps.get("allow_rack_presets", true))
 	var allow_bih := bool(caps.get("allow_ball_in_hand", true))
 	var allow_undo := bool(caps.get("allow_undo", true))
+	var allow_replay := bool(caps.get("allow_replay", true))
 	var allow_coach := bool(caps.get("allow_coach_demo", false))
 	var allow_stages := bool(caps.get("allow_stage_select", false))
+	var allow_assist := bool(caps.get("allow_aim_assist_cycle", true))
+	var allow_top_down := bool(caps.get("allow_top_down", true))
 
 	if _btn_stages != null:
 		_btn_stages.visible = allow_stages
@@ -930,6 +933,12 @@ func apply_capabilities(caps: Dictionary) -> void:
 	if _btn_undo != null:
 		_btn_undo.visible = allow_undo
 		_btn_undo.text = "← 重打" if allow_stages else "← 撤销"
+	if _btn_replay != null:
+		_btn_replay.visible = allow_replay
+	if _btn_assist != null:
+		_btn_assist.visible = allow_assist
+	if _btn_camera != null:
+		_btn_camera.visible = allow_top_down
 
 
 func set_phase_state(
@@ -1392,6 +1401,10 @@ func _apply_visibility_state() -> void:
 		_cancel_badge.visible = false
 	if _bih_bar != null:
 		_bih_bar.visible = _active and _gameplay_visible and _is_ball_in_hand
+	if _btn_assist != null:
+		_btn_assist.visible = bool(_caps.get("allow_aim_assist_cycle", true))
+	if _btn_camera != null:
+		_btn_camera.visible = bool(_caps.get("allow_top_down", true))
 
 
 func _update_safe_area_layout() -> void:

@@ -7,6 +7,8 @@ extends CanvasLayer
 signal enter_free_play_requested()
 signal enter_pve_match_requested(difficulty: String)
 signal pve_rematch_requested(difficulty: String)
+signal open_lan_lobby_requested()
+signal pvp_rematch_requested()
 signal open_stage_select_requested()
 signal back_to_main_menu_requested()
 signal stage_selected(stage_index: int)
@@ -34,8 +36,11 @@ var _cached_store: ProgressStore = null
 var _current_stage_idx: int = -1
 
 # Dynamic widgets updated on open
+var _main_cards_row: HBoxContainer = null
+var _main_menu_cards: Array[PanelContainer] = []
 var _hero_progress_lbl: Label = null
 var _hero_pve_stats_lbl: Label = null
+var _hero_pvp_stats_lbl: Label = null
 var _stage_summary_lbl: Label = null
 var _stage_grid: GridContainer = null
 var _tier_buttons: Dictionary = {}
@@ -57,10 +62,13 @@ var _res_btn_row: HBoxContainer = null
 var _mres_title_lbl: Label = null
 var _mres_meta_lbl: Label = null
 var _mres_reason_lbl: Label = null
+var _mres_left_hdr_lbl: Label = null
+var _mres_right_hdr_lbl: Label = null
 var _mres_player_summary_lbl: Label = null
 var _mres_ai_summary_lbl: Label = null
 var _mres_record_lbl: Label = null
 var _mres_btn_row: HBoxContainer = null
+var _mres_pvp_rematch_btn: Button = null
 
 
 func _init() -> void:
@@ -124,7 +132,7 @@ func is_blocking_input() -> bool:
 	return is_main_menu_visible() or is_stage_select_visible() or is_result_visible() or is_match_result_visible()
 
 
-func show_main_menu(progress_summary: Dictionary, pve_stats: Dictionary = {}) -> void:
+func show_main_menu(progress_summary: Dictionary, pve_stats: Dictionary = {}, pvp_stats: Dictionary = {}) -> void:
 	hide_all()
 	var comp := int(progress_summary.get("completed_count", 0))
 	var tot := int(progress_summary.get("total_stages", 15))
@@ -136,6 +144,11 @@ func show_main_menu(progress_summary: Dictionary, pve_stats: Dictionary = {}) ->
 		var wins := int(pve_stats.get("wins", 0))
 		var losses := int(pve_stats.get("losses", 0))
 		_hero_pve_stats_lbl.text = "对战战绩：%d 胜 · %d 负" % [wins, losses]
+	if _hero_pvp_stats_lbl != null:
+		var pvp_wins := int(pvp_stats.get("wins", 0))
+		var pvp_losses := int(pvp_stats.get("losses", 0))
+		_hero_pvp_stats_lbl.text = "联机战绩：%d 胜 · %d 负" % [pvp_wins, pvp_losses]
+	_update_responsive_layout()
 	if _main_menu_view != null:
 		_main_menu_view.visible = true
 
@@ -260,12 +273,18 @@ func show_stage_result(stage: Dictionary, eval_res: Dictionary, has_next: bool) 
 
 func show_match_result(match_snapshot: Dictionary, pve_stats: Dictionary) -> void:
 	hide_all()
+	_mres_pvp_rematch_btn = null
 	var winner_side := int(match_snapshot.get("winner_side", -1))
 	var player_won := (winner_side == MatchMode.Side.PLAYER)
 	var diff := str(match_snapshot.get("difficulty", "medium"))
 	var diff_label := str(match_snapshot.get("difficulty_label", MatchMode.get_difficulty_display_name(diff)))
 	var win_reason := str(match_snapshot.get("win_reason", ""))
 	var rounds := maxi(1, int(match_snapshot.get("turn_index", 1)) - 1)
+
+	if _mres_left_hdr_lbl != null:
+		_mres_left_hdr_lbl.text = "我"
+	if _mres_right_hdr_lbl != null:
+		_mres_right_hdr_lbl.text = "陪练小妹"
 
 	if _mres_title_lbl != null:
 		_mres_title_lbl.text = "◆ 本局胜利！" if player_won else "小妹拿下本局"
@@ -337,6 +356,114 @@ func show_match_result(match_snapshot: Dictionary, pve_stats: Dictionary) -> voi
 		_match_result_view.visible = true
 
 
+func show_pvp_match_result(
+	match_snapshot: Dictionary,
+	pvp_stats: Dictionary,
+	local_ready: bool = false,
+	peer_ready: bool = false
+) -> void:
+	hide_all()
+	var winner_side := int(match_snapshot.get("winner_side", -1))
+	var local_side := int(match_snapshot.get("local_side", 0))
+	var local_won := (winner_side == local_side)
+	var win_reason := str(match_snapshot.get("win_reason", ""))
+	var rounds := maxi(1, int(match_snapshot.get("turn_index", 1)) - 1)
+	var local_name := str(match_snapshot.get("local_name", "我"))
+	var remote_name := str(match_snapshot.get("remote_name", "对手"))
+
+	if _mres_left_hdr_lbl != null:
+		_mres_left_hdr_lbl.text = local_name
+	if _mres_right_hdr_lbl != null:
+		_mres_right_hdr_lbl.text = remote_name
+
+	if _mres_title_lbl != null:
+		_mres_title_lbl.text = "◆ 联机胜利！" if local_won else "对手拿下本局"
+		_mres_title_lbl.add_theme_color_override("font_color", Color(0.32, 0.96, 0.68) if local_won else Color(1.0, 0.72, 0.34))
+	if _mres_meta_lbl != null:
+		_mres_meta_lbl.text = "模式：局域网 PVP   ·   总杆回合：%d" % rounds
+	if _mres_reason_lbl != null:
+		_mres_reason_lbl.text = win_reason
+		_mres_reason_lbl.add_theme_color_override("font_color", Color(0.92, 0.97, 0.94) if local_won else Color(1.0, 0.86, 0.72))
+
+	var is_local_p0 := (local_side == 0)
+	if _mres_player_summary_lbl != null:
+		var l_grp := str(match_snapshot.get("local_group_label", match_snapshot.get("player_group_label" if is_local_p0 else "ai_group_label", "未分色")))
+		var l_shots := int(match_snapshot.get("local_shots", match_snapshot.get("player_shots" if is_local_p0 else "ai_shots", 0)))
+		var l_fouls := int(match_snapshot.get("local_fouls", match_snapshot.get("player_fouls" if is_local_p0 else "ai_fouls", 0)))
+		_mres_player_summary_lbl.text = "球组：%s\n击球：%d 杆\n犯规：%d 次" % [l_grp, l_shots, l_fouls]
+
+	if _mres_ai_summary_lbl != null:
+		var r_grp := str(match_snapshot.get("remote_group_label", match_snapshot.get("ai_group_label" if is_local_p0 else "player_group_label", "未分色")))
+		var r_shots := int(match_snapshot.get("remote_shots", match_snapshot.get("ai_shots" if is_local_p0 else "player_shots", 0)))
+		var r_fouls := int(match_snapshot.get("remote_fouls", match_snapshot.get("ai_fouls" if is_local_p0 else "player_fouls", 0)))
+		_mres_ai_summary_lbl.text = "球组：%s\n击球：%d 杆\n犯规：%d 次" % [r_grp, r_shots, r_fouls]
+
+	if _mres_record_lbl != null:
+		var w := int(pvp_stats.get("wins", 0))
+		var l := int(pvp_stats.get("losses", 0))
+		_mres_record_lbl.text = "联机总战绩：%d 胜 · %d 负" % [w, l]
+
+	if _mres_btn_row != null:
+		for ch in _mres_btn_row.get_children():
+			ch.queue_free()
+		_mres_pvp_rematch_btn = _make_accent_button("再来一局", Color(0.14, 0.58, 0.42), func() -> void:
+			pvp_rematch_requested.emit()
+		)
+		_mres_pvp_rematch_btn.custom_minimum_size = Vector2(210, 42)
+		_mres_btn_row.add_child(_mres_pvp_rematch_btn)
+		update_pvp_rematch_status(local_ready, peer_ready)
+
+		var back_btn := _make_std_button("返回主菜单", func() -> void:
+			back_to_main_menu_requested.emit()
+		)
+		back_btn.custom_minimum_size = Vector2(126, 42)
+		_mres_btn_row.add_child(back_btn)
+
+	if _match_result_view != null:
+		_match_result_view.visible = true
+
+
+func update_pvp_rematch_status(local_ready: bool, peer_ready: bool) -> void:
+	if _mres_pvp_rematch_btn == null:
+		return
+	var text := "再来一局"
+	var col := Color(0.14, 0.58, 0.42)
+	var dis := false
+	if local_ready and peer_ready:
+		text = "双方已就绪，正在开局…"
+		col = Color(0.14, 0.58, 0.42)
+		dis = true
+	elif local_ready:
+		text = "已请求再战，等待对方…"
+		col = Color(0.18, 0.34, 0.44)
+		dis = true
+	elif peer_ready:
+		text = "对方请求再战 · 点击开局"
+		col = Color(0.14, 0.58, 0.78)
+		dis = false
+
+	_mres_pvp_rematch_btn.text = text
+	_mres_pvp_rematch_btn.disabled = dis
+	var normal := StyleBoxFlat.new()
+	normal.bg_color = col
+	normal.border_color = col.lightened(0.18 if dis else 0.34)
+	normal.set_border_width_all(1)
+	normal.set_corner_radius_all(8)
+	normal.content_margin_left = 14
+	normal.content_margin_right = 14
+	normal.content_margin_top = 8
+	normal.content_margin_bottom = 8
+	_mres_pvp_rematch_btn.add_theme_stylebox_override("normal", normal)
+	_mres_pvp_rematch_btn.add_theme_stylebox_override("disabled", normal)
+	var hover := normal.duplicate() as StyleBoxFlat
+	hover.bg_color = col if dis else col.lightened(0.12)
+	_mres_pvp_rematch_btn.add_theme_stylebox_override("hover", hover)
+	_mres_pvp_rematch_btn.add_theme_stylebox_override("pressed", hover)
+	var fcol := Color(0.76, 0.86, 0.92) if dis else Color(0.98, 0.99, 1.0)
+	_mres_pvp_rematch_btn.add_theme_color_override("font_color", fcol)
+	_mres_pvp_rematch_btn.add_theme_color_override("font_disabled_color", fcol)
+
+
 func _build_main_menu() -> void:
 	_main_menu_view = Control.new()
 	_main_menu_view.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
@@ -374,24 +501,27 @@ func _build_main_menu() -> void:
 	sub.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	title_box.add_child(sub)
 
-	# Three equal-height dark-glass mode cards.
+	# Four equal-height dark-glass mode cards (1x4 responsive row).
 	var cards_row := HBoxContainer.new()
 	cards_row.alignment = BoxContainer.ALIGNMENT_CENTER
-	cards_row.add_theme_constant_override("separation", 18)
+	cards_row.add_theme_constant_override("separation", 14)
+	_main_cards_row = cards_row
+	_main_menu_cards.clear()
 	vbox.add_child(cards_row)
 
 	# Card 1: Academy Challenges.
-	var card_ch := _make_glass_panel(Color(0.048, 0.078, 0.112, 0.90), Color(0.28, 0.84, 0.72, 0.65), 14, 18)
-	card_ch.custom_minimum_size = Vector2(316, 250)
+	var card_ch := _make_glass_panel(Color(0.048, 0.078, 0.112, 0.90), Color(0.28, 0.84, 0.72, 0.65), 14, 16)
+	card_ch.custom_minimum_size = Vector2(280, 254)
+	_main_menu_cards.append(card_ch)
 	cards_row.add_child(card_ch)
 	var ch_v := VBoxContainer.new()
-	ch_v.add_theme_constant_override("separation", 9)
+	ch_v.add_theme_constant_override("separation", 8)
 	card_ch.add_child(ch_v)
-	ch_v.add_child(_make_label("◎ 单球教学挑战", 20, Color(0.98, 0.99, 1.0)))
+	ch_v.add_child(_make_label("◎ 单球教学挑战", 19, Color(0.98, 0.99, 1.0)))
 	var ch_desc := _make_label("初级基本杆法 · 吃库加塞 · 贴库抬杆\n翻袋组合 · 三大经典绝杀名场面", 13, Color(0.76, 0.86, 0.92))
 	ch_desc.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	ch_v.add_child(ch_desc)
-	_hero_progress_lbl = _make_label("已完成 0 / 15 关   ★ 0 / 45", 15, Color(1.0, 0.84, 0.28))
+	_hero_progress_lbl = _make_label("已完成 0 / 15 关   ★ 0 / 45", 14, Color(1.0, 0.84, 0.28))
 	ch_v.add_child(_hero_progress_lbl)
 	var spacer1 := Control.new()
 	spacer1.size_flags_vertical = Control.SIZE_EXPAND_FILL
@@ -400,17 +530,18 @@ func _build_main_menu() -> void:
 	btn_ch.custom_minimum_size = Vector2(0, 42)
 	ch_v.add_child(btn_ch)
 
-	# Card 2 (Center Highlight): PVE Coach Match.
-	var card_pve := _make_glass_panel(Color(0.068, 0.060, 0.044, 0.92), Color(0.98, 0.78, 0.28, 0.85), 14, 16)
+	# Card 2: PVE Coach Match.
+	var card_pve := _make_glass_panel(Color(0.068, 0.060, 0.044, 0.92), Color(0.98, 0.78, 0.28, 0.85), 14, 15)
 	var pve_style := card_pve.get_theme_stylebox("panel") as StyleBoxFlat
 	if pve_style != null:
 		pve_style.set_border_width_all(2)
-	card_pve.custom_minimum_size = Vector2(316, 250)
+	card_pve.custom_minimum_size = Vector2(280, 254)
+	_main_menu_cards.append(card_pve)
 	cards_row.add_child(card_pve)
 	var pve_v := VBoxContainer.new()
 	pve_v.add_theme_constant_override("separation", 6)
 	card_pve.add_child(pve_v)
-	pve_v.add_child(_make_label("◆ 陪练小妹对战", 20, Color(1.0, 0.92, 0.62)))
+	pve_v.add_child(_make_label("◆ 陪练小妹对战", 19, Color(1.0, 0.92, 0.62)))
 	var pve_desc := _make_label("标准中式八球双人对局 · 三档物理 AI\n自动分色 · 自由球 · 小妹亲自上台执杆", 13, Color(0.90, 0.86, 0.76))
 	pve_desc.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	pve_v.add_child(pve_desc)
@@ -440,14 +571,39 @@ func _build_main_menu() -> void:
 			d_btn.add_theme_stylebox_override("pressed", d_hv)
 		pve_btns.add_child(d_btn)
 
-	# Card 3: Free Play.
-	var card_fp := _make_glass_panel(Color(0.048, 0.078, 0.112, 0.90), Color(0.32, 0.68, 0.94, 0.65), 14, 18)
-	card_fp.custom_minimum_size = Vector2(316, 250)
+	# Card 3: LAN PVP Match.
+	var card_pvp := _make_glass_panel(Color(0.042, 0.082, 0.126, 0.92), Color(0.26, 0.86, 1.0, 0.85), 14, 16)
+	var pvp_style := card_pvp.get_theme_stylebox("panel") as StyleBoxFlat
+	if pvp_style != null:
+		pvp_style.set_border_width_all(2)
+	card_pvp.custom_minimum_size = Vector2(280, 254)
+	_main_menu_cards.append(card_pvp)
+	cards_row.add_child(card_pvp)
+	var pvp_v := VBoxContainer.new()
+	pvp_v.add_theme_constant_override("separation", 8)
+	card_pvp.add_child(pvp_v)
+	pvp_v.add_child(_make_label("★ 局域网联机 PVP", 19, Color(0.56, 0.94, 1.0)))
+	var pvp_desc := _make_label("同 Wi-Fi / 热点好友对战\n自动发现 · IP 直连 · 语音提醒", 13, Color(0.78, 0.90, 0.96))
+	pvp_desc.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	pvp_v.add_child(pvp_desc)
+	_hero_pvp_stats_lbl = _make_label("联机战绩：0 胜 · 0 负", 14, Color(0.42, 0.90, 1.0))
+	pvp_v.add_child(_hero_pvp_stats_lbl)
+	var spacer_pvp := Control.new()
+	spacer_pvp.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	pvp_v.add_child(spacer_pvp)
+	var btn_pvp := _make_accent_button("进入联机大厅", Color(0.10, 0.56, 0.78), func() -> void: open_lan_lobby_requested.emit())
+	btn_pvp.custom_minimum_size = Vector2(0, 42)
+	pvp_v.add_child(btn_pvp)
+
+	# Card 4: Free Play.
+	var card_fp := _make_glass_panel(Color(0.048, 0.078, 0.112, 0.90), Color(0.32, 0.68, 0.94, 0.65), 14, 16)
+	card_fp.custom_minimum_size = Vector2(280, 254)
+	_main_menu_cards.append(card_fp)
 	cards_row.add_child(card_fp)
 	var fp_v := VBoxContainer.new()
-	fp_v.add_theme_constant_override("separation", 9)
+	fp_v.add_theme_constant_override("separation", 8)
 	card_fp.add_child(fp_v)
-	fp_v.add_child(_make_label("◉ 自由练球模式", 20, Color(0.98, 0.99, 1.0)))
+	fp_v.add_child(_make_label("◉ 自由练球模式", 19, Color(0.98, 0.99, 1.0)))
 	var fp_desc := _make_label("16 球标准开球阵 / 切球与加塞练习\n双球沙盒 / 自由摆球 / 慢放复盘", 13, Color(0.76, 0.86, 0.92))
 	fp_desc.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	fp_v.add_child(fp_desc)
@@ -887,7 +1043,8 @@ func _build_match_result_modal() -> void:
 	var p_v := VBoxContainer.new()
 	p_v.add_theme_constant_override("separation", 6)
 	p_box.add_child(p_v)
-	p_v.add_child(_make_label("我", 16, Color(0.36, 0.96, 0.72)))
+	_mres_left_hdr_lbl = _make_label("我", 16, Color(0.36, 0.96, 0.72))
+	p_v.add_child(_mres_left_hdr_lbl)
 	_mres_player_summary_lbl = _make_label("", 14, Color(0.90, 0.96, 0.94))
 	p_v.add_child(_mres_player_summary_lbl)
 
@@ -897,7 +1054,8 @@ func _build_match_result_modal() -> void:
 	var a_v := VBoxContainer.new()
 	a_v.add_theme_constant_override("separation", 6)
 	a_box.add_child(a_v)
-	a_v.add_child(_make_label("陪练小妹", 16, Color(1.0, 0.82, 0.36)))
+	_mres_right_hdr_lbl = _make_label("陪练小妹", 16, Color(1.0, 0.82, 0.36))
+	a_v.add_child(_mres_right_hdr_lbl)
 	_mres_ai_summary_lbl = _make_label("", 14, Color(0.96, 0.93, 0.88))
 	a_v.add_child(_mres_ai_summary_lbl)
 
@@ -989,6 +1147,11 @@ func _update_responsive_layout() -> void:
 		_brief_dock.offset_right = dock_w * 0.5
 	if _stage_grid != null:
 		_stage_grid.columns = 5 if vp_w >= 1200.0 else 4
+	if not _main_menu_cards.is_empty():
+		var card_w := clampf((vp_w - 120.0) / 4.0, 232.0, 286.0)
+		for card in _main_menu_cards:
+			if card != null:
+				card.custom_minimum_size = Vector2(card_w, 254.0)
 
 
 func _create_cjk_font() -> Font:

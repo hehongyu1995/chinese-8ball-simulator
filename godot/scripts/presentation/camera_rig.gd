@@ -112,9 +112,22 @@ func toggle_aim_topdown() -> int:
 	return mode
 
 
-func cycle_post_shot_policy() -> int:
+func cycle_post_shot_policy(allow_top_down: bool = true) -> int:
+	if not allow_top_down:
+		if post_shot_policy == PostShotPolicy.SMART_OVERVIEW:
+			post_shot_policy = PostShotPolicy.STAY_STILL
+		else:
+			post_shot_policy = PostShotPolicy.SMART_OVERVIEW
+		return post_shot_policy
 	post_shot_policy = (post_shot_policy + 1) % 3
 	return post_shot_policy
+
+
+func enforce_no_top_down() -> void:
+	if mode == Mode.TOP_DOWN:
+		set_mode(Mode.AIM)
+	if post_shot_policy == PostShotPolicy.TOP_DOWN:
+		post_shot_policy = PostShotPolicy.SMART_OVERVIEW
 
 
 func get_post_shot_policy_name() -> String:

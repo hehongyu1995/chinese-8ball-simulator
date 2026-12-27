@@ -147,6 +147,13 @@ func cycle_level() -> int:
 	return level
 
 
+func set_level(new_level: int) -> int:
+	level = clampi(new_level, 0, 3)
+	if level == Level.OFF:
+		clear()
+	return level
+
+
 func get_level_name() -> String:
 	match level:
 		Level.CLEAN_PRO:

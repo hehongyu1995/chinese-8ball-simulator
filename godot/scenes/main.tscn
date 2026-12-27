@@ -1,4 +1,4 @@
-[gd_scene load_steps=26 format=3 uid="uid://c8b_main_scene"]
+[gd_scene load_steps=29 format=3 uid="uid://c8b_main_scene"]
 
 [ext_resource type="Script" path="res://scripts/presentation/main.gd" id="1_main"]
 [ext_resource type="Script" path="res://scripts/presentation/table_builder.gd" id="2_table"]
@@ -22,6 +22,9 @@
 [ext_resource type="Script" path="res://scripts/presentation/glossary_modal.gd" id="20_glossary"]
 [ext_resource type="Script" path="res://scripts/presentation/shot_callout_hud.gd" id="21_callout"]
 [ext_resource type="Script" path="res://scripts/presentation/haptics_manager.gd" id="22_haptics"]
+[ext_resource type="Script" path="res://scripts/presentation/lan_lobby_modal.gd" id="23_lan_lobby"]
+[ext_resource type="Script" path="res://scripts/net/lan_discovery.gd" id="24_lan_discovery"]
+[ext_resource type="Script" path="res://scripts/net/lan_session.gd" id="25_lan_session"]
 
 [sub_resource type="ProceduralSkyMaterial" id="SkyMat_room"]
 sky_top_color = Color(0.04, 0.06, 0.09, 1)
@@ -124,6 +127,10 @@ script = ExtResource("10_menu")
 [node name="SettingsMenu" type="CanvasLayer" parent="."]
 script = ExtResource("13_settings")
 
+[node name="LanLobbyModal" type="CanvasLayer" parent="."]
+layer = 14
+script = ExtResource("23_lan_lobby")
+
 [node name="GlossaryModal" type="CanvasLayer" parent="."]
 layer = 16
 script = ExtResource("20_glossary")
@@ -146,3 +153,9 @@ script = ExtResource("22_haptics")
 
 [node name="GraphicsManager" type="Node" parent="."]
 script = ExtResource("12_gfx")
+
+[node name="LanDiscovery" type="Node" parent="."]
+script = ExtResource("24_lan_discovery")
+
+[node name="LanSession" type="Node" parent="."]
+script = ExtResource("25_lan_session")

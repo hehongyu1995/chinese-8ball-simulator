@@ -10,11 +10,14 @@ const PVE_DIFFICULTIES := ["easy", "medium", "hard"]
 var file_path: String = DEFAULT_PATH
 var _stars_by_stage: Dictionary = {}
 var _pve_stats: Dictionary = {}
+var _pvp_stats: Dictionary = {"wins": 0, "losses": 0}
+var _player_name: String = ""
 
 
 func _init(custom_path: String = DEFAULT_PATH) -> void:
 	file_path = custom_path
 	_reset_pve_stats()
+	_reset_pvp_state()
 	load_progress()
 
 
@@ -24,9 +27,15 @@ func _reset_pve_stats() -> void:
 		_pve_stats[diff] = {"wins": 0, "losses": 0}
 
 
+func _reset_pvp_state() -> void:
+	_pvp_stats = {"wins": 0, "losses": 0}
+	_player_name = ""
+
+
 func load_progress() -> void:
 	_stars_by_stage.clear()
 	_reset_pve_stats()
+	_reset_pvp_state()
 	if not FileAccess.file_exists(file_path):
 		return
 	var f := FileAccess.open(file_path, FileAccess.READ)
@@ -55,12 +64,26 @@ func load_progress() -> void:
 					"losses": maxi(0, int(entry.get("losses", 0))),
 				}
 
+	var raw_pvp: Variant = data.get("pvp_stats", null)
+	if raw_pvp is Dictionary:
+		var pvp_dict := raw_pvp as Dictionary
+		_pvp_stats = {
+			"wins": maxi(0, int(pvp_dict.get("wins", 0))),
+			"losses": maxi(0, int(pvp_dict.get("losses", 0))),
+		}
+
+	var raw_name: Variant = data.get("player_name", "")
+	if raw_name is String:
+		_player_name = LanProtocol.sanitize_nickname(str(raw_name), "")
+
 
 func save_progress() -> bool:
 	var payload := {
 		"version": 1,
 		"stars": _stars_by_stage,
 		"pve_stats": _pve_stats,
+		"pvp_stats": _pvp_stats,
+		"player_name": _player_name,
 	}
 	var f := FileAccess.open(file_path, FileAccess.WRITE)
 	if f == null:
@@ -124,9 +147,34 @@ func get_pve_stats(difficulty: String = "") -> Dictionary:
 	}
 
 
+func record_pvp_result(won: bool) -> void:
+	if won:
+		_pvp_stats["wins"] = int(_pvp_stats.get("wins", 0)) + 1
+	else:
+		_pvp_stats["losses"] = int(_pvp_stats.get("losses", 0)) + 1
+	save_progress()
+
+
+func get_pvp_stats() -> Dictionary:
+	return {
+		"wins": int(_pvp_stats.get("wins", 0)),
+		"losses": int(_pvp_stats.get("losses", 0)),
+	}
+
+
+func get_player_name() -> String:
+	return _player_name
+
+
+func set_player_name(p_name: String) -> void:
+	_player_name = LanProtocol.sanitize_nickname(p_name, "")
+	save_progress()
+
+
 func clear_all(delete_file: bool = false) -> void:
 	_stars_by_stage.clear()
 	_reset_pve_stats()
+	_reset_pvp_state()
 	if delete_file and FileAccess.file_exists(file_path):
 		DirAccess.remove_absolute(ProjectSettings.globalize_path(file_path))
 

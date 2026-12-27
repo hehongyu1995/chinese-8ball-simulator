@@ -133,6 +133,14 @@ func _init() -> void:
 var _pending_root: Node = null
 var _frames: int = 0
 var _pre_shot_cam_pos: Vector3 = Vector3.ZERO
+var _test_gset: GraphicsSettings = null
+var _host_main: Node = null
+var _guest_main: Node = null
+var _host_iso_store: ProgressStore = null
+var _guest_iso_store: ProgressStore = null
+var _host_iso_gfx: GraphicsSettings = null
+var _guest_iso_gfx: GraphicsSettings = null
+var _lan_scene: PackedScene = null
 
 
 func _process(_delta: float) -> bool:
@@ -815,8 +823,22 @@ func _process(_delta: float) -> bool:
 			var v_expected: int = vm.get_expected_sample_count()
 			var v_missing: Array[String] = vm.get_missing_samples()
 			_assert_true(
-				v_expected == 79 and v_loaded == v_expected and v_missing.is_empty(),
-				"All %d OGG voice samples (66 coach + 13 callout) loaded cleanly (got %d, missing=%s)" % [v_expected, v_loaded, str(v_missing)]
+				v_expected == 89 and v_loaded == v_expected and v_missing.is_empty(),
+				"All %d OGG voice samples (54 coach + 13 callout + 12 PVE + 10 LAN PVP) loaded cleanly (got %d, missing=%s)" % [v_expected, v_loaded, str(v_missing)]
+			)
+			var pvp_clips: Array[String] = [
+				"pvp_your_turn_1", "pvp_your_turn_2", "pvp_your_turn_3", "pvp_your_turn_bih",
+				"pvp_opp_turn_1", "pvp_opp_turn_2",
+				"pvp_match_start_you", "pvp_match_start_opp",
+				"pvp_win", "pvp_lose",
+			]
+			var pvp_missing: Array[String] = []
+			for pcid in pvp_clips:
+				if not vm._clips.has(pcid):
+					pvp_missing.append(pcid)
+			_assert_true(
+				pvp_missing.is_empty(),
+				"All 10 pvp_*.ogg clips loaded into VoiceManager (missing=%s)" % str(pvp_missing)
 			)
 
 			# Voice settings must persist cleanly without mutating graphics preset ("ultra").
@@ -875,6 +897,19 @@ func _process(_delta: float) -> bool:
 			_assert_true(vm.play_miss(true, false) and VoiceManager.MISS_JAW_POOL.has(vm.last_played_id), "play_miss(true, false) routed to MISS_JAW_POOL (%s)" % vm.last_played_id)
 			_assert_true(vm.play_miss(false, true) and VoiceManager.MISS_WHIFF_POOL.has(vm.last_played_id), "play_miss(false, true) routed to MISS_WHIFF_POOL (%s)" % vm.last_played_id)
 			_assert_true(vm.play_idle_nudge() and VoiceManager.IDLE_POOL.has(vm.last_played_id), "play_idle_nudge() routed to IDLE_POOL (%s)" % vm.last_played_id)
+			_assert_true(
+				vm.play_pvp_match_start(true) and vm.last_played_id == "pvp_match_start_you"
+				and vm.play_pvp_match_start(false) and vm.last_played_id == "pvp_match_start_opp"
+				and vm.play_pvp_your_turn(false) and VoiceManager.PVP_YOUR_TURN_POOL.has(vm.last_played_id)
+				and vm.play_pvp_your_turn(true) and vm.last_played_id == "pvp_your_turn_bih"
+				and vm.queue_pvp_your_turn(false) and VoiceManager.PVP_YOUR_TURN_POOL.has(vm.last_played_id)
+				and vm.queue_pvp_your_turn(true) and vm.last_played_id == "pvp_your_turn_bih"
+				and vm.play_pvp_opp_turn() and VoiceManager.PVP_OPP_TURN_POOL.has(vm.last_played_id)
+				and vm.queue_pvp_opp_turn() and VoiceManager.PVP_OPP_TURN_POOL.has(vm.last_played_id)
+				and vm.play_pvp_result(true) and vm.last_played_id == "pvp_win"
+				and vm.play_pvp_result(false) and vm.last_played_id == "pvp_lose",
+				"All VoiceManager PVP methods route cleanly (match_start, your_turn, your_turn_bih, queue_*, opp_turn, result)"
+			)
 
 			# Aiming idle nudge fires after advancing _aim_idle_timer past 20s.
 			_pending_root._reset_aim_idle_timer()
@@ -2055,7 +2090,7 @@ func _process(_delta: float) -> bool:
 
 		# ------------------------------------------------------------------
 		# 22. PVE MatchMode, 3-Tier AiPlayer, Coach 12-Anim + 2-Bone IK,
-		#     79 Voices & End-to-End Integration Audit
+		#     89 Voices (incl. 10 LAN PVP) & End-to-End Integration Audit
 		# ------------------------------------------------------------------
 		print("--- Section 22: PVE MatchMode, 3-Tier AiPlayer, Coach 12-Anim IK & E2E Audit ---")
 
@@ -3465,9 +3500,843 @@ func _process(_delta: float) -> bool:
 
 		vr_cue.queue_free()
 		vr_ui.queue_free()
+		_test_gset = gset
+
+		# ------------------------------------------------------------------
+		# 25. LAN PVP Multiplayer (Protocol, Discovery, Session,
+		#     Authoritative Sync, Turn Voice/Haptics, UI & Zero-Tofu)
+		# ------------------------------------------------------------------
+		print("--- Section 25: LAN PVP Multiplayer Audit ---")
+
+		# 25a. LanProtocol unit tests.
+		var msg_a := LanProtocol.encode_message("ping", {"ts": 1234})
+		var msg_b := LanProtocol.encode_message("pong", {"ts": 5678})
+		var sticky := PackedByteArray()
+		sticky.append_array(msg_a)
+		sticky.append_array(msg_b)
+		var ext_sticky := LanProtocol.extract_frames(sticky)
+		var sticky_frames: Array = ext_sticky["frames"]
+		var sticky_ok := (
+			str(ext_sticky["error"]).is_empty()
+			and (ext_sticky["remaining"] as PackedByteArray).is_empty()
+			and sticky_frames.size() == 2
+			and str((sticky_frames[0] as Dictionary)["t"]) == "ping"
+			and int(((sticky_frames[0] as Dictionary)["p"] as Dictionary)["ts"]) == 1234
+			and str((sticky_frames[1] as Dictionary)["t"]) == "pong"
+			and int(((sticky_frames[1] as Dictionary)["p"] as Dictionary)["ts"]) == 5678
+		)
+
+		var split_idx := msg_a.size() - 3
+		var part1 := msg_a.slice(0, split_idx)
+		var part2 := msg_a.slice(split_idx, msg_a.size())
+		var ext_half1 := LanProtocol.extract_frames(part1)
+		var half_buf := PackedByteArray()
+		half_buf.append_array(ext_half1["remaining"] as PackedByteArray)
+		half_buf.append_array(part2)
+		var ext_half2 := LanProtocol.extract_frames(half_buf)
+		var half_ok := (
+			str(ext_half1["error"]).is_empty()
+			and (ext_half1["frames"] as Array).is_empty()
+			and str(ext_half2["error"]).is_empty()
+			and (ext_half2["frames"] as Array).size() == 1
+			and str(((ext_half2["frames"] as Array)[0] as Dictionary)["t"]) == "ping"
+		)
+
+		var zero_len_buf := PackedByteArray([0, 0, 0, 0])
+		var over_len := LanProtocol.MAX_FRAME_BYTES + 1
+		var over_len_buf := PackedByteArray([
+			(over_len >> 24) & 0xFF,
+			(over_len >> 16) & 0xFF,
+			(over_len >> 8) & 0xFF,
+			over_len & 0xFF,
+		])
+		var bad_json_body := "{bad".to_utf8_buffer()
+		var bad_json_buf := PackedByteArray([0, 0, 0, bad_json_body.size()])
+		bad_json_buf.append_array(bad_json_body)
+		var reject_framing_ok := (
+			LanProtocol.encode_message("").is_empty()
+			and not str(LanProtocol.extract_frames(zero_len_buf)["error"]).is_empty()
+			and not str(LanProtocol.extract_frames(over_len_buf)["error"]).is_empty()
+			and not str(LanProtocol.extract_frames(bad_json_buf)["error"]).is_empty()
+		)
+
+		var ipv4_ok := (
+			LanProtocol.is_valid_ipv4("127.0.0.1")
+			and LanProtocol.is_valid_ipv4("192.168.1.10")
+			and LanProtocol.is_valid_ipv4("0.0.0.0")
+			and LanProtocol.is_valid_ipv4("255.255.255.255")
+			and not LanProtocol.is_valid_ipv4("")
+			and not LanProtocol.is_valid_ipv4("192.168.01.1")
+			and not LanProtocol.is_valid_ipv4("256.0.0.1")
+			and not LanProtocol.is_valid_ipv4("1.2.3")
+			and not LanProtocol.is_valid_ipv4("a.b.c.d")
+			and not LanProtocol.is_valid_ipv4("1.2.3.4.5")
+			and LanProtocol.is_private_lan_ipv4("192.168.1.5")
+			and LanProtocol.is_private_lan_ipv4("10.0.0.1")
+			and LanProtocol.is_private_lan_ipv4("172.16.0.1")
+			and LanProtocol.is_private_lan_ipv4("172.31.255.254")
+			and not LanProtocol.is_private_lan_ipv4("172.15.0.1")
+			and not LanProtocol.is_private_lan_ipv4("172.32.0.1")
+			and not LanProtocol.is_private_lan_ipv4("8.8.8.8")
+			and not LanProtocol.is_private_lan_ipv4("127.0.0.1")
+		)
+
+		var ep_pure := LanProtocol.parse_host_endpoint("192.168.1.105")
+		var ep_port := LanProtocol.parse_host_endpoint("192.168.1.105:19850")
+		var ep_fw := LanProtocol.parse_host_endpoint("192.168.1.105：19852")
+		var ep_bad1 := LanProtocol.parse_host_endpoint("")
+		var ep_bad2 := LanProtocol.parse_host_endpoint("192.168.1.105:0")
+		var ep_bad3 := LanProtocol.parse_host_endpoint("192.168.1.105:70000")
+		var ep_bad4 := LanProtocol.parse_host_endpoint("192.168.1.105:abc")
+		var ep_bad5 := LanProtocol.parse_host_endpoint("1.2.3.4:1:2")
+		var ep_bad6 := LanProtocol.parse_host_endpoint("999.1.1.1")
+		var ep_ok := (
+			bool(ep_pure["ok"]) and str(ep_pure["ip"]) == "192.168.1.105" and int(ep_pure["port"]) == LanProtocol.DEFAULT_GAME_PORT
+			and bool(ep_port["ok"]) and str(ep_port["ip"]) == "192.168.1.105" and int(ep_port["port"]) == 19850
+			and bool(ep_fw["ok"]) and str(ep_fw["ip"]) == "192.168.1.105" and int(ep_fw["port"]) == 19852
+			and not bool(ep_bad1["ok"]) and not bool(ep_bad2["ok"]) and not bool(ep_bad3["ok"])
+			and not bool(ep_bad4["ok"]) and not bool(ep_bad5["ok"]) and not bool(ep_bad6["ok"])
+		)
+
+		var nick_clean := LanProtocol.sanitize_nickname("  🔥台球王🏆  ")
+		var nick_long := LanProtocol.sanitize_nickname("一二三四五六七八九十甲乙丙丁")
+		var nick_sym := LanProtocol.sanitize_nickname("★高手")
+		var nick_fb := LanProtocol.sanitize_nickname("🔥🏆", "台球手")
+		var nick_ok := (
+			nick_clean == "台球王"
+			and nick_long.length() == 12
+			and nick_sym == "★高手"
+			and nick_fb == "台球手"
+		)
+		var rules_ok := (
+			LanProtocol.clamp_aim_assist_level(-5) == 0
+			and LanProtocol.clamp_aim_assist_level(0) == 0
+			and LanProtocol.clamp_aim_assist_level(2) == 2
+			and LanProtocol.clamp_aim_assist_level(3) == 3
+			and LanProtocol.clamp_aim_assist_level(9) == 3
+			and LanProtocol.get_aim_assist_label(0) == "简洁实战"
+			and LanProtocol.get_aim_assist_label(1) == "教学详解"
+			and LanProtocol.get_aim_assist_label(2) == "基础瞄准"
+			and LanProtocol.get_aim_assist_label(3) == "关闭"
+			and LanProtocol.get_aim_assist_label(99) == "关闭"
+			and LanProtocol.format_room_rules_short(0, true) == "简洁实战 · 允许俯视"
+			and LanProtocol.format_room_rules_short(3, false) == "关闭辅助 · 禁俯视"
+		)
+		_assert_true(
+			sticky_ok and half_ok and reject_framing_ok and ipv4_ok and ep_ok and nick_ok and rules_ok,
+			"25a LanProtocol verified (sticky=%s, half=%s, reject=%s, ipv4=%s, endpoint=%s, nick=%s, rules=%s)" % [str(sticky_ok), str(half_ok), str(reject_framing_ok), str(ipv4_ok), str(ep_ok), str(nick_ok), str(rules_ok)]
+		)
+
+		# 25b. LanDiscovery UDP loopback test on non-default port 29847.
+		var test_disc_port := 29847
+		var disc_browser := LanDiscovery.new()
+		var disc_adv := LanDiscovery.new()
+		var disc_events: Array[int] = []
+		disc_browser.rooms_updated.connect(func(rooms: Array) -> void: disc_events.append(rooms.size()))
+		var browse_ok := disc_browser.start_browsing(test_disc_port)
+		var adv_ok := disc_adv.start_advertising({
+			"room_id": "test_room_25b",
+			"room_name": "测试球房25b",
+			"host_name": "房主测试",
+			"port": 29848,
+			"state": "waiting",
+			"players": 1,
+			"aim_assist_level": 2,
+			"allow_top_down": false,
+		}, test_disc_port, ["127.0.0.1"])
+		var found_room := {}
+		for _di in range(40):
+			disc_browser.poll(0.02)
+			disc_adv.poll(0.02)
+			var list := disc_browser.get_discovered_rooms()
+			for r_d in list:
+				if str(r_d.get("room_id", "")) == "test_room_25b":
+					found_room = r_d
+					break
+			if not found_room.is_empty():
+				break
+			OS.delay_msec(10)
+		var fields_ok := (
+			not found_room.is_empty()
+			and str(found_room.get("room_name", "")) == "测试球房25b"
+			and str(found_room.get("host_name", "")) == "房主测试"
+			and int(found_room.get("port", 0)) == 29848
+			and str(found_room.get("state", "")) == "waiting"
+			and int(found_room.get("players", 0)) == 1
+			and int(found_room.get("aim_assist_level", -1)) == 2
+			and bool(found_room.get("allow_top_down", true)) == false
+			and LanProtocol.is_valid_ipv4(str(found_room.get("ip", "")))
+		)
+		var events_before_upd := disc_events.size()
+		disc_adv.update_room_info({
+			"room_id": "test_room_25b",
+			"room_name": "测试球房25b",
+			"host_name": "房主测试",
+			"port": 29848,
+			"state": "waiting",
+			"players": 1,
+			"aim_assist_level": 3,
+			"allow_top_down": true,
+		})
+		var rules_upd_ok := false
+		for _dru in range(40):
+			disc_browser.poll(0.02)
+			disc_adv.poll(0.02)
+			for r_d in disc_browser.get_discovered_rooms():
+				if (
+					str(r_d.get("room_id", "")) == "test_room_25b"
+					and int(r_d.get("aim_assist_level", -1)) == 3
+					and bool(r_d.get("allow_top_down", false)) == true
+				):
+					rules_upd_ok = true
+					break
+			if rules_upd_ok:
+				break
+			OS.delay_msec(10)
+		var sig_rules_upd_ok := disc_events.size() > events_before_upd
+		var events_before_play_upd := disc_events.size()
+		disc_adv.update_room_info({
+			"room_id": "test_room_25b",
+			"room_name": "测试球房25b",
+			"host_name": "房主测试",
+			"port": 29848,
+			"state": "playing",
+			"players": 2,
+			"aim_assist_level": 3,
+			"allow_top_down": false,
+		})
+		var upd_ok := false
+		for _du in range(40):
+			disc_browser.poll(0.02)
+			disc_adv.poll(0.02)
+			for r_d in disc_browser.get_discovered_rooms():
+				if (
+					str(r_d.get("room_id", "")) == "test_room_25b"
+					and int(r_d.get("players", 0)) == 2
+					and str(r_d.get("state", "")) == "playing"
+					and int(r_d.get("aim_assist_level", -1)) == 3
+					and bool(r_d.get("allow_top_down", true)) == false
+				):
+					upd_ok = true
+					break
+			if upd_ok:
+				break
+			OS.delay_msec(10)
+		var sig_upd_ok := sig_rules_upd_ok and (disc_events.size() > events_before_play_upd)
+		disc_adv.stop_advertising()
+		disc_browser.stop_browsing()
+		var port_probe := PacketPeerUDP.new()
+		var rebind_ok := (port_probe.bind(test_disc_port, "*") == OK)
+		port_probe.close()
+		var disc_clean_ok := (not disc_adv.is_advertising() and not disc_browser.is_browsing() and rebind_ok)
+		disc_adv.free()
+		disc_browser.free()
+		_assert_true(
+			browse_ok and adv_ok and fields_ok and rules_upd_ok and upd_ok and sig_upd_ok and disc_clean_ok,
+			"25b LanDiscovery UDP loopback verified on port %d (fields=%s, rules_upd=%s, upd=%s, sig=%s, clean=%s)" % [test_disc_port, str(fields_ok), str(rules_upd_ok), str(upd_ok), str(sig_upd_ok), str(disc_clean_ok)]
+		)
+
+		# 25c. LanSession dual loopback protocol test on port 29848.
+		var test_game_port := 29848
+		var s_host := LanSession.new()
+		var s_guest := LanSession.new()
+		var s_extra := LanSession.new()
+		var host_joined_names: Array[String] = []
+		var guest_joined_names: Array[String] = []
+		var guest_lobby_cfgs: Array[Dictionary] = []
+		var extra_errors: Array[String] = []
+		var guest_aim_count := [0]
+		var host_rtt_hits := [0]
+		var host_rematch_pair: Array = [false, false]
+		var guest_rematch_pair: Array = [false, false]
+		var host_disc_reasons: Array[String] = []
+
+		s_host.peer_joined.connect(func(n: String) -> void: host_joined_names.append(n))
+		s_guest.peer_joined.connect(func(n: String) -> void: guest_joined_names.append(n))
+		s_guest.lobby_config_updated.connect(func(cfg: Dictionary) -> void: guest_lobby_cfgs.append(cfg.duplicate(true)))
+		s_extra.error_occurred.connect(func(m: String) -> void: extra_errors.append(m))
+		s_guest.remote_aim_received.connect(func(_d: Dictionary) -> void: guest_aim_count[0] += 1)
+		s_host.rtt_updated.connect(func(_ms: int) -> void: host_rtt_hits[0] += 1)
+		s_host.rematch_state_changed.connect(func(l: bool, p: bool) -> void:
+			host_rematch_pair[0] = l
+			host_rematch_pair[1] = p
+		)
+		s_guest.rematch_state_changed.connect(func(l: bool, p: bool) -> void:
+			guest_rematch_pair[0] = l
+			guest_rematch_pair[1] = p
+		)
+		s_host.peer_disconnected.connect(func(r: String) -> void: host_disc_reasons.append(r))
+
+		var h_res := s_host.host_room(
+			"房主甲",
+			"测试联机室",
+			"host",
+			test_game_port,
+			false,
+			LanProtocol.DEFAULT_DISCOVERY_PORT,
+			2,
+			false
+		)
+		var h_port := int(h_res.get("port", 0))
+		var g_join_ok := s_guest.join_room("127.0.0.1", h_port, "客队乙")
+		for _hi in range(60):
+			s_host.poll(0.02)
+			s_guest.poll(0.02)
+			if s_host.state == LanSession.State.LOBBY_CONNECTED and s_guest.state == LanSession.State.LOBBY_CONNECTED:
+				break
+			OS.delay_msec(10)
+		var handshake_ok := (
+			bool(h_res.get("ok", false)) and g_join_ok
+			and s_host.state == LanSession.State.LOBBY_CONNECTED
+			and s_guest.state == LanSession.State.LOBBY_CONNECTED
+			and host_joined_names == ["客队乙"]
+			and guest_joined_names == ["房主甲"]
+			and s_guest.aim_assist_level == 2
+			and s_guest.allow_top_down == false
+		)
+
+		var cfg_count_before := guest_lobby_cfgs.size()
+		s_host.set_lobby_rules("guest", 3, false)
+		for _ci in range(40):
+			s_host.poll(0.02)
+			s_guest.poll(0.02)
+			if guest_lobby_cfgs.size() > cfg_count_before:
+				break
+			OS.delay_msec(10)
+		var last_cfg: Dictionary = guest_lobby_cfgs[guest_lobby_cfgs.size() - 1] if not guest_lobby_cfgs.is_empty() else {}
+		var rules_sync_ok := (
+			guest_lobby_cfgs.size() > cfg_count_before
+			and s_host.starter_policy == "guest"
+			and s_host.aim_assist_level == 3
+			and s_host.allow_top_down == false
+			and s_guest.starter_policy == "guest"
+			and s_guest.aim_assist_level == 3
+			and s_guest.allow_top_down == false
+			and str(last_cfg.get("starter_policy", "")) == "guest"
+			and int(last_cfg.get("aim_assist_level", -1)) == 3
+			and bool(last_cfg.get("allow_top_down", true)) == false
+		)
+
+		# Second client must be rejected with "房间已满".
+		s_extra.join_room("127.0.0.1", h_port, "路人丙")
+		for _ei in range(40):
+			s_host.poll(0.02)
+			s_guest.poll(0.02)
+			s_extra.poll(0.02)
+			if not extra_errors.is_empty():
+				break
+			OS.delay_msec(10)
+		var full_reject_ok := (
+			not extra_errors.is_empty()
+			and str(extra_errors[0]).contains("房间已满")
+			and s_host.state == LanSession.State.LOBBY_CONNECTED
+			and s_guest.state == LanSession.State.LOBBY_CONNECTED
+		)
+
+		# Aim throttling (15Hz) + forced sync.
+		var match_start_ok := s_host.send_match_start(0, {"balls": []}, 1)
+		for _mi in range(40):
+			s_host.poll(0.02)
+			s_guest.poll(0.02)
+			if s_guest.state == LanSession.State.IN_MATCH:
+				break
+			OS.delay_msec(5)
+		guest_aim_count[0] = 0
+		for _ai in range(10):
+			s_host.poll(0.01)
+			s_host.send_aim_sync({"aim_yaw": 0.1 * float(_ai)}, false)
+			s_guest.poll(0.01)
+			OS.delay_msec(5)
+		var throttled_cnt: int = guest_aim_count[0]
+		s_host.send_aim_sync({"aim_yaw": 1.23}, true)
+		for _af in range(20):
+			s_host.poll(0.01)
+			s_guest.poll(0.01)
+			if guest_aim_count[0] > throttled_cnt:
+				break
+			OS.delay_msec(5)
+		var aim_throttle_ok: bool = (match_start_ok and throttled_cnt >= 1 and throttled_cnt <= 3 and int(guest_aim_count[0]) == throttled_cnt + 1)
+
+		# Heartbeat RTT ping -> pong.
+		s_host.poll(s_host.heartbeat_interval_sec + 0.1)
+		for _ri in range(40):
+			s_guest.poll(0.02)
+			s_host.poll(0.02)
+			if int(host_rtt_hits[0]) > 0:
+				break
+			OS.delay_msec(10)
+		var rtt_ok: bool = (int(host_rtt_hits[0]) > 0 and s_host.rtt_ms >= 0)
+
+		# Rematch mutual vote.
+		s_host.send_rematch_vote(true)
+		s_guest.send_rematch_vote(true)
+		for _vi in range(40):
+			s_host.poll(0.02)
+			s_guest.poll(0.02)
+			if bool(host_rematch_pair[0]) and bool(host_rematch_pair[1]) and bool(guest_rematch_pair[0]) and bool(guest_rematch_pair[1]):
+				break
+			OS.delay_msec(5)
+		var rematch_ok := (
+			bool(host_rematch_pair[0]) and bool(host_rematch_pair[1])
+			and bool(guest_rematch_pair[0]) and bool(guest_rematch_pair[1])
+		)
+
+		# Graceful leave notification.
+		s_guest.leave_room(true)
+		for _li in range(40):
+			s_host.poll(0.02)
+			if not host_disc_reasons.is_empty():
+				break
+			OS.delay_msec(5)
+		var leave_ok := (not host_disc_reasons.is_empty())
+
+		# Protocol version mismatch rejection.
+		var s_ver_host := LanSession.new()
+		var vh_res := s_ver_host.host_room("版本房主", "版本测试", "host", 29851, false)
+		var vh_port := int(vh_res.get("port", 0))
+		var raw_cli := StreamPeerTCP.new()
+		raw_cli.connect_to_host("127.0.0.1", vh_port)
+		var ver_sent := false
+		var ver_reject_msg := ""
+		var ver_buf := PackedByteArray()
+		for _vmi in range(60):
+			s_ver_host.poll(0.02)
+			raw_cli.poll()
+			if raw_cli.get_status() == StreamPeerTCP.STATUS_CONNECTED:
+				if not ver_sent:
+					ver_sent = true
+					raw_cli.put_data(LanProtocol.encode_message("hello", {"proto": LanProtocol.PROTOCOL_VERSION + 99, "name": "旧版"}))
+				var avail := raw_cli.get_available_bytes()
+				if avail > 0:
+					var d_res := raw_cli.get_data(avail)
+					if int(d_res[0]) == OK:
+						ver_buf.append_array(d_res[1] as PackedByteArray)
+						var v_ext := LanProtocol.extract_frames(ver_buf)
+						ver_buf = v_ext["remaining"]
+						for vf in (v_ext["frames"] as Array):
+							if str((vf as Dictionary).get("t", "")) == "reject":
+								ver_reject_msg = str(((vf as Dictionary).get("p", {}) as Dictionary).get("reason", ""))
+								break
+			if not ver_reject_msg.is_empty():
+				break
+			OS.delay_msec(10)
+		var ver_mismatch_ok := (ver_reject_msg.contains("版本不匹配") and s_ver_host.state == LanSession.State.HOSTING_WAITING)
+		raw_cli.disconnect_from_host()
+
+		s_ver_host.leave_room(false)
+		s_extra.leave_room(false)
+		s_guest.leave_room(false)
+		s_host.leave_room(false)
+		s_ver_host.free()
+		s_extra.free()
+		s_guest.free()
+		s_host.free()
+		_assert_true(
+			handshake_ok and rules_sync_ok and full_reject_ok and ver_mismatch_ok and aim_throttle_ok and rtt_ok and rematch_ok and leave_ok,
+			"25c LanSession loopback verified (hs=%s, rules=%s, full=%s, ver=%s, aim=%s[%d], rtt=%s, rematch=%s, leave=%s)" % [
+				str(handshake_ok), str(rules_sync_ok), str(full_reject_ok), str(ver_mismatch_ok),
+				str(aim_throttle_ok), throttled_cnt, str(rtt_ok), str(rematch_ok), str(leave_ok)
+			]
+		)
+
+		# 25d. MatchMode PVP rules & authoritative sync + ProgressStore PVP stats/nickname.
+		var mm_host := MatchMode.new()
+		mm_host.setup(sb)
+		var pvp_init_st := mm_host.start_pvp_match("房主甲", "客队乙", MatchMode.SIDE_HOST, MatchMode.SIDE_HOST)
+		var mm_guest := MatchMode.new()
+		mm_guest.setup(sb)
+		mm_guest.start_pvp_match("房主甲", "客队乙", MatchMode.SIDE_HOST, MatchMode.SIDE_GUEST, pvp_init_st)
+		var g_snap_0 := mm_guest.get_match_snapshot()
+		var pvp_start_ok := (
+			mm_host.get_mode_id() == "lan_pvp"
+			and mm_guest.get_mode_id() == "lan_pvp"
+			and bool(g_snap_0.get("is_pvp", false))
+			and str(g_snap_0.get("local_name", "")) == "客队乙"
+			and str(g_snap_0.get("remote_name", "")) == "房主甲"
+			and bool(g_snap_0.get("is_local_turn", true)) == false
+			and int(g_snap_0.get("local_side", -1)) == MatchMode.SIDE_GUEST
+		)
+		# Mutate authoritative state on Host via a break foul and round-trip into Guest.
+		var h_foul_res := mm_host.evaluate_turn({"events": [{"time": 0.1, "type": "ball_ball", "ball_a": 0, "ball_b": 1}]}, pvp_init_st)
+		var auth_export := mm_host.export_authoritative_state()
+		mm_guest.import_authoritative_state(auth_export, mm_host.current_state, h_foul_res)
+		var guest_reexport := mm_guest.export_authoritative_state()
+		var roundtrip_ok := (auth_export == guest_reexport)
+		# Switch back to PVE mode and verify zero contamination.
+		mm_host.start_match("medium")
+		var restore_pve_ok := (
+			mm_host.get_mode_id() == "pve_match"
+			and not mm_host.is_pvp
+			and mm_host.host_name == "你"
+			and mm_host.guest_name == "小妹"
+			and mm_host.local_side == MatchMode.Side.PLAYER
+		)
+
+		# Isolated ProgressStore PVP stats, nickname sanitization & backward compatibility.
+		var pvp_store_path := "user://test_pvp_progress.json"
+		var ps_pvp := ProgressStore.new(pvp_store_path)
+		ps_pvp.clear_all(true)
+		ps_pvp.set_player_name("🔥台球高手🏆")
+		ps_pvp.record_pvp_result(true)
+		ps_pvp.record_pvp_result(false)
+		ps_pvp.record_pvp_result(true)
+		var ps_pvp_reload := ProgressStore.new(pvp_store_path)
+		var pvp_st_d := ps_pvp_reload.get_pvp_stats()
+		var ps_new_ok := (
+			int(pvp_st_d.get("wins", -1)) == 2
+			and int(pvp_st_d.get("losses", -1)) == 1
+			and ps_pvp_reload.get_player_name() == "台球高手"
+		)
+		var leg_f := FileAccess.open(pvp_store_path, FileAccess.WRITE)
+		if leg_f != null:
+			leg_f.store_string(JSON.stringify({"version": 1, "stars": {"L1": 3}}))
+			leg_f.close()
+		var ps_legacy := ProgressStore.new(pvp_store_path)
+		var leg_st := ps_legacy.get_pvp_stats()
+		var ps_legacy_ok := (
+			ps_legacy.get_stage_stars("L1") == 3
+			and int(leg_st.get("wins", -1)) == 0
+			and int(leg_st.get("losses", -1)) == 0
+			and ps_legacy.get_player_name() == ""
+		)
+		ps_legacy.clear_all(true)
+		_assert_true(
+			pvp_start_ok and roundtrip_ok and restore_pve_ok and ps_new_ok and ps_legacy_ok,
+			"25d MatchMode PVP sync & ProgressStore verified (start=%s, rt=%s, pve=%s, stats=%s, legacy=%s)" % [
+				str(pvp_start_ok), str(roundtrip_ok), str(restore_pve_ok), str(ps_new_ok), str(ps_legacy_ok)
+			]
+		)
+
+		# Prepare dual Main instances for Section 25e (runs at _frames == 6 after _ready settles).
+		_lan_scene = load("res://scenes/main.tscn")
+		if _lan_scene != null:
+			_host_iso_store = ProgressStore.new("user://test_lan_host_progress.json")
+			_host_iso_store.clear_all(true)
+			_guest_iso_store = ProgressStore.new("user://test_lan_guest_progress.json")
+			_guest_iso_store.clear_all(true)
+			_host_iso_gfx = GraphicsSettings.new("user://test_lan_host_gfx.json")
+			_host_iso_gfx.delete_file()
+			_guest_iso_gfx = GraphicsSettings.new("user://test_lan_guest_gfx.json")
+			_guest_iso_gfx.delete_file()
+
+			_host_main = _lan_scene.instantiate()
+			_host_main.name = "TestLanHostMain"
+			_guest_main = _lan_scene.instantiate()
+			_guest_main.name = "TestLanGuestMain"
+			root.add_child(_host_main)
+			root.add_child(_guest_main)
+			_host_main.progress_store = _host_iso_store
+			_host_main.graphics_settings = _host_iso_gfx
+			_guest_main.progress_store = _guest_iso_store
+			_guest_main.graphics_settings = _guest_iso_gfx
+		return false
+
+	elif _frames == 6:
+		# 25e. End-to-end dual Main instance LAN PVP loopback test.
+		var hm_n: Node = _host_main
+		var gm_n: Node = _guest_main
+		_assert_true(hm_n != null and gm_n != null, "25e dual Main instances instantiated cleanly")
+		if hm_n != null and gm_n != null:
+			var h_sess: LanSession = hm_n.lan_session
+			var g_sess: LanSession = gm_n.lan_session
+			var h_host_res := h_sess.host_room("房主甲", "双端测试房", "host", 29850, false)
+			var dual_port := int(h_host_res.get("port", 0))
+			g_sess.join_room("127.0.0.1", dual_port, "挑战乙")
+			for _di in range(60):
+				h_sess.poll(0.02)
+				g_sess.poll(0.02)
+				if h_sess.state == LanSession.State.LOBBY_CONNECTED and g_sess.state == LanSession.State.LOBBY_CONNECTED:
+					break
+				OS.delay_msec(10)
+
+			# Step 1: Host starts match -> both enter LAN_PVP.
+			hm_n._on_lan_start_match_requested()
+			for _si in range(60):
+				h_sess.poll(0.02)
+				g_sess.poll(0.02)
+				if gm_n.app_mode == gm_n.AppMode.LAN_PVP:
+					break
+				OS.delay_msec(10)
+			var step1_ok: bool = (
+				hm_n.app_mode == hm_n.AppMode.LAN_PVP
+				and gm_n.app_mode == gm_n.AppMode.LAN_PVP
+				and hm_n.phase == hm_n.PlayPhase.AIMING
+				and hm_n.voice.last_played_id == "pvp_match_start_you"
+				and hm_n.haptics.last_event_kind == "turn_notify"
+				and not hm_n.mobile_ctrl.is_ai_turn_locked()
+				and gm_n.phase == gm_n.PlayPhase.REMOTE_WAIT
+				and gm_n.voice.last_played_id == "pvp_match_start_opp"
+				and gm_n.mobile_ctrl.is_ai_turn_locked()
+			)
+			_assert_true(
+				step1_ok,
+				"25e-1 Dual Main start_match -> Host AIMING (%s/%s) & Guest REMOTE_WAIT (%s, locked=%s)" % [
+					hm_n.voice.last_played_id, hm_n.haptics.last_event_kind,
+					gm_n.voice.last_played_id, str(gm_n.mobile_ctrl.is_ai_turn_locked())
+				]
+			)
+
+			# Step 2: Host plays deliberate empty whiff foul -> Guest gets BIH + voice + turn_notify!
+			hm_n.haptics.reset_telemetry()
+			gm_n.haptics.reset_telemetry()
+			hm_n.aim_yaw = PI
+			hm_n.trigger_shot(1.2)
+			for _wi in range(60):
+				h_sess.poll(0.02)
+				g_sess.poll(0.02)
+				if gm_n.phase == gm_n.PlayPhase.SIMULATING:
+					break
+				OS.delay_msec(10)
+			var both_sim_1: bool = (hm_n.phase == hm_n.PlayPhase.SIMULATING and gm_n.phase == gm_n.PlayPhase.SIMULATING)
+			hm_n.replay_ctrl.stop()
+			gm_n.replay_ctrl.stop()
+			hm_n._on_playback_finished(false)
+			gm_n._on_playback_finished(false)
+			var balls_match_1 := _balls_state_close(hm_n.current_state, gm_n.current_state, 0.001)
+			var step2_ok: bool = (
+				both_sim_1
+				and balls_match_1
+				and hm_n.phase == hm_n.PlayPhase.REMOTE_WAIT
+				and gm_n.phase == gm_n.PlayPhase.BALL_IN_HAND
+				and gm_n._bih_mandatory
+				and gm_n.voice.last_played_id == "pvp_your_turn_bih"
+				and gm_n.haptics.last_event_kind == "turn_notify"
+				and not gm_n.mobile_ctrl.is_ai_turn_locked()
+			)
+			_assert_true(
+				step2_ok,
+				"25e-2 Host whiff foul -> Guest BIH synced (sim=%s, match=%s, phase=%d, mand=%s, voice=%s, hap=%s)" % [
+					str(both_sim_1), str(balls_match_1), gm_n.phase,
+					str(gm_n._bih_mandatory), gm_n.voice.last_played_id, gm_n.haptics.last_event_kind
+				]
+			)
+
+			# Step 3: Guest confirms BIH -> Host receives bih_commit -> Guest fires legal shot via shot_request -> Host shot_commit!
+			var br_pvp: float = gm_n.sim_bridge.get_ball_radius()
+			gm_n._bih_pos = Vector3(-0.635, br_pvp, 0.22)
+			gm_n._bih_valid = gm_n.sim_bridge.is_valid_ball_placement(gm_n.current_state, 0, gm_n._bih_pos.x, gm_n._bih_pos.z)
+			gm_n._on_intent_bih_confirm()
+			for _bi in range(60):
+				g_sess.poll(0.02)
+				h_sess.poll(0.02)
+				if hm_n.ball_manager.get_ball_position(0).distance_to(gm_n._bih_pos) < 0.005:
+					break
+				OS.delay_msec(10)
+			var bih_synced: bool = (hm_n.ball_manager.get_ball_position(0).distance_to(gm_n._bih_pos) < 0.005)
+			gm_n.aim_yaw = 0.0
+			gm_n.trigger_shot(3.2)
+			for _qi in range(80):
+				g_sess.poll(0.02)
+				h_sess.poll(0.02)
+				if hm_n.phase == hm_n.PlayPhase.SIMULATING and gm_n.phase == gm_n.PlayPhase.SIMULATING:
+					break
+				OS.delay_msec(10)
+			var both_sim_2: bool = (hm_n.phase == hm_n.PlayPhase.SIMULATING and gm_n.phase == gm_n.PlayPhase.SIMULATING)
+			hm_n.replay_ctrl.stop()
+			gm_n.replay_ctrl.stop()
+			hm_n._on_playback_finished(false)
+			gm_n._on_playback_finished(false)
+			var balls_match_2 := _balls_state_close(hm_n.current_state, gm_n.current_state, 0.001)
+			_assert_true(
+				bih_synced and both_sim_2 and balls_match_2,
+				"25e-3 Guest BIH confirm & shot_request -> Host shot_commit synced cleanly (bih=%s, sim=%s, match=%s)" % [
+					str(bih_synced), str(both_sim_2), str(balls_match_2)
+				]
+			)
+
+			# Step 4: Mid-match disconnect leaves surviving Host unlocked & cleanly out of LAN_PVP.
+			g_sess.leave_room(true)
+			for _xi in range(60):
+				h_sess.poll(0.02)
+				if hm_n.app_mode != hm_n.AppMode.LAN_PVP:
+					break
+				OS.delay_msec(10)
+			var disc_clean_ok: bool = (
+				hm_n.app_mode != hm_n.AppMode.LAN_PVP
+				and hm_n.phase != hm_n.PlayPhase.REMOTE_WAIT
+				and not hm_n.mobile_ctrl.is_ai_turn_locked()
+			)
+			_assert_true(
+				disc_clean_ok,
+				"25e-4 Mid-match peer disconnect exits LAN_PVP cleanly without deadlock (mode=%d, phase=%d, locked=%s)" % [
+					hm_n.app_mode, hm_n.phase, str(hm_n.mobile_ctrl.is_ai_turn_locked())
+				]
+			)
+
+			# Step 5: Hardcore competitive fairness rules (aim_assist=OFF, allow_top_down=false)
+			# lock HUD/mobile controls, intercept camera/assist actions, switch BIH to ORBIT,
+			# and restore singleplayer preferences on exit.
+			hm_n.enter_main_menu()
+			gm_n.enter_main_menu()
+			hm_n.aim_assist.set_level(AimAssist.Level.TRAINING)
+			gm_n.aim_assist.set_level(AimAssist.Level.TRAINING)
+			hm_n.camera_rig.post_shot_policy = CameraRig.PostShotPolicy.TOP_DOWN
+			gm_n.camera_rig.post_shot_policy = CameraRig.PostShotPolicy.TOP_DOWN
+			hm_n.camera_rig.set_mode(CameraRig.Mode.TOP_DOWN)
+			gm_n.camera_rig.set_mode(CameraRig.Mode.TOP_DOWN)
+
+			var hc_host_res := h_sess.host_room(
+				"房主甲",
+				"硬核公平房",
+				"host",
+				29852,
+				false,
+				LanProtocol.DEFAULT_DISCOVERY_PORT,
+				AimAssist.Level.OFF,
+				false
+			)
+			var hc_port := int(hc_host_res.get("port", 0))
+			g_sess.join_room("127.0.0.1", hc_port, "挑战乙")
+			for _hci in range(60):
+				h_sess.poll(0.02)
+				g_sess.poll(0.02)
+				if h_sess.state == LanSession.State.LOBBY_CONNECTED and g_sess.state == LanSession.State.LOBBY_CONNECTED:
+					break
+				OS.delay_msec(10)
+			hm_n._on_lan_start_match_requested()
+			for _hcs in range(60):
+				h_sess.poll(0.02)
+				g_sess.poll(0.02)
+				if gm_n.app_mode == gm_n.AppMode.LAN_PVP:
+					break
+				OS.delay_msec(10)
+
+			var h_caps: Dictionary = hm_n.match_mode.get_hud_capabilities()
+			var g_caps: Dictionary = gm_n.match_mode.get_hud_capabilities()
+			var hc_enter_ok: bool = (
+				hm_n.app_mode == hm_n.AppMode.LAN_PVP
+				and gm_n.app_mode == gm_n.AppMode.LAN_PVP
+				and hm_n.aim_assist.level == AimAssist.Level.OFF
+				and gm_n.aim_assist.level == AimAssist.Level.OFF
+				and hm_n.camera_rig.mode != CameraRig.Mode.TOP_DOWN
+				and gm_n.camera_rig.mode != CameraRig.Mode.TOP_DOWN
+				and hm_n.camera_rig.post_shot_policy != CameraRig.PostShotPolicy.TOP_DOWN
+				and gm_n.camera_rig.post_shot_policy != CameraRig.PostShotPolicy.TOP_DOWN
+				and not bool(h_caps.get("allow_aim_assist_cycle", true))
+				and not bool(h_caps.get("allow_top_down", true))
+				and not bool(h_caps.get("allow_replay", true))
+				and not bool(g_caps.get("allow_aim_assist_cycle", true))
+				and not bool(g_caps.get("allow_top_down", true))
+				and not bool(g_caps.get("allow_replay", true))
+			)
+			var hc_ui_ok: bool = (
+				hm_n.mobile_ctrl._btn_assist.visible == false
+				and hm_n.mobile_ctrl._btn_camera.visible == false
+				and hm_n.mobile_ctrl._btn_replay.visible == false
+				and gm_n.mobile_ctrl._btn_assist.visible == false
+				and gm_n.mobile_ctrl._btn_camera.visible == false
+				and gm_n.mobile_ctrl._btn_replay.visible == false
+				and hm_n.hud._btn_assist.disabled == true
+				and hm_n.hud._btn_camera.disabled == true
+				and gm_n.hud._btn_assist.disabled == true
+				and gm_n.hud._btn_camera.disabled == true
+			)
+
+			hm_n._on_hud_action("assist")
+			hm_n._on_hud_action("toggle_camera")
+			hm_n._on_hud_action("cam_top_down")
+			for _hc_c in range(4):
+				hm_n._on_hud_action("cycle_shot_cam")
+			var hc_intercept_ok: bool = (
+				hm_n.aim_assist.level == AimAssist.Level.OFF
+				and hm_n.camera_rig.mode != CameraRig.Mode.TOP_DOWN
+				and hm_n.camera_rig.post_shot_policy != CameraRig.PostShotPolicy.TOP_DOWN
+			)
+
+			# Host deliberate whiff foul -> Guest BIH must use ORBIT (never TOP_DOWN).
+			hm_n.aim_yaw = PI
+			hm_n.trigger_shot(1.2)
+			for _hcw in range(60):
+				h_sess.poll(0.02)
+				g_sess.poll(0.02)
+				if gm_n.phase == gm_n.PlayPhase.SIMULATING:
+					break
+				OS.delay_msec(10)
+			hm_n.replay_ctrl.stop()
+			gm_n.replay_ctrl.stop()
+			hm_n._on_playback_finished(false)
+			gm_n._on_playback_finished(false)
+			var hc_bih_orbit_ok: bool = (
+				gm_n.phase == gm_n.PlayPhase.BALL_IN_HAND
+				and gm_n.camera_rig.mode == CameraRig.Mode.ORBIT
+			)
+
+			# Return to main menu -> singleplayer preferences restored on both sides.
+			hm_n.enter_main_menu()
+			gm_n.enter_main_menu()
+			var hc_restore_ok: bool = (
+				hm_n.aim_assist.level == AimAssist.Level.TRAINING
+				and gm_n.aim_assist.level == AimAssist.Level.TRAINING
+				and hm_n.camera_rig.post_shot_policy == CameraRig.PostShotPolicy.TOP_DOWN
+				and gm_n.camera_rig.post_shot_policy == CameraRig.PostShotPolicy.TOP_DOWN
+			)
+			_assert_true(
+				hc_enter_ok and hc_ui_ok and hc_intercept_ok and hc_bih_orbit_ok and hc_restore_ok,
+				"25e-5 Hardcore LAN rules verified (enter=%s, ui=%s, intercept=%s, bih_orbit=%s, restore=%s)" % [
+					str(hc_enter_ok), str(hc_ui_ok), str(hc_intercept_ok),
+					str(hc_bih_orbit_ok), str(hc_restore_ok)
+				]
+			)
+
+			hm_n._leave_lan_if_active(false)
+			gm_n._leave_lan_if_active(false)
+			hm_n.queue_free()
+			gm_n.queue_free()
+			_host_main = null
+			_guest_main = null
+		if _host_iso_store != null:
+			_host_iso_store.clear_all(true)
+		if _guest_iso_store != null:
+			_guest_iso_store.clear_all(true)
+		if _host_iso_gfx != null:
+			_host_iso_gfx.delete_file()
+		if _guest_iso_gfx != null:
+			_guest_iso_gfx.delete_file()
+
+		# 25f. LAN UI strings Zero-Tofu, Zero-Emoji & Zero GPUParticles3D regression.
+		var lan_missing_glyphs := 0
+		var lan_emoji_count := 0
+		for s_ui in LanLobbyModal.get_all_static_ui_strings():
+			lan_missing_glyphs += UiFont.find_missing_chars(s_ui).size()
+		for l_path in [
+			"res://scripts/net/lan_protocol.gd",
+			"res://scripts/net/lan_discovery.gd",
+			"res://scripts/net/lan_session.gd",
+			"res://scripts/presentation/lan_lobby_modal.gd",
+		]:
+			var l_src := FileAccess.get_file_as_string(l_path)
+			lan_missing_glyphs += UiFont.find_missing_chars(l_src).size()
+			lan_emoji_count += _count_disallowed_emojis(l_src)
+		for l_ui_path in [
+			"res://scripts/presentation/menu_controller.gd",
+			"res://scripts/presentation/hud_controller.gd",
+		]:
+			var ui_src := FileAccess.get_file_as_string(l_ui_path)
+			for line in ui_src.split("\n"):
+				if line.contains("局域网") or line.contains("联机") or line.contains("PVP") or line.contains("pvp") or line.contains("等待对手") or line.contains("再来一局"):
+					lan_missing_glyphs += UiFont.find_missing_chars(line).size()
+					lan_emoji_count += _count_disallowed_emojis(line)
+		_assert_true(
+			lan_missing_glyphs == 0 and lan_emoji_count == 0,
+			"25f All LAN scripts & UI strings pass Zero-Tofu (missing=%d) and Zero-Emoji (emojis=%d)" % [lan_missing_glyphs, lan_emoji_count]
+		)
+
+		var lan_gpu_particles := 0
+		var lan_stack: Array[Node] = [_pending_root]
+		while not lan_stack.is_empty():
+			var cur_n: Node = lan_stack.pop_back()
+			if cur_n is GPUParticles3D:
+				lan_gpu_particles += 1
+			for ch_n in cur_n.get_children():
+				lan_stack.append(ch_n)
+		_assert_true(
+			lan_gpu_particles == 0,
+			"25f Zero GPUParticles3D nodes exist anywhere in scene tree incl. LAN nodes (found=%d)" % lan_gpu_particles
+		)
 
 		# Clean up isolated test settings file.
-		gset.delete_file()
+		if _test_gset != null:
+			_test_gset.delete_file()
 
 		_pending_root.queue_free()
 		_pending_root = null
@@ -3476,3 +4345,40 @@ func _process(_delta: float) -> bool:
 		return true
 
 	return false
+
+
+func _balls_state_close(state_a: Dictionary, state_b: Dictionary, tol: float) -> bool:
+	var balls_a: Array = state_a.get("balls", [])
+	var balls_b: Array = state_b.get("balls", [])
+	if balls_a.size() != balls_b.size() or balls_a.is_empty():
+		return false
+	var map_b: Dictionary = {}
+	for bv in balls_b:
+		if bv is Dictionary:
+			map_b[int((bv as Dictionary).get("id", -1))] = bv
+	for av in balls_a:
+		if not (av is Dictionary):
+			return false
+		var da := av as Dictionary
+		var bid := int(da.get("id", -1))
+		if not map_b.has(bid):
+			return false
+		var db := map_b[bid] as Dictionary
+		if str(da.get("state", "")) != str(db.get("state", "")):
+			return false
+		var pa: Array = da.get("pos", [0.0, 0.0, 0.0])
+		var pb: Array = db.get("pos", [0.0, 0.0, 0.0])
+		var va := Vector3(float(pa[0]), float(pa[1]), float(pa[2]))
+		var vb := Vector3(float(pb[0]), float(pb[1]), float(pb[2]))
+		if va.distance_to(vb) > tol:
+			return false
+	return true
+
+
+func _count_disallowed_emojis(src: String) -> int:
+	var count := 0
+	for ci in range(src.length()):
+		var cp := src.unicode_at(ci)
+		if cp >= 0x1F000 or (cp >= 0x2600 and cp <= 0x27BF and cp != 0x2605 and cp != 0x2606 and cp != 0x2713):
+			count += 1
+	return count

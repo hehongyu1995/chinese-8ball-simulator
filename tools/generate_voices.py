@@ -35,7 +35,7 @@ REPORT_PATH = DEFAULT_SCRATCH / "voice_generation_report.json"
 MODEL_ID = "doubao-seed-audio-1-5-261128"
 ENDPOINT = "https://ark.cn-beijing.volces.com/api/v3/contents/generations"
 
-# 66 lines: 15 Stage Sand-Table Briefings + 39 dynamic interactive lines + 12 PVE match lines
+# 76 lines: 15 Stage Sand-Table Briefings + 39 dynamic interactive lines + 12 PVE match lines + 10 LAN PVP match lines
 VOICE_MANIFEST = [
     # ------------------------------------------------------------------
     # 15 Stage Sand-Table Coach Briefings (L1 - L12, H1 - H3)
@@ -475,6 +475,70 @@ VOICE_MANIFEST = [
         "category": "pve_result",
         "mood": "超级开心欢呼、俏皮得意又不失可爱的年轻女孩口吻",
         "text": "耶，这局我拿下啦！老板别气馁，再来一局找回场子呀！",
+    },
+
+    # ------------------------------------------------------------------
+    # LAN PVP Match Mode — Local vs. Remote Opponent Lines (10 lines)
+    # ------------------------------------------------------------------
+    {
+        "id": "pvp_your_turn_1",
+        "category": "pvp",
+        "mood": "热情明快、亲切俏皮的年轻台球陪练女孩口吻，提醒玩家轮到他出杆，清晰自然有活力",
+        "text": "轮到你啦，上台展现真正的技术吧！",
+    },
+    {
+        "id": "pvp_your_turn_2",
+        "category": "pvp",
+        "mood": "元气干脆、充满鼓励感的年轻台球陪练女孩口吻，清晰利落",
+        "text": "该你出杆咯，稳住准度，一杆清台！",
+    },
+    {
+        "id": "pvp_your_turn_3",
+        "category": "pvp",
+        "mood": "机灵甜美、带着加油打气笑意的年轻台球陪练女孩口吻，清晰自然",
+        "text": "轮到你了老板，这把看好你哦！",
+    },
+    {
+        "id": "pvp_your_turn_bih",
+        "category": "pvp",
+        "mood": "惊喜俏皮、替玩家开心起哄的年轻台球陪练女孩口吻，清晰明快",
+        "text": "对方犯规送大礼！轮到你啦，自由球随便摆！",
+    },
+    {
+        "id": "pvp_opp_turn_1",
+        "category": "pvp",
+        "mood": "轻松幽默、带着闲聊笑意的年轻台球陪练女孩口吻，语速舒缓自然",
+        "text": "换对手上台啦，先喝口茶看他怎么打。",
+    },
+    {
+        "id": "pvp_opp_turn_2",
+        "category": "pvp",
+        "mood": "俏皮调侃、替玩家捏把汗的年轻台球陪练女孩口吻，清晰自然",
+        "text": "轮到对方击球，希望他别一杆清台哟。",
+    },
+    {
+        "id": "pvp_match_start_you",
+        "category": "pvp",
+        "mood": "热血活泼、充满比赛仪式感的年轻台球陪练女孩口吻，清晰明快",
+        "text": "联机对战开始！这局你先开球，来个开门红！",
+    },
+    {
+        "id": "pvp_match_start_opp",
+        "category": "pvp",
+        "mood": "活泼带劲、提醒玩家保持专注的年轻台球陪练女孩口吻，清晰明快",
+        "text": "联机对战开始！对手先开球，盯紧球型准备接手！",
+    },
+    {
+        "id": "pvp_win",
+        "category": "pvp",
+        "mood": "超级开心激动、豪爽欢呼祝贺的年轻台球陪练女孩口吻",
+        "text": "漂亮！拿下对手，这局你就是球房之王！",
+    },
+    {
+        "id": "pvp_lose",
+        "category": "pvp",
+        "mood": "温柔俏皮、鼓励玩家再来一局翻盘的年轻台球陪练女孩口吻",
+        "text": "哎呀差点就翻盘了，别服气，再来一局找回场子！",
     },
 ]
 

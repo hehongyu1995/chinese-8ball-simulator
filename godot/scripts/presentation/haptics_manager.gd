@@ -799,3 +799,20 @@ func play_ui_tap() -> bool:
 		7,
 		0.28
 	)
+
+
+func play_turn_notify(is_ball_in_hand: bool = false) -> void:
+	if _strength == "off":
+		return
+	var second_prim := _prim_quick_rise if is_ball_in_hand else _prim_click
+	var first_scale := 0.52 if is_ball_in_hand else 0.44
+	var second_scale := 0.72 if is_ball_in_hand else 0.58
+	_emit_composition(
+		"turn_notify",
+		[
+			{"prim": _prim_click, "scale": first_scale, "delay_ms": 0},
+			{"prim": second_prim, "scale": second_scale, "delay_ms": 90},
+		],
+		18,
+		second_scale
+	)

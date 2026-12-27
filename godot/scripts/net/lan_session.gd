@@ -1,0 +1,853 @@
+class_name LanSession
+extends Node
+
+## Authoritative Host / Guest TCP session manager for Chinese 8-Ball LAN PVP.
+## Handles room hosting, UDP beacon advertising, TCP length-prefixed framing,
+## protocol handshakes, single-opponent enforcement, heartbeats, RTT tracking,
+## aim/ball-in-hand sync, authoritative shot commits, and rematch votes.
+
+enum State {
+	IDLE,
+	HOSTING_WAITING,
+	CONNECTING,
+	LOBBY_CONNECTED,
+	IN_MATCH,
+	DISCONNECTED,
+}
+
+enum Role {
+	NONE,
+	HOST,
+	GUEST,
+}
+
+signal state_changed(new_state: int)
+signal room_hosted(host_ip: String, port: int)
+signal peer_joined(peer_name: String)
+signal lobby_config_updated(config: Dictionary)
+signal match_started(payload: Dictionary)
+signal remote_aim_received(aim_data: Dictionary)
+signal bih_committed(payload: Dictionary)
+signal shot_requested(shot_input: Dictionary, turn_index: int)
+signal shot_committed(payload: Dictionary)
+signal rematch_state_changed(local_ready: bool, peer_ready: bool)
+signal peer_disconnected(reason: String)
+signal rtt_updated(rtt_ms: int)
+signal error_occurred(message: String)
+
+const AIM_SYNC_MIN_INTERVAL_SEC := 0.066
+const REJECT_LINGER_SEC := 0.15
+
+var state: int = State.IDLE
+var role: int = Role.NONE
+var local_name: String = "台球手"
+var peer_name: String = ""
+var room_name: String = ""
+var room_id: String = ""
+var starter_policy: String = "host"
+var aim_assist_level: int = 0
+var allow_top_down: bool = true
+var host_ip: String = ""
+var host_port: int = 0
+var rtt_ms: int = 0
+var local_rematch_ready: bool = false
+var peer_rematch_ready: bool = false
+
+var heartbeat_interval_sec: float = 1.5
+var heartbeat_timeout_sec: float = 8.0
+var connect_timeout_sec: float = 6.0
+
+var _server: TCPServer = null
+var _peer: StreamPeerTCP = null
+var _peer_handshake_done: bool = false
+var _hello_sent: bool = false
+var _recv_buf: PackedByteArray = PackedByteArray()
+var _pending_rejects: Array[Dictionary] = []
+
+var _discovery: LanDiscovery = null
+var _discovery_extra_targets: Array[String] = []
+var _beacon_state: String = "waiting"
+var _beacon_players: int = 1
+
+var _clock_sec: float = 0.0
+var _connect_elapsed: float = 0.0
+var _last_rx_sec: float = 0.0
+var _last_ping_sent_sec: float = 0.0
+var _last_aim_sent_sec: float = -10.0
+
+
+func _process(delta: float) -> void:
+	poll(delta)
+
+
+func _exit_tree() -> void:
+	leave_room(false)
+
+
+# ---------------------------------------------------------------------------
+# Accessors
+# ---------------------------------------------------------------------------
+
+func is_host() -> bool:
+	return role == Role.HOST
+
+
+func is_guest() -> bool:
+	return role == Role.GUEST
+
+
+func is_connected_to_peer() -> bool:
+	return state == State.LOBBY_CONNECTED or state == State.IN_MATCH
+
+
+func get_local_side() -> int:
+	return 1 if role == Role.GUEST else 0
+
+
+func set_discovery_extra_targets(targets: Array[String]) -> void:
+	_discovery_extra_targets = targets.duplicate()
+
+
+# ---------------------------------------------------------------------------
+# Hosting & Joining
+# ---------------------------------------------------------------------------
+
+func host_room(
+	p_host_name: String,
+	p_room_name: String,
+	p_starter_policy: String = "host",
+	preferred_port: int = LanProtocol.DEFAULT_GAME_PORT,
+	enable_discovery: bool = true,
+	discovery_port: int = LanProtocol.DEFAULT_DISCOVERY_PORT,
+	p_aim_assist_level: int = 0,
+	p_allow_top_down: bool = true
+) -> Dictionary:
+	leave_room(false)
+
+	local_name = LanProtocol.sanitize_nickname(p_host_name, "房主", 12)
+	var default_room := "%s的球房" % local_name
+	room_name = LanProtocol.sanitize_nickname(p_room_name, default_room, 24)
+	starter_policy = _normalize_starter_policy(p_starter_policy)
+	aim_assist_level = LanProtocol.clamp_aim_assist_level(p_aim_assist_level)
+	allow_top_down = p_allow_top_down
+	room_id = "%x_%x" % [Time.get_ticks_usec(), randi()]
+
+	var srv := TCPServer.new()
+	var bound_port := 0
+	var base_port := clampi(preferred_port, 1024, 65535)
+	for offset in range(LanProtocol.GAME_PORT_FALLBACK_COUNT):
+		var candidate := base_port + offset
+		if candidate > 65535:
+			break
+		if srv.listen(candidate, "0.0.0.0") == OK:
+			bound_port = candidate
+			break
+
+	if bound_port == 0:
+		var err_msg := "无法开启局域网监听端口，请检查网络或防火墙"
+		error_occurred.emit(err_msg)
+		return {
+			"ok": false,
+			"ip": "",
+			"port": 0,
+			"error": err_msg,
+		}
+
+	_server = srv
+	role = Role.HOST
+	host_port = bound_port
+	host_ip = LanProtocol.get_primary_lan_ip()
+	peer_name = ""
+	rtt_ms = 0
+	local_rematch_ready = false
+	peer_rematch_ready = false
+	_peer_handshake_done = false
+	_hello_sent = false
+	_recv_buf.clear()
+	_beacon_state = "waiting"
+	_beacon_players = 1
+
+	if enable_discovery:
+		_discovery = LanDiscovery.new()
+		_discovery.set_process(false)
+		_discovery.start_advertising(
+			_build_beacon_info(),
+			discovery_port,
+			_discovery_extra_targets
+		)
+
+	_set_state(State.HOSTING_WAITING)
+	room_hosted.emit(host_ip, host_port)
+	return {
+		"ok": true,
+		"ip": host_ip,
+		"port": host_port,
+		"error": "",
+	}
+
+
+func join_room(ip: String, port: int, p_guest_name: String) -> bool:
+	leave_room(false)
+
+	var clean_ip := LanProtocol.normalize_ipv4(ip)
+	if not LanProtocol.is_valid_ipv4(clean_ip) or port < 1 or port > 65535:
+		error_occurred.emit("无效的房主 IP 地址或端口")
+		return false
+
+	local_name = LanProtocol.sanitize_nickname(p_guest_name, "台球手", 12)
+	var tcp := StreamPeerTCP.new()
+	var err := tcp.connect_to_host(clean_ip, port)
+	if err != OK:
+		error_occurred.emit("无法连接到房主 %s:%d" % [clean_ip, port])
+		return false
+
+	_peer = tcp
+	role = Role.GUEST
+	host_ip = clean_ip
+	host_port = port
+	peer_name = ""
+	room_name = ""
+	room_id = ""
+	rtt_ms = 0
+	local_rematch_ready = false
+	peer_rematch_ready = false
+	_peer_handshake_done = false
+	_hello_sent = false
+	_recv_buf.clear()
+	_connect_elapsed = 0.0
+	_last_rx_sec = _clock_sec
+	_last_ping_sent_sec = _clock_sec
+
+	_set_state(State.CONNECTING)
+	return true
+
+
+func leave_room(send_bye: bool = true) -> void:
+	if send_bye and _peer != null:
+		_peer.poll()
+		if _peer.get_status() == StreamPeerTCP.STATUS_CONNECTED:
+			_send_frame_on(_peer, "leave", {"reason": "对方已离开房间"})
+			_peer.poll()
+
+	_close_peer()
+	_close_server()
+	_close_pending_rejects()
+	_stop_discovery()
+
+	role = Role.NONE
+	peer_name = ""
+	room_name = ""
+	room_id = ""
+	aim_assist_level = 0
+	allow_top_down = true
+	host_ip = ""
+	host_port = 0
+	rtt_ms = 0
+	local_rematch_ready = false
+	peer_rematch_ready = false
+	_peer_handshake_done = false
+	_hello_sent = false
+	_connect_elapsed = 0.0
+	_last_aim_sent_sec = -10.0
+
+	_set_state(State.IDLE)
+
+
+# ---------------------------------------------------------------------------
+# Lobby & Match Messaging
+# ---------------------------------------------------------------------------
+
+func set_lobby_rules(p_starter_policy: String, p_aim_assist_level: int, p_allow_top_down: bool) -> void:
+	if not is_host():
+		return
+	starter_policy = _normalize_starter_policy(p_starter_policy)
+	aim_assist_level = LanProtocol.clamp_aim_assist_level(p_aim_assist_level)
+	allow_top_down = p_allow_top_down
+	if _discovery != null and _discovery.is_advertising():
+		_discovery.update_room_info(_build_beacon_info())
+	var cfg := {
+		"starter_policy": starter_policy,
+		"aim_assist_level": aim_assist_level,
+		"allow_top_down": allow_top_down,
+		"room_name": room_name,
+		"host_name": local_name,
+	}
+	if is_connected_to_peer():
+		_send_frame("lobby_config", cfg)
+	lobby_config_updated.emit(cfg)
+
+
+func set_lobby_starter_policy(policy: String) -> void:
+	set_lobby_rules(policy, aim_assist_level, allow_top_down)
+
+
+func send_match_start(starter_side: int, initial_state: Dictionary, match_seq: int = 1) -> bool:
+	if not is_host() or not is_connected_to_peer():
+		return false
+	local_rematch_ready = false
+	peer_rematch_ready = false
+	var payload := {
+		"starter_side": starter_side,
+		"initial_state": initial_state.duplicate(true),
+		"match_seq": match_seq,
+		"host_name": local_name,
+		"guest_name": peer_name,
+		"aim_assist_level": aim_assist_level,
+		"allow_top_down": allow_top_down,
+	}
+	if not _send_frame("match_start", payload):
+		return false
+	_update_beacon("playing", 2)
+	_set_state(State.IN_MATCH)
+	return true
+
+
+func send_aim_sync(aim_data: Dictionary, force: bool = false) -> void:
+	if state != State.IN_MATCH or not is_connected_to_peer():
+		return
+	if not force and (_clock_sec - _last_aim_sent_sec) < AIM_SYNC_MIN_INTERVAL_SEC:
+		return
+	_last_aim_sent_sec = _clock_sec
+	_send_frame("aim_sync", aim_data)
+
+
+func send_bih_commit(pos: Vector3, updated_state: Dictionary = {}) -> bool:
+	if state != State.IN_MATCH or not is_connected_to_peer():
+		return false
+	var payload := {
+		"pos": [pos.x, pos.y, pos.z],
+		"state": updated_state,
+	}
+	return _send_frame("bih_commit", payload)
+
+
+func send_shot_request(shot_input: Dictionary, turn_index: int) -> bool:
+	if not is_guest() or state != State.IN_MATCH:
+		return false
+	return _send_frame("shot_request", {
+		"shot_input": shot_input,
+		"turn_index": turn_index,
+	})
+
+
+func send_shot_commit(
+	shot_input: Dictionary,
+	authoritative_final_state: Dictionary,
+	turn_result: Dictionary,
+	match_state: Dictionary,
+	shot_seq: int
+) -> bool:
+	if not is_host() or state != State.IN_MATCH:
+		return false
+	var wire_turn_result := _serialize_turn_result(turn_result)
+	return _send_frame("shot_commit", {
+		"shot_input": shot_input,
+		"final_state": authoritative_final_state,
+		"turn_result": wire_turn_result,
+		"match_state": match_state,
+		"shot_seq": shot_seq,
+	})
+
+
+func send_rematch_vote(ready: bool) -> bool:
+	if not is_connected_to_peer():
+		return false
+	local_rematch_ready = ready
+	var ok := _send_frame("rematch_vote", {"ready": ready})
+	rematch_state_changed.emit(local_rematch_ready, peer_rematch_ready)
+	return ok
+
+
+func reset_rematch_votes() -> void:
+	if local_rematch_ready or peer_rematch_ready:
+		local_rematch_ready = false
+		peer_rematch_ready = false
+		rematch_state_changed.emit(false, false)
+
+
+# ---------------------------------------------------------------------------
+# Polling Loop (works in SceneTree & headless tests)
+# ---------------------------------------------------------------------------
+
+func poll(delta: float) -> void:
+	var dt := maxf(delta, 0.0)
+	_clock_sec += dt
+
+	_poll_pending_rejects(dt)
+
+	if _discovery != null:
+		_discovery.poll(dt)
+
+	if state == State.IDLE or state == State.DISCONNECTED:
+		return
+
+	if is_host():
+		_poll_host(dt)
+	elif is_guest():
+		_poll_guest(dt)
+
+
+func _poll_host(dt: float) -> void:
+	if _server != null:
+		while _server.is_connection_available():
+			var incoming := _server.take_connection()
+			if incoming == null:
+				continue
+			incoming.set_no_delay(true)
+			if _peer != null or state != State.HOSTING_WAITING:
+				_reject_incoming(incoming, "房间已满")
+			else:
+				_peer = incoming
+				_peer_handshake_done = false
+				_recv_buf.clear()
+				_connect_elapsed = 0.0
+				_last_rx_sec = _clock_sec
+				_last_ping_sent_sec = _clock_sec
+
+	if _peer == null:
+		return
+
+	_peer.poll()
+	var tcp_status := _peer.get_status()
+	if tcp_status == StreamPeerTCP.STATUS_ERROR or tcp_status == StreamPeerTCP.STATUS_NONE:
+		if _peer_handshake_done:
+			_handle_unexpected_disconnect("对手已断开连接")
+		else:
+			_close_peer()
+		return
+
+	if tcp_status == StreamPeerTCP.STATUS_CONNECTED:
+		_pump_incoming_data()
+		if _peer == null:
+			return
+		if not _peer_handshake_done:
+			_connect_elapsed += dt
+			if _connect_elapsed >= connect_timeout_sec:
+				_close_peer()
+			return
+		_poll_heartbeat()
+
+
+func _poll_guest(dt: float) -> void:
+	if _peer == null:
+		return
+
+	_peer.poll()
+	var tcp_status := _peer.get_status()
+
+	if state == State.CONNECTING:
+		if tcp_status == StreamPeerTCP.STATUS_ERROR or tcp_status == StreamPeerTCP.STATUS_NONE:
+			_close_peer()
+			_set_state(State.DISCONNECTED)
+			var msg := "连接房主失败，请确认双方在同一局域网且房间已开启"
+			error_occurred.emit(msg)
+			peer_disconnected.emit("连接失败")
+			return
+
+		if tcp_status == StreamPeerTCP.STATUS_CONNECTED:
+			if not _hello_sent:
+				_peer.set_no_delay(true)
+				_hello_sent = true
+				_last_rx_sec = _clock_sec
+				_send_frame("hello", {
+					"proto": LanProtocol.PROTOCOL_VERSION,
+					"name": local_name,
+				})
+			_pump_incoming_data()
+			if _peer == null or state != State.CONNECTING:
+				return
+
+		_connect_elapsed += dt
+		if _connect_elapsed >= connect_timeout_sec:
+			_close_peer()
+			_set_state(State.DISCONNECTED)
+			error_occurred.emit("连接房主超时，请检查局域网连接")
+			peer_disconnected.emit("连接超时")
+		return
+
+	if tcp_status != StreamPeerTCP.STATUS_CONNECTED:
+		_handle_unexpected_disconnect("与房主的连接已断开")
+		return
+
+	_pump_incoming_data()
+	if _peer == null:
+		return
+	_poll_heartbeat()
+
+
+func _poll_heartbeat() -> void:
+	if not is_connected_to_peer() or _peer == null:
+		return
+	if (_clock_sec - _last_rx_sec) >= heartbeat_timeout_sec:
+		var reason := "对手连接超时" if is_host() else "房主连接超时"
+		_handle_unexpected_disconnect(reason)
+		return
+	if (_clock_sec - _last_ping_sent_sec) >= heartbeat_interval_sec:
+		_last_ping_sent_sec = _clock_sec
+		_send_frame("ping", {"ts": Time.get_ticks_msec()})
+
+
+func _pump_incoming_data() -> void:
+	if _peer == null:
+		return
+	var avail := _peer.get_available_bytes()
+	if avail <= 0:
+		return
+
+	var res := _peer.get_data(avail)
+	if int(res[0]) != OK:
+		_handle_unexpected_disconnect("网络读取异常")
+		return
+
+	var chunk: PackedByteArray = res[1]
+	if chunk.is_empty():
+		return
+
+	_last_rx_sec = _clock_sec
+	_recv_buf.append_array(chunk)
+
+	if _recv_buf.size() > LanProtocol.MAX_FRAME_BYTES + 64:
+		var pre_check := LanProtocol.extract_frames(_recv_buf)
+		if not str(pre_check["error"]).is_empty():
+			_abort_corrupt_peer("网络数据包异常，已断开连接")
+			return
+		_recv_buf = pre_check["remaining"]
+		_dispatch_frames(pre_check["frames"])
+		return
+
+	var extracted := LanProtocol.extract_frames(_recv_buf)
+	_recv_buf = extracted["remaining"]
+	if not str(extracted["error"]).is_empty():
+		_abort_corrupt_peer("网络数据包异常，已断开连接")
+		return
+
+	_dispatch_frames(extracted["frames"])
+
+
+func _dispatch_frames(frames: Array) -> void:
+	for frame_var in frames:
+		if _peer == null:
+			break
+		if not (frame_var is Dictionary):
+			continue
+		var frame := frame_var as Dictionary
+		var msg_type := str(frame.get("t", ""))
+		var payload_var: Variant = frame.get("p", {})
+		var payload: Dictionary = payload_var if payload_var is Dictionary else {}
+		_handle_frame(msg_type, payload)
+
+
+func _handle_frame(msg_type: String, p: Dictionary) -> void:
+	match msg_type:
+		"hello":
+			if not is_host() or _peer_handshake_done:
+				return
+			var proto := int(p.get("proto", -1))
+			if proto != LanProtocol.PROTOCOL_VERSION:
+				var rejected := _peer
+				_peer = null
+				_recv_buf.clear()
+				_reject_incoming(rejected, "游戏版本不匹配，请双方更新至最新版本")
+				return
+			_peer_handshake_done = true
+			peer_name = LanProtocol.sanitize_nickname(str(p.get("name", "")), "对手", 12)
+			local_rematch_ready = false
+			peer_rematch_ready = false
+			_last_rx_sec = _clock_sec
+			_last_ping_sent_sec = _clock_sec
+			_send_frame("welcome", {
+				"proto": LanProtocol.PROTOCOL_VERSION,
+				"room_id": room_id,
+				"room_name": room_name,
+				"host_name": local_name,
+				"starter_policy": starter_policy,
+				"aim_assist_level": aim_assist_level,
+				"allow_top_down": allow_top_down,
+			})
+			_update_beacon("ready", 2)
+			_set_state(State.LOBBY_CONNECTED)
+			peer_joined.emit(peer_name)
+
+		"welcome":
+			if not is_guest() or state != State.CONNECTING:
+				return
+			var proto := int(p.get("proto", -1))
+			if proto != LanProtocol.PROTOCOL_VERSION:
+				_close_peer()
+				_set_state(State.DISCONNECTED)
+				error_occurred.emit("游戏版本不匹配，请双方更新至最新版本")
+				peer_disconnected.emit("版本不匹配")
+				return
+			_peer_handshake_done = true
+			room_id = str(p.get("room_id", ""))
+			room_name = LanProtocol.sanitize_nickname(str(p.get("room_name", "")), "中式八球房", 24)
+			peer_name = LanProtocol.sanitize_nickname(str(p.get("host_name", "")), "房主", 12)
+			starter_policy = _normalize_starter_policy(str(p.get("starter_policy", "host")))
+			aim_assist_level = LanProtocol.clamp_aim_assist_level(int(p.get("aim_assist_level", 0)))
+			allow_top_down = bool(p.get("allow_top_down", true))
+			local_rematch_ready = false
+			peer_rematch_ready = false
+			_last_rx_sec = _clock_sec
+			_last_ping_sent_sec = _clock_sec
+			_set_state(State.LOBBY_CONNECTED)
+			peer_joined.emit(peer_name)
+			lobby_config_updated.emit({
+				"starter_policy": starter_policy,
+				"aim_assist_level": aim_assist_level,
+				"allow_top_down": allow_top_down,
+				"room_name": room_name,
+				"host_name": peer_name,
+			})
+
+		"reject":
+			var reason := str(p.get("reason", "房主拒绝了连接"))
+			_close_peer()
+			_set_state(State.DISCONNECTED)
+			error_occurred.emit(reason)
+			peer_disconnected.emit(reason)
+
+		"lobby_config":
+			if not is_guest() or not is_connected_to_peer():
+				return
+			if p.has("starter_policy"):
+				starter_policy = _normalize_starter_policy(str(p["starter_policy"]))
+			if p.has("aim_assist_level"):
+				aim_assist_level = LanProtocol.clamp_aim_assist_level(int(p["aim_assist_level"]))
+			if p.has("allow_top_down"):
+				allow_top_down = bool(p["allow_top_down"])
+			if p.has("room_name"):
+				room_name = LanProtocol.sanitize_nickname(str(p["room_name"]), room_name, 24)
+			lobby_config_updated.emit({
+				"starter_policy": starter_policy,
+				"aim_assist_level": aim_assist_level,
+				"allow_top_down": allow_top_down,
+				"room_name": room_name,
+				"host_name": peer_name,
+			})
+
+		"match_start":
+			if not is_guest() or not is_connected_to_peer():
+				return
+			if p.has("aim_assist_level"):
+				aim_assist_level = LanProtocol.clamp_aim_assist_level(int(p["aim_assist_level"]))
+			if p.has("allow_top_down"):
+				allow_top_down = bool(p["allow_top_down"])
+			local_rematch_ready = false
+			peer_rematch_ready = false
+			_set_state(State.IN_MATCH)
+			match_started.emit(p.duplicate(true))
+
+		"aim_sync":
+			if state == State.IN_MATCH:
+				remote_aim_received.emit(p.duplicate(true))
+
+		"bih_commit":
+			if state == State.IN_MATCH:
+				var payload := p.duplicate(true)
+				var pos_var: Variant = payload.get("pos", null)
+				if pos_var is Array and (pos_var as Array).size() >= 3:
+					var arr := pos_var as Array
+					payload["pos_vec"] = Vector3(float(arr[0]), float(arr[1]), float(arr[2]))
+				bih_committed.emit(payload)
+
+		"shot_request":
+			if is_host() and state == State.IN_MATCH:
+				var si_var: Variant = p.get("shot_input", null)
+				if si_var is Dictionary:
+					shot_requested.emit((si_var as Dictionary).duplicate(true), int(p.get("turn_index", 1)))
+
+		"shot_commit":
+			if is_guest() and state == State.IN_MATCH:
+				var payload := p.duplicate(true)
+				var tr_var: Variant = payload.get("turn_result", {})
+				if tr_var is Dictionary:
+					var fs_var: Variant = payload.get("final_state", {})
+					var fs: Dictionary = fs_var if fs_var is Dictionary else {}
+					payload["turn_result"] = _deserialize_turn_result(tr_var as Dictionary, fs)
+				shot_committed.emit(payload)
+
+		"rematch_vote":
+			if is_connected_to_peer():
+				peer_rematch_ready = bool(p.get("ready", false))
+				rematch_state_changed.emit(local_rematch_ready, peer_rematch_ready)
+
+		"ping":
+			if is_connected_to_peer():
+				_send_frame("pong", {"ts": int(p.get("ts", 0))})
+
+		"pong":
+			if is_connected_to_peer():
+				var sent_ts := int(p.get("ts", 0))
+				if sent_ts > 0:
+					rtt_ms = maxi(0, Time.get_ticks_msec() - sent_ts)
+					rtt_updated.emit(rtt_ms)
+
+		"leave":
+			var reason := str(p.get("reason", "对方已离开房间"))
+			_handle_unexpected_disconnect(reason)
+
+
+# ---------------------------------------------------------------------------
+# Internal Helpers
+# ---------------------------------------------------------------------------
+
+func _set_state(new_state: int) -> void:
+	if state == new_state:
+		return
+	state = new_state
+	state_changed.emit(new_state)
+
+
+func _send_frame(msg_type: String, payload: Dictionary = {}) -> bool:
+	if _peer == null:
+		return false
+	return _send_frame_on(_peer, msg_type, payload)
+
+
+func _send_frame_on(tcp: StreamPeerTCP, msg_type: String, payload: Dictionary = {}) -> bool:
+	if tcp == null:
+		return false
+	tcp.poll()
+	if tcp.get_status() != StreamPeerTCP.STATUS_CONNECTED:
+		return false
+	var bytes := LanProtocol.encode_message(msg_type, payload)
+	if bytes.is_empty():
+		return false
+	return tcp.put_data(bytes) == OK
+
+
+func _reject_incoming(tcp: StreamPeerTCP, reason: String) -> void:
+	if tcp == null:
+		return
+	_send_frame_on(tcp, "reject", {"reason": reason})
+	tcp.poll()
+	_pending_rejects.append({
+		"peer": tcp,
+		"ttl": REJECT_LINGER_SEC,
+	})
+
+
+func _poll_pending_rejects(dt: float) -> void:
+	if _pending_rejects.is_empty():
+		return
+	var keep: Array[Dictionary] = []
+	for item in _pending_rejects:
+		var tcp: StreamPeerTCP = item["peer"]
+		var ttl: float = float(item["ttl"]) - dt
+		if tcp != null:
+			tcp.poll()
+		if ttl > 0.0 and tcp != null and tcp.get_status() == StreamPeerTCP.STATUS_CONNECTED:
+			item["ttl"] = ttl
+			keep.append(item)
+		elif tcp != null:
+			tcp.disconnect_from_host()
+	_pending_rejects = keep
+
+
+func _close_pending_rejects() -> void:
+	for item in _pending_rejects:
+		var tcp: StreamPeerTCP = item.get("peer", null)
+		if tcp != null:
+			tcp.disconnect_from_host()
+	_pending_rejects.clear()
+
+
+func _handle_unexpected_disconnect(reason: String) -> void:
+	var was_connected := _peer_handshake_done or is_connected_to_peer()
+	_close_peer()
+	_close_server()
+	_stop_discovery()
+	local_rematch_ready = false
+	peer_rematch_ready = false
+	_set_state(State.DISCONNECTED)
+	if was_connected:
+		peer_disconnected.emit(reason)
+
+
+func _abort_corrupt_peer(reason: String) -> void:
+	if is_host() and not _peer_handshake_done:
+		_close_peer()
+		return
+	_close_peer()
+	_close_server()
+	_stop_discovery()
+	local_rematch_ready = false
+	peer_rematch_ready = false
+	_set_state(State.DISCONNECTED)
+	error_occurred.emit(reason)
+	peer_disconnected.emit(reason)
+
+
+func _close_peer() -> void:
+	if _peer != null:
+		_peer.disconnect_from_host()
+		_peer = null
+	_peer_handshake_done = false
+	_hello_sent = false
+	_recv_buf.clear()
+
+
+func _close_server() -> void:
+	if _server != null:
+		_server.stop()
+		_server = null
+
+
+func _stop_discovery() -> void:
+	if _discovery != null:
+		_discovery.stop_advertising()
+		_discovery.stop_browsing()
+		_discovery.free()
+		_discovery = null
+
+
+func _build_beacon_info() -> Dictionary:
+	return {
+		"room_id": room_id,
+		"room_name": room_name,
+		"host_name": local_name,
+		"port": host_port,
+		"state": _beacon_state,
+		"players": _beacon_players,
+		"aim_assist_level": aim_assist_level,
+		"allow_top_down": allow_top_down,
+	}
+
+
+func _update_beacon(new_beacon_state: String, players: int) -> void:
+	_beacon_state = new_beacon_state
+	_beacon_players = players
+	if _discovery != null and _discovery.is_advertising():
+		_discovery.update_room_info(_build_beacon_info())
+
+
+static func _normalize_starter_policy(policy: String) -> String:
+	match policy:
+		"host", "guest", "random":
+			return policy
+		_:
+			return "host"
+
+
+static func _serialize_turn_result(turn_result: Dictionary) -> Dictionary:
+	var out := turn_result.duplicate(true)
+	out.erase("state")
+	var col_var: Variant = out.get("banner_color", null)
+	if col_var is Color:
+		var c := col_var as Color
+		out["banner_color"] = [c.r, c.g, c.b, c.a]
+	return out
+
+
+static func _deserialize_turn_result(turn_result: Dictionary, final_state: Dictionary) -> Dictionary:
+	var out := turn_result.duplicate(true)
+	var col_var: Variant = out.get("banner_color", null)
+	if col_var is Array:
+		var arr := col_var as Array
+		if arr.size() >= 4:
+			out["banner_color"] = Color(float(arr[0]), float(arr[1]), float(arr[2]), float(arr[3]))
+		elif arr.size() >= 3:
+			out["banner_color"] = Color(float(arr[0]), float(arr[1]), float(arr[2]), 1.0)
+	if not out.has("state") and not final_state.is_empty():
+		out["state"] = final_state.duplicate(true)
+	return out

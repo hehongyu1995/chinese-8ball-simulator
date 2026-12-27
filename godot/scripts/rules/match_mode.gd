@@ -15,6 +15,9 @@ enum Group {
 	STRIPES = 2,
 }
 
+const SIDE_HOST := Side.PLAYER
+const SIDE_GUEST := Side.AI
+
 const DIFFICULTIES := ["easy", "medium", "hard"]
 
 const COL_WIN := Color(0.18, 0.90, 0.56)
@@ -26,6 +29,12 @@ const COL_INFO := Color(0.28, 0.84, 0.98)
 const COL_TURN := Color(0.78, 0.85, 0.94)
 
 var difficulty: String = "medium"
+var is_pvp: bool = false
+var pvp_aim_assist_level: int = 0
+var pvp_allow_top_down: bool = true
+var host_name: String = "你"
+var guest_name: String = "小妹"
+var local_side: int = Side.PLAYER
 var current_turn: int = Side.PLAYER
 var breaker_side: int = Side.PLAYER
 var is_break_shot: bool = true
@@ -82,10 +91,12 @@ static func is_stripe(ball_id: int) -> bool:
 
 
 func get_mode_id() -> String:
-	return "pve_match"
+	return "lan_pvp" if is_pvp else "pve_match"
 
 
 func get_status_label() -> String:
+	if is_pvp:
+		return "局域网对战 · %s vs %s" % [host_name, guest_name]
 	return "%s · %s" % [mode_name, get_difficulty_display_name(difficulty)]
 
 
@@ -94,17 +105,69 @@ func get_hud_capabilities() -> Dictionary:
 		"allow_rack_presets": false,
 		"allow_ball_in_hand": false,
 		"allow_undo": false,
+		"allow_replay": not is_pvp,
 		"allow_coach_demo": false,
 		"allow_stage_select": false,
 		"show_task_card": false,
-		"allow_aim_assist_cycle": true,
-		"is_pve_match": true,
+		"allow_aim_assist_cycle": not is_pvp,
+		"allow_top_down": (true if not is_pvp else pvp_allow_top_down),
+		"is_pve_match": not is_pvp,
+		"is_lan_pvp": is_pvp,
 	}
 
 
 func start_match(diff: String = "medium", starter: int = Side.PLAYER) -> Dictionary:
+	is_pvp = false
+	pvp_aim_assist_level = 0
+	pvp_allow_top_down = true
+	mode_name = "AI 对战"
+	host_name = "你"
+	guest_name = "小妹"
+	local_side = Side.PLAYER
 	difficulty = diff if DIFFICULTIES.has(diff) else "medium"
 	var start_side := Side.AI if starter == Side.AI else Side.PLAYER
+	_reset_match_state(start_side)
+
+	if sim_bridge != null:
+		current_state = sim_bridge.get_rack_state("chinese_8ball")
+	else:
+		current_state = {}
+	_sync_potted_ids(current_state)
+	return current_state.duplicate(true)
+
+
+func start_pvp_match(
+	p_host_name: String,
+	p_guest_name: String,
+	starter: int = Side.PLAYER,
+	p_local_side: int = Side.PLAYER,
+	initial_state: Dictionary = {},
+	p_aim_assist_level: int = 0,
+	p_allow_top_down: bool = true
+) -> Dictionary:
+	is_pvp = true
+	pvp_aim_assist_level = clampi(p_aim_assist_level, 0, 3)
+	pvp_allow_top_down = p_allow_top_down
+	mode_name = "局域网对战"
+	var clean_host := p_host_name.strip_edges()
+	var clean_guest := p_guest_name.strip_edges()
+	host_name = clean_host if not clean_host.is_empty() else "房主"
+	guest_name = clean_guest if not clean_guest.is_empty() else "客队"
+	local_side = Side.AI if p_local_side == Side.AI else Side.PLAYER
+	var start_side := Side.AI if starter == Side.AI else Side.PLAYER
+	_reset_match_state(start_side)
+
+	if not initial_state.is_empty() and initial_state.has("balls"):
+		current_state = initial_state.duplicate(true)
+	elif sim_bridge != null:
+		current_state = sim_bridge.get_rack_state("chinese_8ball")
+	else:
+		current_state = {}
+	_sync_potted_ids(current_state)
+	return current_state.duplicate(true)
+
+
+func _reset_match_state(start_side: int) -> void:
 	current_turn = start_side
 	breaker_side = start_side
 	is_break_shot = true
@@ -128,15 +191,18 @@ func start_match(diff: String = "medium", starter: int = Side.PLAYER) -> Diction
 	last_scratched = false
 	last_summary = {}
 
-	if sim_bridge != null:
-		current_state = sim_bridge.get_rack_state("chinese_8ball")
-	else:
-		current_state = {}
-	_sync_potted_ids(current_state)
-	return current_state.duplicate(true)
-
 
 func load_preset(_preset_name: String) -> Dictionary:
+	if is_pvp:
+		return start_pvp_match(
+			host_name,
+			guest_name,
+			breaker_side,
+			local_side,
+			{},
+			pvp_aim_assist_level,
+			pvp_allow_top_down
+		)
 	return start_match(difficulty, breaker_side)
 
 
@@ -207,6 +273,9 @@ func get_remaining_balls(side: int) -> Array[int]:
 
 
 func get_match_snapshot() -> Dictionary:
+	var remote_side := Side.AI if local_side == Side.PLAYER else Side.PLAYER
+	var local_grp := player_group if local_side == Side.PLAYER else ai_group
+	var remote_grp := ai_group if local_side == Side.PLAYER else player_group
 	return {
 		"difficulty": difficulty,
 		"difficulty_label": get_difficulty_display_name(difficulty),
@@ -234,7 +303,108 @@ func get_match_snapshot() -> Dictionary:
 		"player_fouls": player_fouls,
 		"ai_fouls": ai_fouls,
 		"last_foul_reason": last_foul_reason,
+		"is_pvp": is_pvp,
+		"pvp_aim_assist_level": pvp_aim_assist_level,
+		"pvp_allow_top_down": pvp_allow_top_down,
+		"local_side": local_side,
+		"host_name": host_name,
+		"guest_name": guest_name,
+		"local_name": host_name if local_side == Side.PLAYER else guest_name,
+		"remote_name": guest_name if local_side == Side.PLAYER else host_name,
+		"local_group": local_grp,
+		"remote_group": remote_grp,
+		"local_group_label": get_group_display_name(local_grp),
+		"remote_group_label": get_group_display_name(remote_grp),
+		"local_remaining_ids": get_remaining_balls(local_side),
+		"remote_remaining_ids": get_remaining_balls(remote_side),
+		"is_local_turn": (not match_over and current_turn == local_side),
 	}
+
+
+func export_authoritative_state() -> Dictionary:
+	return {
+		"current_turn": current_turn,
+		"breaker_side": breaker_side,
+		"is_break_shot": is_break_shot,
+		"table_open": table_open,
+		"player_group": player_group,
+		"ai_group": ai_group,
+		"ball_in_hand_required": ball_in_hand_required,
+		"match_over": match_over,
+		"winner_side": winner_side,
+		"win_reason": win_reason,
+		"turn_index": turn_index,
+		"player_streak": player_streak,
+		"ai_streak": ai_streak,
+		"player_shots": player_shots,
+		"ai_shots": ai_shots,
+		"player_fouls": player_fouls,
+		"ai_fouls": ai_fouls,
+		"last_foul_reason": last_foul_reason,
+		"shot_count": shot_count,
+		"last_scratched": last_scratched,
+		"pvp_aim_assist_level": pvp_aim_assist_level,
+		"pvp_allow_top_down": pvp_allow_top_down,
+	}
+
+
+func import_authoritative_state(auth: Dictionary, state: Dictionary, turn_res: Dictionary = {}) -> void:
+	current_turn = int(auth.get("current_turn", current_turn))
+	breaker_side = int(auth.get("breaker_side", breaker_side))
+	is_break_shot = bool(auth.get("is_break_shot", is_break_shot))
+	table_open = bool(auth.get("table_open", table_open))
+	player_group = int(auth.get("player_group", player_group))
+	ai_group = int(auth.get("ai_group", ai_group))
+	ball_in_hand_required = bool(auth.get("ball_in_hand_required", ball_in_hand_required))
+	match_over = bool(auth.get("match_over", match_over))
+	winner_side = int(auth.get("winner_side", winner_side))
+	win_reason = str(auth.get("win_reason", win_reason))
+	turn_index = int(auth.get("turn_index", turn_index))
+	player_streak = int(auth.get("player_streak", player_streak))
+	ai_streak = int(auth.get("ai_streak", ai_streak))
+	player_shots = int(auth.get("player_shots", player_shots))
+	ai_shots = int(auth.get("ai_shots", ai_shots))
+	player_fouls = int(auth.get("player_fouls", player_fouls))
+	ai_fouls = int(auth.get("ai_fouls", ai_fouls))
+	last_foul_reason = str(auth.get("last_foul_reason", last_foul_reason))
+	shot_count = int(auth.get("shot_count", shot_count))
+	last_scratched = bool(auth.get("last_scratched", last_scratched))
+	if auth.has("pvp_aim_assist_level"):
+		pvp_aim_assist_level = clampi(int(auth.get("pvp_aim_assist_level", pvp_aim_assist_level)), 0, 3)
+	if auth.has("pvp_allow_top_down"):
+		pvp_allow_top_down = bool(auth.get("pvp_allow_top_down", pvp_allow_top_down))
+
+	if not state.is_empty():
+		current_state = state.duplicate(true)
+	_sync_potted_ids(current_state)
+
+	if not turn_res.is_empty():
+		var tr := turn_res.duplicate(true)
+		var col_var: Variant = tr.get("banner_color", null)
+		if col_var is Color:
+			pass
+		elif col_var is Array and (col_var as Array).size() >= 3:
+			var arr := col_var as Array
+			var alpha := float(arr[3]) if arr.size() >= 4 else 1.0
+			tr["banner_color"] = Color(float(arr[0]), float(arr[1]), float(arr[2]), alpha)
+		else:
+			tr["banner_color"] = COL_TURN
+
+		if is_pvp and match_over:
+			tr["banner_color"] = COL_WIN if winner_side == local_side else COL_LOSS
+
+		for int_key in ["shooter", "next_turn", "claimed_group", "winner_side"]:
+			if tr.has(int_key):
+				tr[int_key] = int(tr[int_key])
+		for arr_key in ["legal_pots", "obj_potted"]:
+			if tr.has(arr_key) and tr[arr_key] is Array:
+				var typed_ids: Array[int] = []
+				for v in (tr[arr_key] as Array):
+					typed_ids.append(int(v))
+				tr[arr_key] = typed_ids
+		if not tr.has("state") and not current_state.is_empty():
+			tr["state"] = current_state.duplicate(true)
+		last_turn_result = tr
 
 
 func on_shot_completed(summary: Dictionary, final_state: Dictionary) -> Dictionary:
@@ -378,7 +548,7 @@ func evaluate_turn(summary: Dictionary, final_state: Dictionary) -> Dictionary:
 			last_foul_reason = foul_reason
 			_record_foul(shooter)
 			_reset_streak(shooter)
-			banner_text = "%s：%s · %s获得自由球" % [_side_name(shooter), foul_reason, _side_name(opponent)]
+			banner_text = "%s：%s · %s获得自由球" % [_side_label(shooter), foul_reason, _side_label(opponent)]
 			banner_color = COL_FOUL
 		else:
 			last_foul_reason = ""
@@ -390,17 +560,17 @@ func evaluate_turn(summary: Dictionary, final_state: Dictionary) -> Dictionary:
 				next_turn = shooter
 				_increment_streak(shooter)
 				if break_eight_respotted and legal_pots.is_empty():
-					banner_text = "%s开球进黑八（已重摆置球点）· 继续击球" % _side_name(shooter)
+					banner_text = "%s开球进黑八（已重摆置球点）· 继续击球" % _side_label(shooter)
 					banner_color = COL_INFO
 				else:
 					var extra := "（黑八重摆）" if break_eight_respotted else ""
-					banner_text = "%s开球打进 %s%s · 球局开放继续击球" % [_side_name(shooter), _format_ball_list(legal_pots), extra]
+					banner_text = "%s开球打进 %s%s · 球局开放继续击球" % [_side_label(shooter), _format_ball_list(legal_pots), extra]
 					banner_color = COL_STREAK
 			else:
 				kept_turn = false
 				next_turn = opponent
 				_reset_streak(shooter)
-				banner_text = "%s合法开球 · 轮到%s击球" % [_side_name(shooter), _side_name(opponent)]
+				banner_text = "%s合法开球 · 轮到%s击球" % [_side_label(shooter), _side_label(opponent)]
 				banner_color = COL_TURN
 	else:
 		# Regular shot evaluation.
@@ -442,26 +612,36 @@ func evaluate_turn(summary: Dictionary, final_state: Dictionary) -> Dictionary:
 				_record_foul(shooter)
 				_reset_streak(shooter)
 				winner_side = opponent
-				win_reason = "误进黑八，小妹获胜" if shooter == Side.PLAYER else "小妹误进黑八，你获胜"
+				if is_pvp:
+					win_reason = "%s 误进黑八，%s 获胜" % [_side_label(shooter), _side_label(opponent)]
+				else:
+					win_reason = "误进黑八，小妹获胜" if shooter == Side.PLAYER else "小妹误进黑八，你获胜"
 			elif foul:
 				last_foul_reason = foul_reason
 				_record_foul(shooter)
 				_reset_streak(shooter)
 				winner_side = opponent
-				win_reason = "打进黑八同时犯规，小妹获胜" if shooter == Side.PLAYER else "小妹打进黑八同时犯规，你获胜"
+				if is_pvp:
+					win_reason = "%s 打进黑八同时犯规，%s 获胜" % [_side_label(shooter), _side_label(opponent)]
+				else:
+					win_reason = "打进黑八同时犯规，小妹获胜" if shooter == Side.PLAYER else "小妹打进黑八同时犯规，你获胜"
 			else:
 				last_foul_reason = ""
 				legal_pots.append(8)
 				_increment_streak(shooter)
 				winner_side = shooter
-				win_reason = "黑八精准落袋，你赢得本局！" if shooter == Side.PLAYER else "小妹稳稳收掉黑八，拿下本局！"
+				if is_pvp:
+					win_reason = "黑八精准落袋，%s 赢得本局！" % _side_label(shooter)
+				else:
+					win_reason = "黑八精准落袋，你赢得本局！" if shooter == Side.PLAYER else "小妹稳稳收掉黑八，拿下本局！"
 
 			if scratched:
 				_respot_cue_ball()
 
 			next_turn = winner_side
 			banner_text = win_reason
-			banner_color = COL_WIN if winner_side == Side.PLAYER else COL_LOSS
+			var win_ref_side := local_side if is_pvp else Side.PLAYER
+			banner_color = COL_WIN if winner_side == win_ref_side else COL_LOSS
 		else:
 			# Open-table group claiming on legal object-ball pot.
 			if table_open and not foul and not obj_potted.is_empty():
@@ -492,7 +672,7 @@ func evaluate_turn(summary: Dictionary, final_state: Dictionary) -> Dictionary:
 				last_foul_reason = foul_reason
 				_record_foul(shooter)
 				_reset_streak(shooter)
-				banner_text = "%s：%s · %s获得自由球" % [_side_name(shooter), foul_reason, _side_name(opponent)]
+				banner_text = "%s：%s · %s获得自由球" % [_side_label(shooter), foul_reason, _side_label(opponent)]
 				banner_color = COL_FOUL
 			elif not legal_pots.is_empty():
 				ball_in_hand_required = false
@@ -501,10 +681,10 @@ func evaluate_turn(summary: Dictionary, final_state: Dictionary) -> Dictionary:
 				last_foul_reason = ""
 				_increment_streak(shooter)
 				if just_claimed_group:
-					banner_text = "%s锁定%s · 继续击球" % [_side_name(shooter), get_group_display_name(claimed_group)]
+					banner_text = "%s锁定%s · 继续击球" % [_side_label(shooter), get_group_display_name(claimed_group)]
 					banner_color = COL_CLAIM
 				else:
-					banner_text = "%s打进 %s · 继续击球" % [_side_name(shooter), _format_ball_list(legal_pots)]
+					banner_text = "%s打进 %s · 继续击球" % [_side_label(shooter), _format_ball_list(legal_pots)]
 					banner_color = COL_STREAK
 			else:
 				ball_in_hand_required = false
@@ -512,7 +692,7 @@ func evaluate_turn(summary: Dictionary, final_state: Dictionary) -> Dictionary:
 				next_turn = opponent
 				last_foul_reason = ""
 				_reset_streak(shooter)
-				banner_text = "未进目标球 · 轮到%s击球" % _side_name(opponent)
+				banner_text = "未进目标球 · 轮到%s击球" % _side_label(opponent)
 				banner_color = COL_TURN
 
 	if not match_over:
@@ -570,6 +750,12 @@ func _reset_streak(side: int) -> void:
 		player_streak = 0
 	else:
 		ai_streak = 0
+
+
+func _side_label(side: int) -> String:
+	if not is_pvp:
+		return _side_name(side)
+	return host_name if side == Side.PLAYER else guest_name
 
 
 static func _side_name(side: int) -> String:

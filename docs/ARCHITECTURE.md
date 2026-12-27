@@ -25,14 +25,17 @@ Build a high-realism **Chinese 8-Ball (中式八球)** simulator in **Godot 4.7.
 │   - CoachAvatarController (42K tris, 23 bones, 12 anims w/ IK turns)   │
 │   - VfxManager & ShotCalloutHud (Hot-Hand fireball / blue plasma)      │
 │   - MusicManager (7 D-minor Lyria 4 tracks, 4-tier adaptive director)  │
-│   - VoiceManager (79 OGGs, 2-stage FIFO queue) & ProceduralAudio       │
-│   - MenuController, SettingsMenu, GlossaryModal, CrashReportModal      │
+│   - VoiceManager (89 OGGs, 2-stage FIFO queue) & ProceduralAudio       │
+│   - MenuController, LanLobbyModal, SettingsMenu, GlossaryModal         │
+│   LAN Networking (godot/scripts/net/)                                  │
+│   - LanProtocol (4B length-prefixed JSON), LanDiscovery (UDP+Multicast)│
+│   - LanSession (TCP authoritative sync, 15Hz watch, heartbeat RTT)     │
 │   Experimental Quest 2 VR (godot/scripts/vr/, feature: quest_vr)       │
 │   - VrSessionManager, VrCueController, VrWorldUi, VrHandTracker        │
 ├────────────────────────────────────────────────────────────────────────┤
 │ Layer 3: Rules & Training (godot/scripts/rules, scripts/training)      │
 │   - GameMode interface: FreePlayMode, ChallengeMode (15 stages),       │
-│     MatchMode (CBSA PVE rules)                                         │
+│     MatchMode (CBSA PVE & LAN PVP rules w/ authoritative snapshots)    │
 │   - AiPlayer (Easy / Medium / Hard search via C++ SimBridge preview)   │
 │   - ShotEvaluator (stateless ShotSummary analyzer)                     │
 │   - ShotCalloutClassifier (9 pot modes + scratch), BilliardGlossary    │
@@ -70,7 +73,7 @@ Build a high-realism **Chinese 8-Ball (中式八球)** simulator in **Godot 4.7.
 │   ├── bake_android_icon.mm           # CoreGraphics Android launcher icon
 │   ├── bake_coach_billiard_anims.py   # Blender 5.x: bakes 5 billiard anims (12 total) onto coach_avatar.glb
 │   ├── build_android_apk.sh           # Builds arm64 .so & exports Android APK
-│   ├── generate_voices.py             # Coach, contextual pot & PVE voice generator (Ark Seed Audio)
+│   ├── generate_voices.py             # Coach, contextual pot, PVE & LAN PVP voice generator (Ark Seed Audio)
 │   ├── generate_callout_voices.py     # 13 announcer callout voices (Ark Seed Audio)
 │   ├── generate_lounge_bgm.py         # 4 lounge D-minor tracks (Lyria 4)
 │   └── generate_dynamic_bgm.py        # 3 adaptive hot D-minor loops (Lyria 4)
@@ -101,9 +104,9 @@ Build a high-realism **Chinese 8-Ball (中式八球)** simulator in **Godot 4.7.
 │       └── billiards_gdext.cpp        # Thin GDExtension wrapper registering `BilliardsEngine`
 └── godot/
     ├── project.godot
-    ├── export_presets.cfg             # [preset.0] Android phone (1.1.3) | [preset.1] Android Quest VR (1.0.0-vr)
+    ├── export_presets.cfg             # [preset.0] Android phone (1.2.1) | [preset.1] Android Quest VR (1.0.0-vr)
     ├── openxr_action_map.tres         # Quest 2 OpenXR action bindings (isolated)
-    ├── assets/                        # Audio (79 voice + 7 music OGGs), NotoSansSC font, 3D coach, PBR textures
+    ├── assets/                        # Audio (89 voice + 7 music OGGs), NotoSansSC font, 3D coach, PBR textures
     ├── bin/
     │   ├── billiards.gdextension
     │   ├── libbilliards_gdext.macos.arm64.dylib
@@ -118,19 +121,23 @@ Build a high-realism **Chinese 8-Ball (中式八球)** simulator in **Godot 4.7.
     │   ├── pocket_net.gdshader
     │   └── target_zone.gdshader
     ├── tests/
-    │   └── smoke_test.gd              # 24 automated end-to-end smoke test sections
+    │   └── smoke_test.gd              # 25 automated end-to-end smoke test sections
     └── scripts/
         ├── core/
         │   ├── sim_bridge.gd          # Typed GDScript facade over BilliardsEngine
         │   ├── graphics_settings.gd   # Quality presets + non-quality audio/haptics prefs
         │   ├── crash_diag.gd          # Cross-platform crash diagnostics & log persistence
         │   └── ui_font.gd             # Built-in SIL OFL NotoSansSC-Medium.otf loader (Zero-Tofu)
+        ├── net/
+        │   ├── lan_protocol.gd        # 4B big-endian JSON framing, IPv4/broadcast utils, room rule labels
+        │   ├── lan_discovery.gd       # UDP LAN room advertising/browsing + Android WifiManager.MulticastLock
+        │   └── lan_session.gd         # TCP 1v1 Host/Guest session, heartbeat RTT, 15Hz sync, authoritative shots
         ├── rules/
         │   ├── game_mode.gd           # Base capability-driven mode interface
         │   ├── free_play_mode.gd      # Free-play & rack presets
         │   ├── challenge_catalog.gd   # 15-stage curriculum definitions
         │   ├── challenge_mode.gd      # Challenge Academy controller
-        │   ├── match_mode.gd          # Full CBSA Chinese 8-Ball PVE rules
+        │   ├── match_mode.gd          # Full CBSA Chinese 8-Ball PVE & LAN PVP rules + authoritative snapshots
         │   ├── ai_player.gd           # 3-tier AI opponent (Easy / Medium / Hard)
         │   ├── shot_evaluator.gd      # Stateless physics event analyzer
         │   ├── shot_callout_classifier.gd # Horizon-style pot classification (9 modes + scratch)
@@ -151,7 +158,8 @@ Build a high-realism **Chinese 8-Ball (中式八球)** simulator in **Godot 4.7.
         │   ├── mobile_controls.gd     # Touch aiming, vernier wheel, pull-back gauge, ball-in-hand drag
         │   ├── haptics_manager.gd     # Android linear motor haptics (vernier, impulses, bow tension, roll)
         │   ├── hud_controller.gd      # Desktop HUD, strike pad, power meter, telemetry
-        │   ├── menu_controller.gd     # Main menu & mode/stage selection UI
+        │   ├── menu_controller.gd     # 4-card Main menu, stage roadmap & PVE/PVP result modals
+        │   ├── lan_lobby_modal.gd     # LAN PVP room creation, UDP browser, IP direct join & rule lock UI
         │   ├── settings_menu.gd       # Graphics, audio, dynamic OST & haptics settings
         │   ├── glossary_modal.gd      # In-game glossary browser
         │   ├── crash_report_modal.gd  # Diagnostic report viewer
@@ -160,7 +168,7 @@ Build a high-realism **Chinese 8-Ball (中式八球)** simulator in **Godot 4.7.
         │   ├── vfx_manager.gd         # CPUParticles3D-only chalk, flame tongue & pocket VFX
         │   ├── shot_callout_hud.gd    # Streak ribbons & Horizon-style shot callouts
         │   ├── procedural_audio.gd    # Real CC0 SFX pools, cloth roll loop & 4 baked stingers
-        │   ├── voice_manager.gd       # 79 OGG voice clips with strict 2-stage FIFO queue
+        │   ├── voice_manager.gd       # 89 OGG voice clips with strict 2-stage FIFO queue
         │   └── music_manager.gd       # 7 D-minor Lyria 4 tracks & 4-tier adaptive director
         └── vr/                        # Strictly isolated experimental Quest 2 OpenXR layer
             ├── vr_session_manager.gd  # 90Hz OpenXR lifecycle, foveation, comfort snap
@@ -277,8 +285,8 @@ Requires only Apple `clang++` (C++20), `make`, and local `godot` 4.7.2:
   - Multi-variant velocity-mapped real phenolic ball-ball clacks, leather-tip cue strikes, damped rubber cushion thumps, tight pocket jaw impacts, and multi-stage pocket drops/rattles.
   - Continuous velocity-driven velvet cloth rolling loop (with Godot 4.7 Android safety guard: looping `AudioStreamWAV` sets `loop_end = frames - 2` to prevent Scudo guard-page SIGSEGV).
   - Subtle `AudioEffectReverb` on the SFX bus, stereo panning from world X position, collision audio throttling, and 4 baked ignition/extinguish stingers for the Hot-Hand state.
-- **Voiceover (`voice_manager.gd` — 79 Chinese OGG Clips)**:
-  - Breakdown: **40** original coach lines + **14** single-source-of-truth contextual pot reactions (`clean` / `jaw_kiss` / `jaw_rattle` / `bank` / `combo` / `break` / `hot`) + **13** Seed Audio announcer callouts + **12** PVE match lines.
+- **Voiceover (`voice_manager.gd` — 89 Chinese OGG Clips)**:
+  - Breakdown: **40** original coach lines + **14** single-source-of-truth contextual pot reactions (`clean` / `jaw_kiss` / `jaw_rattle` / `bank` / `combo` / `break` / `hot`) + **13** Seed Audio announcer callouts + **12** PVE match lines + **10** LAN PVP turn/ball-in-hand/start/result lines.
   - Strict two-stage FIFO queue: announcer callout completes (`0.16s` gap) before coach follow-up speaks; never truncates or overlaps. Triggers `-7.5 dB` music ducking while active.
 - **Adaptive Original Soundtrack (`music_manager.gd` — 7 D-Minor `Lyria 4` Tracks)**:
   - **4 slow lounge tracks** (`82–98 BPM`, `loop=false`, `-16.8 LUFS`, crossfaded rotation).
@@ -309,9 +317,22 @@ To keep the C++20 physics engine (`core/`), GDExtension bridge (`gdext/`), and r
 ### 7.2 Mobile Input Routing & Android Linear Haptics (`InputRouter`, `MobileControls`, `HapticsManager`)
 - `InputRouter` strictly separates `DESKTOP` and `MOBILE` interaction pipelines so mobile controls never interfere with PC keyboard/mouse bindings or 4K `ui_scale`.
 - `MobileControls` handles safe-area layout, drag rough-aim, vernier fine-aim wheel, pull-back power gauge with horizontal cancel zone, tip-spin/elevation popups, and live ball-in-hand drag preview with off-screen rail clamping.
-- `HapticsManager` targets Android linear motors (`permissions/vibrate=true` in `[preset.0]`), synthesizing vernier gear ticks, 4-tier collision impulses, pull-bow tension ticks/hold, and rolling yield feedback, governed by non-quality settings `haptics_strength` and `haptics_roll_enabled`.
+- `HapticsManager` targets Android linear motors (`permissions/vibrate=true` in `[preset.0]`), synthesizing vernier gear ticks, 4-tier collision impulses, pull-bow tension ticks/hold, rolling yield feedback, and LAN PVP dual-pulse turn-notify wakeups (`play_turn_notify`), governed by non-quality settings `haptics_strength` and `haptics_roll_enabled`.
 
-### 7.3 Isolated Experimental Meta Quest 2 VR Layer (`godot/scripts/vr/`)
+### 7.3 LAN PVP Cross-Platform Multiplayer (`godot/scripts/net/`, `LanLobbyModal`, `MatchMode`)
+- **Discovery & Transport**:
+  - `LanProtocol`: 4-byte big-endian length-prefixed UTF-8 JSON framing (`MAX_FRAME_BYTES = 256 KiB`), IPv4 private-LAN/subnet broadcast discovery, endpoint parser (`IP` or `IP:port`), and Zero-Emoji nickname sanitization.
+  - `LanDiscovery`: `PacketPeerUDP` room advertising (`19847`) and live browsing with `3.8s` TTL and native Android `WifiManager.MulticastLock` guard via Godot 4.7 `AndroidRuntime` + `JavaClassWrapper` (zero Gradle plugins required). Manual IP direct join remains available when routers block broadcast.
+  - `LanSession`: `TCPServer` + `StreamPeerTCP` (`set_no_delay(true)`) 1v1 session with 8-port fallback (`19848..19855`), protocol/capacity rejection (`房间已满`), `1.5s` ping/pong RTT telemetry, `8.0s` timeout detection, and graceful rematch voting.
+- **Deterministic Playback + Host Authoritative Reconciliation**:
+  - Active turn player streams throttled `15 Hz` aiming, tip offset, elevation, pull-back power, and live ball-in-hand drag previews to the spectating peer (`PlayPhase.REMOTE_WAIT`).
+  - On strike, Host evaluates the shot in ~2ms via C++ `SimBridge` + an isolated `MatchMode` clone and emits a single `shot_commit` packet carrying `shot_input`, authoritative `final_state`, `turn_result`, and `match_state`. Both peers render the full 60 FPS deterministic shot locally and reconcile identically at rest, eliminating cross-device drift.
+- **Lobby Fair-Play Rule Locking**:
+  - Host configures `starter_policy`, `aim_assist_level` (`0..3`), and `allow_top_down` (`bool`) before match start; rules are advertised in UDP room cards and synced to the guest lobby.
+  - Once in match, both rules are strictly locked via `MatchMode.get_hud_capabilities()` (`allow_aim_assist_cycle = false`, `allow_top_down = pvp_allow_top_down`, `allow_replay = false`). Disabling top-down blocks `TOP_DOWN` camera/post-shot modes and switches mandatory ball-in-hand placement to 3D `ORBIT` view; single-player preferences are restored automatically on match exit.
+- **Turn Wakeup UX**: Turn handoff to the local player plays one of the new `pvp_your_turn_*` / `pvp_your_turn_bih` voice lines alongside a turn banner and `HapticsManager.play_turn_notify()`. Android `[preset.0]` enables `INTERNET`, `ACCESS_NETWORK_STATE`, `ACCESS_WIFI_STATE`, `CHANGE_WIFI_MULTICAST_STATE`, and `VIBRATE`.
+
+### 7.4 Isolated Experimental Meta Quest 2 VR Layer (`godot/scripts/vr/`)
 - **Feature-Gate Isolation**: Entire VR subsystem lives under `godot/scripts/vr/` plus `godot/openxr_action_map.tres`, gated by `xr/openxr/enabled.quest_vr=true` in `godot/project.godot` so Desktop macOS and Android Phone builds remain 100% unaffected.
 - **Export Preset (`[preset.1]` `"Android Quest VR"`)**: Package `com.chinese8ball.simulator.vr` (`versionCode=1`, `versionName="1.0.0-vr"`, `custom_features="quest_vr"`), Gradle build using Godot 4.7 native Khronos OpenXR 1.1 Loader (`GodotVR/godot_openxr_vendors` `5.2.1-stable`). Output APK: `dist/Chinese8Ball-QuestVR-arm64.apk`.
 - **Verified Hardware Target**: Physical **Meta Quest 2** (Horizon OS v74, Android 12, Adreno 650) at **90 Hz**, `1.0x` native stereo resolution, `MSAA 4x`, and gentle Low Dynamic FFR (`foveation_level=1`, `foveation_dynamic=true`, `foveation_with_subsampled_images=false`).
@@ -324,16 +345,17 @@ To keep the C++20 physics engine (`core/`), GDExtension bridge (`gdext/`), and r
   1. Extract Godot **4.7.2-stable** `android_source.zip` into `godot/android/build/`.
   2. Install **`GodotVR/godot_openxr_vendors` `5.2.1-stable`** into `godot/addons/godotopenxrvendors/`.
 
-### 7.4 Typography, Diagnostics, Mobile Performance & Test Gate
+### 7.5 Typography, Diagnostics, Mobile Performance & Test Gate
 - **Zero-Tofu Typography (`UiFont`)**: All UI loads bundled SIL OFL `res://assets/fonts/NotoSansSC-Medium.otf`; Emoji are forbidden in UI strings.
 - **Diagnostics**: `CrashDiag` + `CrashReportModal` paired with native signal crash logging in `gdext/src/android_crash_logger.hpp`.
 - **Vulkan Mobile 60 FPS Guardrails**: 100% `CPUParticles3D` (zero `GPUParticles3D`), static table shadow culling, ETC2/BPTC texture compression, packed 16-ball contact AO, and clamped `TableReflectionProbe` (`box_projection=false`, `AMBIENT_DISABLED`, `intensity <= 0.50`) to eliminate green cloth bleed.
-- **Automated Regression Gate**: `godot/tests/smoke_test.gd` runs **24 sections** end-to-end (including Section 22 PVE/AI/Coach IK, Section 23 Android Linear Haptics, and Section 24 Quest 2 VR Crisp 90Hz & Zero-Nausea Comfort) and must finish with `0 failure(s)`.
+- **Automated Regression Gate**: `godot/tests/smoke_test.gd` runs **25 sections** end-to-end (including Section 22 PVE/AI/Coach IK, Section 23 Android Linear Haptics, Section 24 Quest 2 VR Crisp 90Hz & Zero-Nausea Comfort, and Section 25 LAN PVP Protocol/Discovery/Session/Dual-Main Loopback & Hardcore Rule Locking) and must finish with `0 failure(s)`.
 
 ## 8. Phased Roadmap
 
 - **M0–M1 (Done · `v1.0-pc-complete`, `b2ff348`)**: Pure C++20 physics core, Godot 4.7.2 GDExtension, procedural Xingpai-style 3D table, 30 baked PBR textures, 20 CC0 audio samples, 15-stage Coach Challenge Academy, 4K HiDPI UI, smart broadcast camera, and PC polish.
 - **M2 (Done · `v1.0.1 – v1.0.11`)**: Android `arm64-v8a` port (`InputRouter` + `MobileControls`), `CrashDiag` + native signal logger & WAV `loop_end` fix, Vulkan Mobile 60 FPS optimization, 3D Coach Avatar & `TableReflectionProbe` fix, built-in `NotoSansSC` Zero-Tofu font + 21-term `BilliardGlossary`, Horizon-style `ShotCalloutHud` + Hot-Hand fireball/blue plasma shaders, 7-track D-minor `Lyria 4` adaptive OST + 4 stingers, and 14 contextual coach pot lines.
-- **M3 (Done · `v1.1.0 – v1.1.3`)**: Full CBSA **PVE AI MatchMode** (`MatchMode`, 3-tier `AiPlayer`, 12 PVE lines, 12-anim IK Coach turns), **Android Linear Haptics** (`HapticsManager`), and polished mobile Ball-in-Hand drag/clamping. Latest phone APK: `dist/Chinese8Ball-arm64-1.1.3.apk` (`versionCode=16`, `72.6 MiB`).
-- **M4 (Experimental Done · `1.0.0-vr`)**: Isolated Meta Quest 2 OpenXR 90Hz VR port (`godot/scripts/vr/`), verified on hardware. Latest VR APK: `dist/Chinese8Ball-QuestVR-arm64.apk`.
-- **Next**: Git milestone commit/tag, Quest 2 VR polish (optional bare-hand tracking evaluation), 3D coach face/hot-hand reaction refinement, and Arcade streak/time-attack modes.
+- **M3 (Done · `v1.1.0 – v1.1.3`)**: Full CBSA **PVE AI MatchMode** (`MatchMode`, 3-tier `AiPlayer`, 12 PVE lines, 12-anim IK Coach turns), **Android Linear Haptics** (`HapticsManager`), and polished mobile Ball-in-Hand drag/clamping.
+- **M4 (Experimental Done · `1.0.0-vr`, shelved)**: Isolated Meta Quest 2 OpenXR 90Hz VR port (`godot/scripts/vr/`), verified on hardware. Latest VR APK: `dist/Chinese8Ball-QuestVR-arm64.apk`.
+- **M5 (Done · `v1.2.0 – v1.2.1`)**: Cross-platform **LAN PVP Multiplayer** (`LanProtocol`, `LanDiscovery` w/ Android `MulticastLock`, `LanSession` Host-authoritative sync, `LanLobbyModal`, 10 PVP turn/BIH/result voice clips, linear haptic turn wakeup, and locked room rules for aim-assist & top-down camera). Latest phone APK: `dist/Chinese8Ball-arm64-1.2.1.apk` (`versionCode=18`, `73.4 MiB`).
+- **Next**: LAN PVP match formats (best-of-3/5, optional shot clock, quick taunts/emotes), 3D coach face/hot-hand reaction refinement, and Arcade streak/time-attack modes.
