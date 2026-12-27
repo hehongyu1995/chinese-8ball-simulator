@@ -369,6 +369,7 @@ func _ready() -> void:
 	menu_ctrl.ghost_rematch_requested.connect(_on_ghost_rematch_requested)
 	menu_ctrl.best_shot_replay_requested.connect(play_best_shot_replay)
 	menu_ctrl.open_lan_lobby_requested.connect(open_lan_lobby)
+	menu_ctrl.pvp_frame_ready_requested.connect(_on_pvp_frame_ready_requested)
 	menu_ctrl.pvp_rematch_requested.connect(_on_pvp_rematch_requested)
 	menu_ctrl.open_stage_select_requested.connect(open_stage_select)
 	menu_ctrl.back_to_main_menu_requested.connect(enter_main_menu)
@@ -389,9 +390,9 @@ func _ready() -> void:
 
 	if lan_lobby != null:
 		lan_lobby.nickname_changed.connect(_on_lan_nickname_changed)
-		lan_lobby.create_room_requested.connect(_on_lan_create_room_requested)
+		lan_lobby.create_room_v4_requested.connect(_on_lan_create_room_v4_requested)
 		lan_lobby.join_room_requested.connect(_on_lan_join_room_requested)
-		lan_lobby.lobby_rules_changed.connect(_on_lan_lobby_rules_changed)
+		lan_lobby.lobby_rules_v4_changed.connect(_on_lan_lobby_rules_v4_changed)
 		lan_lobby.start_match_requested.connect(_on_lan_start_match_requested)
 		lan_lobby.leave_room_requested.connect(_on_lan_leave_room_requested)
 		lan_lobby.refresh_scan_requested.connect(_on_lan_refresh_scan_requested)
@@ -407,6 +408,8 @@ func _ready() -> void:
 		lan_session.bih_committed.connect(_on_lan_bih_committed)
 		lan_session.shot_requested_with_equipment.connect(_on_lan_shot_requested_with_equipment)
 		lan_session.shot_committed.connect(_on_lan_shot_committed)
+		lan_session.frame_ready_state_changed.connect(_on_lan_frame_ready_state_changed)
+		lan_session.frame_next_received.connect(_on_lan_frame_next_received)
 		lan_session.rematch_state_changed.connect(_on_lan_rematch_state_changed)
 		lan_session.rules_sync_state_changed.connect(_on_lan_rules_sync_state_changed)
 		lan_session.rtt_updated.connect(_on_lan_rtt_updated)
@@ -1368,6 +1371,9 @@ func _start_warmup_free_play(table_id: String, aim_mode: String, allow_top_down:
 
 
 func enter_main_menu(keep_lan: bool = false) -> void:
+	var was_lan_pvp := (app_mode == AppMode.LAN_PVP)
+	if was_lan_pvp and match_mode != null and (match_mode.stage == SeriesState.MatchStage.PLAYING or match_mode.stage == SeriesState.MatchStage.FRAME_RESULT):
+		match_mode.abort_match("已离开房间")
 	_stop_best_shot_replay_silent()
 	_persist_daily_first_if_active()
 	_close_progression_modals()
@@ -1377,7 +1383,7 @@ func enter_main_menu(keep_lan: bool = false) -> void:
 	_cleanup_ghost_state()
 	_cleanup_pvp_runtime_state()
 	best_shot_tracker.reset()
-	_restore_session_prefs_if_saved(false)
+	_restore_session_prefs_if_saved(was_lan_pvp)
 	active_rule_policy = SessionRulePolicy.for_free_play()
 	_is_warmup_free_play = false
 	_critical_miss_record = {}
@@ -3842,6 +3848,20 @@ func _on_lan_nickname_changed(nick: String) -> void:
 	progress_store.set_player_name(nick)
 
 
+func _on_lan_create_room_v4_requested(cfg: Dictionary) -> void:
+	_on_lan_create_room_requested(
+		str(cfg.get("nickname", "")),
+		str(cfg.get("room_name", "")),
+		str(cfg.get("starter_policy", "host")),
+		cfg.get("aim_assist_mode", "geometric_pro"),
+		bool(cfg.get("allow_top_down", true)),
+		str(cfg.get("table_model_id", LanProtocol.DEFAULT_TABLE_MODEL)),
+		bool(cfg.get("allow_custom_cue", true)),
+		int(cfg.get("race_to", LanProtocol.DEFAULT_RACE_TO)),
+		bool(cfg.get("alternate_break", true))
+	)
+
+
 func _on_lan_create_room_requested(
 	nick: String,
 	room_name: String,
@@ -3849,7 +3869,9 @@ func _on_lan_create_room_requested(
 	aim_assist_mode: Variant = "geometric_pro",
 	allow_top_down: bool = true,
 	table_model_id: String = LanProtocol.DEFAULT_TABLE_MODEL,
-	allow_custom_cue: bool = true
+	allow_custom_cue: bool = true,
+	race_to: int = LanProtocol.DEFAULT_RACE_TO,
+	alternate_break: bool = true
 ) -> void:
 	if lan_session == null or lan_lobby == null or lan_discovery == null:
 		return
@@ -3865,7 +3887,9 @@ func _on_lan_create_room_requested(
 		aim_assist_mode,
 		allow_top_down,
 		table_model_id,
-		allow_custom_cue
+		allow_custom_cue,
+		race_to,
+		alternate_break
 	)
 	if bool(res.get("ok", false)):
 		lan_session.set_local_player_title(progress_store.get_equipped_title())
@@ -3883,7 +3907,9 @@ func _on_lan_create_room_requested(
 			lan_session.table_model_id,
 			lan_session.allow_custom_cue,
 			lan_session.local_player_title,
-			""
+			"",
+			lan_session.race_to,
+			lan_session.alternate_break
 		)
 		lan_lobby.set_room_player_titles(lan_session.local_player_title, "")
 		lan_lobby.set_rules_synced(false)
@@ -3913,15 +3939,37 @@ func _on_lan_starter_policy_changed(policy: String) -> void:
 		lan_session.set_lobby_starter_policy(policy)
 
 
+func _on_lan_lobby_rules_v4_changed(cfg: Dictionary) -> void:
+	_on_lan_lobby_rules_changed(
+		str(cfg.get("starter_policy", "host")),
+		cfg.get("aim_assist_mode", "geometric_pro"),
+		bool(cfg.get("allow_top_down", true)),
+		str(cfg.get("table_model_id", LanProtocol.DEFAULT_TABLE_MODEL)),
+		bool(cfg.get("allow_custom_cue", true)),
+		int(cfg.get("race_to", LanProtocol.DEFAULT_RACE_TO)),
+		bool(cfg.get("alternate_break", true))
+	)
+
+
 func _on_lan_lobby_rules_changed(
 	starter_policy: String,
 	aim_assist_mode: Variant,
 	allow_top_down: bool,
 	table_model_id: String = LanProtocol.DEFAULT_TABLE_MODEL,
-	allow_custom_cue: bool = true
+	allow_custom_cue: bool = true,
+	race_to: int = -1,
+	alternate_break: Variant = null
 ) -> void:
 	if lan_session != null:
-		lan_session.set_lobby_rules(starter_policy, aim_assist_mode, allow_top_down, table_model_id, allow_custom_cue)
+		lan_session.set_lobby_rules(
+			starter_policy,
+			aim_assist_mode,
+			allow_top_down,
+			table_model_id,
+			allow_custom_cue,
+			race_to,
+			alternate_break
+		)
 
 
 func _on_lan_rules_sync_state_changed(confirmed: bool, _profile_hash: String) -> void:
@@ -3947,6 +3995,7 @@ func _on_lan_start_match_requested() -> void:
 			lan_lobby.set_status("开局同步失败，请检查局域网连接", LanLobbyModal.ERROR_STATUS_COLOR)
 		return
 	enter_lan_pvp_match({
+		"match_id": lan_session.match_id,
 		"starter_side": starter_side,
 		"initial_state": initial_state,
 		"match_seq": _pvp_match_seq,
@@ -3957,6 +4006,8 @@ func _on_lan_start_match_requested() -> void:
 		"allow_top_down": lan_session.allow_top_down,
 		"table_model_id": lan_session.table_model_id,
 		"allow_custom_cue": lan_session.allow_custom_cue,
+		"race_to": lan_session.race_to,
+		"alternate_break": lan_session.alternate_break,
 	})
 
 
@@ -4011,7 +4062,18 @@ func _refresh_lan_lobby_room_view() -> void:
 			lan_session.table_model_id,
 			lan_session.allow_custom_cue,
 			h_title,
-			g_title
+			g_title,
+			lan_session.race_to,
+			lan_session.alternate_break
+		)
+		lan_lobby.update_room_rules(
+			lan_session.starter_policy,
+			lan_session.aim_assist_mode,
+			lan_session.allow_top_down,
+			lan_session.table_model_id,
+			lan_session.allow_custom_cue,
+			lan_session.race_to,
+			lan_session.alternate_break
 		)
 		lan_lobby.set_room_player_titles(h_title, g_title)
 		var rules_ok := lan_session.peer_rules_confirmed and lan_session.peer_confirmed_hash == lan_session.profile_hash
@@ -4061,8 +4123,19 @@ func _on_lan_peer_disconnected(reason: String) -> void:
 		clean_reason = "连接中断"
 
 	if app_mode == AppMode.LAN_PVP:
+		if match_mode != null:
+			match_mode.abort_match(clean_reason)
+		_cancel_active_actions()
+		shot_sandbox.invalidate_tokens()
+		_cleanup_pve_state()
+		_cleanup_pvp_runtime_state()
+		_remote_hud_status = ""
+		_pvp_pending_commit.clear()
+		if menu_ctrl != null:
+			menu_ctrl.hide_all()
 		if lan_session != null:
 			lan_session.leave_room(false)
+		_restore_session_prefs_if_saved(true)
 		enter_main_menu(false)
 		open_lan_lobby()
 		if lan_lobby != null:
@@ -4081,6 +4154,8 @@ func _on_lan_peer_disconnected(reason: String) -> void:
 			var saved_allow_td := lan_session.allow_top_down
 			var saved_table_model := lan_session.table_model_id
 			var saved_allow_custom_cue := lan_session.allow_custom_cue
+			var saved_race_to := lan_session.race_to
+			var saved_alt_break := lan_session.alternate_break
 			var saved_port := lan_session.host_port if lan_session.host_port > 0 else LanProtocol.DEFAULT_GAME_PORT
 			var rehost := lan_session.host_room(
 				saved_nick,
@@ -4092,7 +4167,9 @@ func _on_lan_peer_disconnected(reason: String) -> void:
 				saved_aim_mode,
 				saved_allow_td,
 				saved_table_model,
-				saved_allow_custom_cue
+				saved_allow_custom_cue,
+				saved_race_to,
+				saved_alt_break
 			)
 			if bool(rehost.get("ok", false)):
 				lan_lobby.show_room_view(
@@ -4108,7 +4185,9 @@ func _on_lan_peer_disconnected(reason: String) -> void:
 					lan_session.table_model_id,
 					lan_session.allow_custom_cue,
 					lan_session.local_player_title,
-					""
+					"",
+					lan_session.race_to,
+					lan_session.alternate_break
 				)
 				lan_lobby.set_room_player_titles(lan_session.local_player_title, "")
 				lan_lobby.set_rules_synced(false)
@@ -4213,6 +4292,22 @@ func enter_lan_pvp_match(payload: Dictionary) -> void:
 		raw_allow_cue = (payload["rules"] as Dictionary).get("allow_custom_cue", null)
 	var allow_custom_cue := bool(raw_allow_cue) if raw_allow_cue != null else default_allow_cue
 
+	var default_race_to := lan_session.race_to if lan_session != null else LanProtocol.DEFAULT_RACE_TO
+	var default_alt_break := lan_session.alternate_break if lan_session != null else true
+	var raw_race: Variant = payload.get("race_to", null)
+	if raw_race == null and payload.has("rules") and payload["rules"] is Dictionary:
+		raw_race = (payload["rules"] as Dictionary).get("race_to", null)
+	var pvp_race_to := LanProtocol.validate_network_race_to(raw_race) if raw_race != null else -1
+	if pvp_race_to < 0:
+		pvp_race_to = default_race_to
+	var raw_alt_break: Variant = payload.get("alternate_break", null)
+	if raw_alt_break == null and payload.has("rules") and payload["rules"] is Dictionary:
+		raw_alt_break = (payload["rules"] as Dictionary).get("alternate_break", null)
+	var pvp_alt_break := bool(raw_alt_break) if raw_alt_break != null else default_alt_break
+	var pvp_match_id := str(payload.get("match_id", "")).strip_edges()
+	if pvp_match_id.is_empty() and lan_session != null:
+		pvp_match_id = lan_session.match_id
+
 	current_state = match_mode.start_pvp_match(
 		h_name,
 		g_name,
@@ -4222,7 +4317,10 @@ func enter_lan_pvp_match(payload: Dictionary) -> void:
 		aim_mode,
 		allow_td,
 		pvp_table_id,
-		allow_custom_cue
+		allow_custom_cue,
+		pvp_race_to,
+		pvp_alt_break,
+		pvp_match_id
 	)
 	if match_mode.pvp_allow_custom_cue:
 		_pvp_local_cue_id = _get_personal_cue_id()
@@ -4285,7 +4383,8 @@ func enter_lan_pvp_match(payload: Dictionary) -> void:
 		match_mode.pvp_aim_assist_mode,
 		allow_td,
 		match_mode.pvp_table_model_id,
-		match_mode.pvp_allow_custom_cue
+		match_mode.pvp_allow_custom_cue,
+		match_mode.race_to
 	)
 	_last_shot_summary_text = "局域网对战 (%s vs %s) · %s — %s先开球" % [
 		match_mode.host_name,
@@ -4339,7 +4438,7 @@ func _build_local_aim_sync_payload() -> Dictionary:
 
 
 func _on_lan_remote_aim_received(aim_data: Dictionary) -> void:
-	if app_mode != AppMode.LAN_PVP:
+	if app_mode != AppMode.LAN_PVP or match_mode.stage != SeriesState.MatchStage.PLAYING:
 		return
 	_remote_aim_has_data = true
 	_remote_aim_target_yaw = float(aim_data.get("aim_yaw", _remote_aim_target_yaw))
@@ -4357,7 +4456,7 @@ func _on_lan_remote_aim_received(aim_data: Dictionary) -> void:
 
 
 func _on_lan_bih_committed(payload: Dictionary) -> void:
-	if app_mode != AppMode.LAN_PVP:
+	if app_mode != AppMode.LAN_PVP or match_mode.stage != SeriesState.MatchStage.PLAYING:
 		return
 	var r := sim_bridge.get_ball_radius()
 	var pos := Vector3(-0.635, r, 0.0)
@@ -4417,7 +4516,10 @@ func _evaluate_pvp_shot_authoritative(shot_input: Dictionary, pre_state: Diction
 		match_mode.pvp_aim_assist_mode,
 		match_mode.pvp_allow_top_down,
 		match_mode.pvp_table_model_id,
-		match_mode.pvp_allow_custom_cue
+		match_mode.pvp_allow_custom_cue,
+		match_mode.race_to,
+		match_mode.alternate_break,
+		match_mode.series.match_id
 	)
 	tmp_mode.import_authoritative_state(match_mode.export_authoritative_state(), pre_state)
 	var turn_res := tmp_mode.evaluate_turn(summary, final_state)
@@ -4507,6 +4609,8 @@ func _on_lan_shot_requested_with_equipment(
 ) -> void:
 	if app_mode != AppMode.LAN_PVP or lan_session == null or not lan_session.is_host():
 		return
+	if match_mode.stage != SeriesState.MatchStage.PLAYING:
+		return
 	if phase != PlayPhase.REMOTE_WAIT:
 		return
 	if match_mode.current_turn != MatchMode.SIDE_GUEST:
@@ -4551,6 +4655,8 @@ func _on_lan_shot_requested_with_equipment(
 
 func _on_lan_shot_committed(payload: Dictionary) -> void:
 	if app_mode != AppMode.LAN_PVP or lan_session == null or not lan_session.is_guest():
+		return
+	if match_mode.stage != SeriesState.MatchStage.PLAYING:
 		return
 	_pvp_awaiting_shot_commit = false
 	_pvp_pending_commit = payload.duplicate(true)
@@ -4701,7 +4807,72 @@ func _apply_pvp_post_shot_commit(summary: Dictionary) -> void:
 	if shooter == _pvp_local_side:
 		_settle_shot_progress_event(summary, true, turn_res, shooter)
 
-	if match_over:
+	if match_mode.stage == SeriesState.MatchStage.FRAME_RESULT:
+		var frame_win_side := int(turn_res.get("frame_winner_side", match_mode.last_frame_winner_side))
+		var local_won_frame := (frame_win_side == _pvp_local_side)
+		var local_name := match_mode.host_name if _pvp_local_side == MatchMode.SIDE_HOST else match_mode.guest_name
+		var opp_name := match_mode.guest_name if _pvp_local_side == MatchMode.SIDE_HOST else match_mode.host_name
+		var local_frames := match_mode.player_frames if _pvp_local_side == MatchMode.SIDE_HOST else match_mode.ai_frames
+		var remote_frames := match_mode.ai_frames if _pvp_local_side == MatchMode.SIDE_HOST else match_mode.player_frames
+		var next_f := match_mode.frame_index + 1
+		var next_breaker := match_mode.series.compute_breaker_for_frame(next_f)
+		var is_bnr := bool(turn_res.get("is_break_and_run", false))
+		var is_ro := bool(turn_res.get("is_run_out", false))
+		var is_fro := bool(turn_res.get("is_full_run_out", false))
+		var clear_badge := ""
+		if local_won_frame:
+			if is_bnr:
+				clear_badge = "★ 炸清！"
+			elif is_fro:
+				clear_badge = "★ 全接清！"
+			elif is_ro:
+				clear_badge = "★ 接清！"
+		_remote_hud_status = ""
+		hud.update_match_hud(snap, "", _format_pvp_rtt())
+		if not b_text.is_empty():
+			hud.show_banner(b_text, b_col, 3.0)
+		if mobile_ctrl != null:
+			mobile_ctrl.set_ai_turn_locked(false)
+			mobile_ctrl.set_bih_cancel_allowed(true)
+		if coach_avatar != null:
+			coach_avatar.trigger_reaction("cheer" if local_won_frame else "tease")
+		voice.play_pvp_result(local_won_frame)
+		var l_ready := lan_session != null and lan_session.local_frame_ready and lan_session.frame_ready_for_frame == match_mode.frame_index
+		var p_ready := lan_session != null and lan_session.peer_frame_ready and lan_session.frame_ready_for_frame == match_mode.frame_index
+		_pending_frame_result_info = {
+			"is_pvp": true,
+			"local_side": _pvp_local_side,
+			"player_won": local_won_frame,
+			"winner_side": frame_win_side,
+			"player_frames": match_mode.player_frames,
+			"ai_frames": match_mode.ai_frames,
+			"local_frames": local_frames,
+			"remote_frames": remote_frames,
+			"race_to": match_mode.race_to,
+			"frame_index": match_mode.frame_index,
+			"next_frame": next_f,
+			"next_breaker_side": next_breaker,
+			"next_breaker_name": "你" if next_breaker == _pvp_local_side else opp_name,
+			"local_name": local_name,
+			"remote_name": opp_name,
+			"opponent_name": opp_name,
+			"win_reason": str(turn_res.get("frame_win_reason", match_mode.last_frame_win_reason)),
+			"is_break_and_run": is_bnr and local_won_frame,
+			"is_run_out": is_ro and local_won_frame,
+			"clear_badge": clear_badge,
+			"has_critical_miss": false,
+			"local_ready": l_ready,
+			"peer_ready": p_ready,
+		}
+		_pending_frame_over = true
+		_pending_match_over = false
+		phase = PlayPhase.SETTLING
+		_settle_timer = 1.05
+		_settle_token = shot_sandbox.make_token()
+		_refresh_hud()
+		return
+
+	if match_over or match_mode.stage == SeriesState.MatchStage.MATCH_RESULT:
 		var local_won := (int(turn_res.get("winner_side", match_mode.winner_side)) == _pvp_local_side)
 		progress_store.record_pvp_result(local_won)
 		_remote_hud_status = ""
@@ -4714,6 +4885,7 @@ func _apply_pvp_post_shot_commit(summary: Dictionary) -> void:
 		if coach_avatar != null:
 			coach_avatar.trigger_reaction("celebrate" if local_won else "tease")
 		voice.play_pvp_result(local_won)
+		_pending_frame_over = false
 		_pending_match_over = true
 		phase = PlayPhase.SETTLING
 		_settle_timer = 1.25
@@ -4804,6 +4976,233 @@ func _apply_pvp_post_shot_commit(summary: Dictionary) -> void:
 		_refresh_hud()
 
 
+func _on_pvp_frame_ready_requested() -> void:
+	request_lan_frame_ready()
+
+
+func request_lan_frame_ready() -> bool:
+	if app_mode != AppMode.LAN_PVP or lan_session == null or not lan_session.is_connected_to_peer():
+		return false
+	if match_mode == null or match_mode.stage != SeriesState.MatchStage.FRAME_RESULT:
+		return false
+	if phase == PlayPhase.SIMULATING:
+		return false
+	if phase == PlayPhase.SETTLING and _pending_frame_over:
+		_finish_settling()
+	var ok := lan_session.send_frame_ready(match_mode.frame_index)
+	if not ok:
+		return false
+	if menu_ctrl != null and menu_ctrl.is_frame_result_visible():
+		menu_ctrl.update_pvp_frame_ready(
+			lan_session.local_frame_ready,
+			lan_session.peer_frame_ready,
+			match_mode.frame_index + 1
+		)
+	if lan_session.is_host():
+		_try_host_advance_pvp_frame()
+	return true
+
+
+func get_lan_series_state() -> Dictionary:
+	var sess_mid := lan_session.match_id if lan_session != null else ""
+	var mode_mid := match_mode.series.match_id if (match_mode != null and match_mode.series != null) else ""
+	var resolved_mid := mode_mid if not mode_mid.is_empty() else sess_mid
+	var cur_frame := match_mode.frame_index if match_mode != null else (lan_session.frame_index if lan_session != null else 1)
+	var l_ready := (
+		lan_session != null
+		and lan_session.local_frame_ready
+		and lan_session.frame_ready_for_frame == cur_frame
+	)
+	var p_ready := (
+		lan_session != null
+		and lan_session.peer_frame_ready
+		and lan_session.frame_ready_for_frame == cur_frame
+	)
+	return {
+		"match_id": resolved_mid,
+		"race_to": match_mode.race_to if match_mode != null else (lan_session.race_to if lan_session != null else 1),
+		"frame_index": cur_frame,
+		"shot_index": lan_session.shot_index if lan_session != null else 0,
+		"stage": match_mode.stage if match_mode != null else SeriesState.MatchStage.PLAYING,
+		"player_frames": match_mode.player_frames if match_mode != null else 0,
+		"ai_frames": match_mode.ai_frames if match_mode != null else 0,
+		"local_ready": l_ready,
+		"peer_ready": p_ready,
+		"stale_rejected": lan_session.stale_packets_rejected if lan_session != null else 0,
+		"breaker_side": match_mode.breaker_side if match_mode != null else 0,
+	}
+
+
+func _on_lan_frame_ready_state_changed(completed_frame_index: int, local_ready: bool, peer_ready: bool) -> void:
+	if app_mode != AppMode.LAN_PVP:
+		return
+	if not _pending_frame_result_info.is_empty():
+		_pending_frame_result_info["local_ready"] = local_ready
+		_pending_frame_result_info["peer_ready"] = peer_ready
+	if menu_ctrl != null and menu_ctrl.is_frame_result_visible():
+		menu_ctrl.update_pvp_frame_ready(local_ready, peer_ready, completed_frame_index + 1)
+	if lan_session != null and lan_session.is_host() and local_ready and peer_ready:
+		_try_host_advance_pvp_frame()
+
+
+func _try_host_advance_pvp_frame() -> bool:
+	if app_mode != AppMode.LAN_PVP:
+		return false
+	if lan_session == null or not lan_session.is_host() or not lan_session.is_connected_to_peer():
+		return false
+	if match_mode == null or match_mode.stage != SeriesState.MatchStage.FRAME_RESULT:
+		return false
+	if phase == PlayPhase.SIMULATING:
+		return false
+	if not lan_session.are_both_frame_ready():
+		return false
+
+	var next_frame := match_mode.frame_index + 1
+	var next_breaker := match_mode.series.compute_breaker_for_frame(next_frame)
+	var fresh_rack := sim_bridge.get_rack_state("chinese_8ball")
+	if not lan_session.send_frame_next(next_frame, next_breaker, fresh_rack, match_mode.player_frames, match_mode.ai_frames):
+		return false
+	var advanced_state := match_mode.advance_pvp_frame(next_frame, next_breaker, fresh_rack)
+	if advanced_state.is_empty():
+		return false
+	_apply_lan_new_frame_visuals(next_frame, next_breaker)
+	return true
+
+
+func _on_lan_frame_next_received(payload: Dictionary) -> void:
+	if app_mode != AppMode.LAN_PVP or lan_session == null or not lan_session.is_guest():
+		return
+	if phase == PlayPhase.SETTLING:
+		_finish_settling()
+	var next_frame := int(payload.get("frame_index", match_mode.frame_index + 1))
+	var next_breaker := 1 if int(payload.get("breaker_side", 0)) == 1 else 0
+	var init_state_var: Variant = payload.get("initial_state", {})
+	var initial_state: Dictionary = init_state_var if init_state_var is Dictionary else {}
+	if payload.has("host_frames"):
+		var hf := maxi(0, int(payload.get("host_frames", match_mode.player_frames)))
+		if hf > match_mode.player_frames:
+			match_mode.series.player_frames = hf
+			match_mode.player_frames = hf
+	if payload.has("guest_frames"):
+		var gf := maxi(0, int(payload.get("guest_frames", match_mode.ai_frames)))
+		if gf > match_mode.ai_frames:
+			match_mode.series.ai_frames = gf
+			match_mode.ai_frames = gf
+	var advanced_state := match_mode.advance_pvp_frame(next_frame, next_breaker, initial_state)
+	if advanced_state.is_empty():
+		return
+	_apply_lan_new_frame_visuals(next_frame, next_breaker)
+
+
+func _apply_lan_new_frame_visuals(next_frame: int, next_breaker: int) -> void:
+	_cancel_active_actions()
+	shot_sandbox.invalidate_tokens()
+	_pending_frame_over = false
+	_pending_frame_result_info = {}
+	_pending_match_over = false
+	_pending_shot_summary = {}
+	_saved_state_for_replay = {}
+	_pvp_awaiting_shot_commit = false
+	_pvp_pending_commit = {}
+	_pvp_shot_by_local = true
+	_pvp_shot_seq = 0
+	_bih_mandatory = false
+	_critical_miss_record = {}
+	_clear_post_shot_analysis_ui(true)
+	_reset_hot_hand_chain(true)
+	_reset_aim_idle_timer()
+	voice.stop_voice()
+	shot_history.clear()
+
+	var local_cue := _pvp_local_cue_id if match_mode.pvp_allow_custom_cue else EquipmentCatalog.DEFAULT_CUE_ID
+	var local_tip := _pvp_local_tip_id if match_mode.pvp_allow_custom_cue else EquipmentCatalog.DEFAULT_TIP_ID
+	if _active_table_id != match_mode.pvp_table_model_id or _active_cue_id != local_cue or _active_tip_id != local_tip:
+		_apply_equipment_internal(match_mode.pvp_table_model_id, local_cue, local_tip, false)
+	_apply_rule_policy(match_mode.rule_policy, match_mode.pvp_aim_assist_mode)
+
+	current_state = match_mode.current_state.duplicate(true)
+	ball_manager.clear_drop_animations()
+	ball_manager.apply_state(current_state, false)
+	_sync_ball_contact_ao()
+
+	var def_yaw := _compute_default_aim_yaw(current_state)
+	aim_yaw = def_yaw
+	preset_power = 7.8
+	tip_x = 0.0
+	tip_y = 0.0
+	user_elevation_deg = 3.0
+	_update_cue_clearance()
+	_preview_dirty = true
+
+	_remote_aim_yaw = def_yaw
+	_remote_aim_target_yaw = def_yaw
+	_remote_aim_elev = 3.0
+	_remote_aim_target_elev = 3.0
+	_remote_aim_tip_x = 0.0
+	_remote_aim_tip_y = 0.0
+	_remote_aim_power_ratio = 0.0
+	_remote_aim_target_power_ratio = 0.0
+	_remote_aim_charging = false
+	_remote_bih_active = false
+	_remote_aim_has_data = false
+
+	menu_ctrl.hide_all()
+	sand_table.clear_all()
+	var caps := _build_effective_hud_capabilities()
+	hud.set_coach_guide(false)
+	hud.apply_capabilities(caps)
+	hud.set_hud_visible(true)
+	hud.set_match_hud_visible(true)
+	if mobile_ctrl != null:
+		mobile_ctrl.set_coach_guide(false)
+		mobile_ctrl.apply_capabilities(caps)
+		mobile_ctrl.set_bih_cancel_allowed(true)
+
+	if coach_avatar != null:
+		coach_avatar.cancel_pve_action(true)
+		coach_avatar.set_app_context("aiming")
+		coach_avatar.trigger_reaction("talk")
+
+	var local_breaks := (next_breaker == _pvp_local_side)
+	var opp_name := match_mode.guest_name if _pvp_local_side == MatchMode.SIDE_HOST else match_mode.host_name
+	var local_f := match_mode.player_frames if _pvp_local_side == MatchMode.SIDE_HOST else match_mode.ai_frames
+	var remote_f := match_mode.ai_frames if _pvp_local_side == MatchMode.SIDE_HOST else match_mode.player_frames
+	_last_shot_summary_text = "局域网对战 第 %d 局 (%d:%d · 抢%d) — %s开球" % [
+		next_frame,
+		local_f,
+		remote_f,
+		match_mode.race_to,
+		"你" if local_breaks else opp_name,
+	]
+
+	if local_breaks:
+		phase = PlayPhase.AIMING
+		_remote_hud_status = ""
+		if mobile_ctrl != null:
+			mobile_ctrl.set_ai_turn_locked(false)
+		camera_rig.set_mode(CameraRig.Mode.AIM)
+		camera_rig.update_camera(_get_cue_pos(), aim_yaw, 0.016, true, effective_elevation_deg)
+		voice.play_pvp_your_turn(false)
+		if haptics != null:
+			haptics.play_turn_notify(false)
+		hud.show_banner("★ 第 %d 局开始！轮到你开球（%d : %d）" % [next_frame, local_f, remote_f], Color(0.32, 0.96, 0.72), 3.0)
+	else:
+		phase = PlayPhase.REMOTE_WAIT
+		_remote_hud_status = "等待对手开球"
+		if mobile_ctrl != null:
+			mobile_ctrl.set_ai_turn_locked(true)
+		aim_assist.clear()
+		camera_rig.set_mode(CameraRig.Mode.ORBIT)
+		camera_rig.update_camera(_get_cue_pos(), aim_yaw, 0.016, true, effective_elevation_deg)
+		voice.play_pvp_opp_turn()
+		hud.show_banner("◆ 第 %d 局开始！等待 %s 开球（%d : %d）" % [next_frame, opp_name, local_f, remote_f], Color(1.0, 0.82, 0.32), 3.0)
+
+	hud.update_match_hud(match_mode.get_match_snapshot(), _remote_hud_status, _format_pvp_rtt())
+	table_builder.set_canopy_visible(true if is_vr_mode else camera_rig.global_position.y < 1.20)
+	_refresh_hud()
+	_sync_mobile_and_input_state()
+
+
 func _on_pvp_rematch_requested() -> void:
 	if app_mode != AppMode.LAN_PVP or lan_session == null or not lan_session.is_connected_to_peer():
 		return
@@ -4814,12 +5213,13 @@ func _on_lan_rematch_state_changed(local_ready: bool, peer_ready: bool) -> void:
 	if menu_ctrl != null:
 		menu_ctrl.update_pvp_rematch_status(local_ready, peer_ready)
 	if app_mode == AppMode.LAN_PVP and local_ready and peer_ready and lan_session != null and lan_session.is_host():
-		var next_starter := 1 - match_mode.breaker_side
+		var next_starter := 1 - match_mode.series.first_breaker_side
 		lan_session.reset_rematch_votes()
 		_pvp_match_seq += 1
 		var initial_state := sim_bridge.get_rack_state("chinese_8ball")
 		if lan_session.send_match_start(next_starter, initial_state, _pvp_match_seq):
 			enter_lan_pvp_match({
+				"match_id": lan_session.match_id,
 				"starter_side": next_starter,
 				"initial_state": initial_state,
 				"match_seq": _pvp_match_seq,
@@ -4830,6 +5230,8 @@ func _on_lan_rematch_state_changed(local_ready: bool, peer_ready: bool) -> void:
 				"allow_top_down": lan_session.allow_top_down,
 				"table_model_id": lan_session.table_model_id,
 				"allow_custom_cue": lan_session.allow_custom_cue,
+				"race_to": lan_session.race_to,
+				"alternate_break": lan_session.alternate_break,
 			})
 
 
@@ -6307,6 +6709,23 @@ func _finish_settling() -> void:
 		_update_cue_clearance()
 		_preview_dirty = true
 		_refresh_hud()
+		return
+
+	if app_mode == AppMode.LAN_PVP and _pending_frame_over:
+		_pending_frame_over = false
+		phase = PlayPhase.RESULT
+		if mobile_ctrl != null:
+			mobile_ctrl.set_ai_turn_locked(false)
+			mobile_ctrl.set_bih_cancel_allowed(true)
+		hud.set_match_hud_visible(false)
+		var l_ready := lan_session != null and lan_session.local_frame_ready and lan_session.frame_ready_for_frame == match_mode.frame_index
+		var p_ready := lan_session != null and lan_session.peer_frame_ready and lan_session.frame_ready_for_frame == match_mode.frame_index
+		_pending_frame_result_info["local_ready"] = l_ready
+		_pending_frame_result_info["peer_ready"] = p_ready
+		menu_ctrl.show_frame_result_modal(_pending_frame_result_info)
+		menu_ctrl.update_pvp_frame_ready(l_ready, p_ready, match_mode.frame_index + 1)
+		_refresh_post_shot_ui_state()
+		_sync_mobile_and_input_state()
 		return
 
 	if app_mode == AppMode.LAN_PVP and _pending_match_over:

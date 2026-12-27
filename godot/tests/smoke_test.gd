@@ -141,6 +141,12 @@ var _guest_iso_store: ProgressStore = null
 var _host_iso_gfx: GraphicsSettings = null
 var _guest_iso_gfx: GraphicsSettings = null
 var _lan_scene: PackedScene = null
+var _s34_host_main: Node = null
+var _s34_guest_main: Node = null
+var _s34_host_store: ProgressStore = null
+var _s34_guest_store: ProgressStore = null
+var _s34_host_gfx: GraphicsSettings = null
+var _s34_guest_gfx: GraphicsSettings = null
 
 
 func _process(_delta: float) -> bool:
@@ -5890,7 +5896,8 @@ func _process(_delta: float) -> bool:
 		lan_mm.sim_bridge = sb
 		lan_mm.start_pvp_match("房主", "客队", MatchMode.Side.PLAYER, MatchMode.Side.PLAYER, {}, "geometric_pro", true, "xingpai_pro", true)
 		var lan_v3_ok := (
-			LanProtocol.RULES_SCHEMA_VERSION == 3
+			LanProtocol.RULES_SCHEMA_VERSION == 4
+			and LanProtocol.SUPPORTED_CAPABILITIES.has("race_to_v1")
 			and LanProtocol.PHYSICS_REVISION == "c8b-phys-2"
 			and lan_mm.race_to == 1
 			and lan_mm.is_pvp
@@ -6351,7 +6358,7 @@ func _process(_delta: float) -> bool:
 		var badge_with := LanLobbyModal.format_player_badge("玩家A", "炸清猎手")
 		var badge_no := LanLobbyModal.format_player_badge("玩家A", "")
 		var lan_title_ok := (
-			LanProtocol.RULES_SCHEMA_VERSION == 3
+			LanProtocol.RULES_SCHEMA_VERSION == 4
 			and LanProtocol.PHYSICS_REVISION == "c8b-phys-2"
 			and str(hello_with_title.get("player_title", "")) == "炸清猎手"
 			and LanProtocol.sanitize_player_title(hello_legacy.get("player_title", "")) == ""
@@ -6410,6 +6417,587 @@ func _process(_delta: float) -> bool:
 			b2_missing == 0 and b2_file_missing == 0 and b2_emojis == 0 and s33_gpu_count == 0,
 			"33d v1.3b-2 Compliance audit (ui_miss=%d, file_miss=%d, emojis=%d, gpu_p=%d, samples=%s)" % [
 				b2_missing, b2_file_missing, b2_emojis, s33_gpu_count, ",".join(b2_samples)
+			]
+		)
+
+		# ------------------------------------------------------------------
+		# 34. v1.3b-3 LAN v4 Race-to Series, Stale Packet Rejection & Barrier
+		# ------------------------------------------------------------------
+		print("--- Section 34: v1.3b-3 LAN v4 Race-to Series & Barrier ---")
+
+		# 34a. Schema 4 protocol, capability checks, invalid rules rejection, hash reset & UDP discovery passthrough.
+		var s34_proto_ok := (
+			LanProtocol.RULES_SCHEMA_VERSION == 4
+			and LanProtocol.SUPPORTED_CAPABILITIES.has("race_to_v1")
+		)
+		var s34_bad_race_ok := true
+		for bad_r in [0, 4, 99]:
+			var bad_snap := LanProtocol.build_canonical_rules(
+				"geometric_pro", true, LanProtocol.PHYSICS_REVISION, 4,
+				LanProtocol.SUPPORTED_CAPABILITIES, "xingpai_pro", true, bad_r, true
+			)
+			if bool(LanProtocol.validate_rules_snapshot(bad_snap)["ok"]):
+				s34_bad_race_ok = false
+		var bad_alt_snap := LanProtocol.build_canonical_rules(
+			"geometric_pro", true, LanProtocol.PHYSICS_REVISION, 4,
+			LanProtocol.SUPPORTED_CAPABILITIES, "xingpai_pro", true, 3, true
+		)
+		bad_alt_snap["alternate_break"] = "yes"
+		var s34_bad_alt_ok := not bool(LanProtocol.validate_rules_snapshot(bad_alt_snap)["ok"])
+		var valid_r1 := LanProtocol.build_canonical_rules(
+			"geometric_pro", true, LanProtocol.PHYSICS_REVISION, 4,
+			LanProtocol.SUPPORTED_CAPABILITIES, "xingpai_pro", true, 1, true
+		)
+		var valid_r3 := LanProtocol.build_canonical_rules(
+			"geometric_pro", true, LanProtocol.PHYSICS_REVISION, 4,
+			LanProtocol.SUPPORTED_CAPABILITIES, "xingpai_pro", true, 3, true
+		)
+		var s34_hash_ok := (
+			bool(LanProtocol.validate_rules_snapshot(valid_r1)["ok"])
+			and bool(LanProtocol.validate_rules_snapshot(valid_r3)["ok"])
+			and LanProtocol.compute_profile_hash(valid_r1) != LanProtocol.compute_profile_hash(valid_r3)
+		)
+
+		var h34a := LanSession.new()
+		var g34a := LanSession.new()
+		h34a.set_process(false)
+		g34a.set_process(false)
+		var hr34a := h34a.host_room("房主34a", "v4协议房", "host", 29855, false, LanProtocol.DEFAULT_DISCOVERY_PORT, "geometric_pro", true, "xingpai_pro", true, 1, true)
+		var p34a := int(hr34a.get("port", 0))
+		var hello_s3 := LanProtocol.make_hello("旧版客", "", LanProtocol.PHYSICS_REVISION, 3, LanProtocol.SUPPORTED_CAPABILITIES)
+		var rej_s3 := _raw_tcp_hello_rejected(h34a, p34a, hello_s3)
+		var caps_no_race: Array[String] = ["aim_mode_str_v2", "equipment_v1"]
+		var hello_nocap := LanProtocol.make_hello("缺能客", "", LanProtocol.PHYSICS_REVISION, 4, caps_no_race)
+		var rej_nocap := _raw_tcp_hello_rejected(h34a, p34a, hello_nocap)
+
+		g34a.join_room("127.0.0.1", p34a, "新版客")
+		for _i34a in range(60):
+			h34a.poll(0.02)
+			g34a.poll(0.02)
+			if h34a.state == LanSession.State.LOBBY_CONNECTED and h34a.peer_rules_confirmed:
+				break
+			OS.delay_msec(10)
+		var confirmed_before := h34a.peer_rules_confirmed
+		var hash_before := h34a.profile_hash
+		var changed_r3 := h34a.set_lobby_rules("host", "geometric_pro", true, "xingpai_pro", true, 3, true)
+		var reset_ok := (not h34a.peer_rules_confirmed) and (h34a.profile_hash != hash_before)
+		var blocked_start := not h34a.send_match_start(0, _mk_rack_state([]), 1)
+		for _i34a2 in range(60):
+			h34a.poll(0.02)
+			g34a.poll(0.02)
+			if h34a.peer_rules_confirmed and g34a.race_to == 3:
+				break
+			OS.delay_msec(10)
+		var reack_start_ok := h34a.peer_rules_confirmed and g34a.race_to == 3 and h34a.send_match_start(0, _mk_rack_state([]), 1)
+		h34a.leave_room(false)
+		g34a.leave_room(false)
+		h34a.free()
+		g34a.free()
+
+		var disc34_port := 29857
+		var disc34_b := LanDiscovery.new()
+		var disc34_a := LanDiscovery.new()
+		disc34_b.start_browsing(disc34_port)
+		disc34_a.start_advertising({
+			"room_id": "s34_race3_room",
+			"room_name": "抢3测试房",
+			"host_name": "房主34",
+			"port": 29858,
+			"state": "waiting",
+			"players": 1,
+			"aim_assist_mode": "geometric_pro",
+			"allow_top_down": true,
+			"table_model_id": "xingpai_pro",
+			"allow_custom_cue": true,
+			"race_to": 3,
+			"alternate_break": false,
+		}, disc34_port, ["127.0.0.1"])
+		var disc34_found := {}
+		for _d34 in range(40):
+			disc34_b.poll(0.02)
+			disc34_a.poll(0.02)
+			for r34 in disc34_b.get_discovered_rooms():
+				if str(r34.get("room_id", "")) == "s34_race3_room":
+					disc34_found = r34
+					break
+			if not disc34_found.is_empty():
+				break
+			OS.delay_msec(10)
+		var disc34_ok := (
+			not disc34_found.is_empty()
+			and int(disc34_found.get("race_to", -1)) == 3
+			and bool(disc34_found.get("alternate_break", true)) == false
+		)
+		disc34_a.stop_advertising()
+		disc34_b.stop_browsing()
+		disc34_a.free()
+		disc34_b.free()
+
+		_assert_true(
+			s34_proto_ok and s34_bad_race_ok and s34_bad_alt_ok and s34_hash_ok and rej_s3 and rej_nocap
+			and confirmed_before and changed_r3 and reset_ok and blocked_start and reack_start_ok and disc34_ok,
+			"34a LAN v4 schema/rules/handshake/discovery (proto=%s, bad_r=%s, bad_alt=%s, hash=%s, rej_s3=%s, rej_cap=%s, reset=%s, blk=%s, reack=%s, disc=%s)" % [
+				str(s34_proto_ok), str(s34_bad_race_ok), str(s34_bad_alt_ok), str(s34_hash_ok),
+				str(rej_s3), str(rej_nocap), str(reset_ok), str(blocked_start), str(reack_start_ok), str(disc34_ok)
+			]
+		)
+
+		# 34b. 3-level identity stale/duplicate packet rejection & idempotent frame_ready barrier.
+		var h34b := LanSession.new()
+		var g34b := LanSession.new()
+		h34b.set_process(false)
+		g34b.set_process(false)
+		var hr34b := h34b.host_room("房主34b", "迟到包房", "host", 29860, false, LanProtocol.DEFAULT_DISCOVERY_PORT, "geometric_pro", true, "xingpai_pro", true, 2, true)
+		var p34b := int(hr34b.get("port", 0))
+		g34b.join_room("127.0.0.1", p34b, "挑战34b")
+		for _i34b in range(60):
+			h34b.poll(0.02)
+			g34b.poll(0.02)
+			if h34b.peer_rules_confirmed:
+				break
+			OS.delay_msec(10)
+		h34b.send_match_start(0, _mk_rack_state([]), 1)
+		for _i34b2 in range(60):
+			h34b.poll(0.02)
+			g34b.poll(0.02)
+			if g34b.state == LanSession.State.IN_MATCH:
+				break
+			OS.delay_msec(10)
+
+		var spy := {
+			"aim": 0, "bih": 0, "shot_req": 0, "shot_com": 0,
+			"g_fready": 0, "h_fready": 0, "fnext": 0,
+		}
+		g34b.remote_aim_received.connect(func(_d: Dictionary) -> void: spy["aim"] = int(spy["aim"]) + 1)
+		g34b.bih_committed.connect(func(_d: Dictionary) -> void: spy["bih"] = int(spy["bih"]) + 1)
+		g34b.shot_committed.connect(func(_d: Dictionary) -> void: spy["shot_com"] = int(spy["shot_com"]) + 1)
+		g34b.frame_next_received.connect(func(_d: Dictionary) -> void: spy["fnext"] = int(spy["fnext"]) + 1)
+		g34b.frame_ready_state_changed.connect(func(_fi: int, _lr: bool, _pr: bool) -> void: spy["g_fready"] = int(spy["g_fready"]) + 1)
+		h34b.shot_requested.connect(func(_si: Dictionary, _ti: int) -> void: spy["shot_req"] = int(spy["shot_req"]) + 1)
+		h34b.frame_ready_state_changed.connect(func(_fi: int, _lr: bool, _pr: bool) -> void: spy["h_fready"] = int(spy["h_fready"]) + 1)
+
+		var g_stale0 := g34b.stale_packets_rejected
+		var h_stale0 := h34b.stale_packets_rejected
+		# Guest stale injections (6 packets)
+		g34b._handle_frame("shot_commit", {"match_id": "WRONG_MID", "frame_index": 1, "shot_index": 1, "physics_revision": g34b.physics_revision, "profile_hash": g34b.profile_hash})
+		g34b._handle_frame("shot_commit", {"match_id": g34b.match_id, "frame_index": 2, "shot_index": 1, "physics_revision": g34b.physics_revision, "profile_hash": g34b.profile_hash})
+		g34b._handle_frame("shot_commit", {"match_id": g34b.match_id, "frame_index": 1, "shot_index": 0, "physics_revision": g34b.physics_revision, "profile_hash": g34b.profile_hash})
+		g34b._handle_frame("aim_sync", {"match_id": g34b.match_id, "frame_index": 0, "shot_index": 0, "yaw": 0.5})
+		g34b._handle_frame("bih_commit", {"match_id": g34b.match_id, "frame_index": 99, "shot_index": 0, "pos": [0.0, 0.0285, 0.0]})
+		g34b._handle_frame("frame_next", {"match_id": g34b.match_id, "frame_index": 3, "breaker_side": 1, "physics_revision": g34b.physics_revision, "profile_hash": g34b.profile_hash})
+		# Host stale injections (3 packets)
+		h34b._handle_frame("shot_request", {"match_id": h34b.match_id, "frame_index": 1, "shot_index": 5, "physics_revision": h34b.physics_revision, "profile_hash": h34b.profile_hash, "shot_input": {}})
+		h34b._handle_frame("shot_request", {"match_id": h34b.match_id, "frame_index": 2, "shot_index": 0, "physics_revision": h34b.physics_revision, "profile_hash": h34b.profile_hash, "shot_input": {}})
+		h34b._handle_frame("shot_request", {"match_id": "BAD_MID", "frame_index": 1, "shot_index": 0, "physics_revision": h34b.physics_revision, "profile_hash": h34b.profile_hash, "shot_input": {}})
+
+		var g_delta := g34b.stale_packets_rejected - g_stale0
+		var h_delta := h34b.stale_packets_rejected - h_stale0
+		var no_spurious_cb := (
+			int(spy["aim"]) == 0 and int(spy["bih"]) == 0
+			and int(spy["shot_req"]) == 0 and int(spy["shot_com"]) == 0 and int(spy["fnext"]) == 0
+		)
+		# Duplicate frame_ready idempotency
+		var gr1 := g34b.send_frame_ready(1)
+		var gr2 := g34b.send_frame_ready(1)
+		for _fr34 in range(30):
+			g34b.poll(0.02)
+			h34b.poll(0.02)
+			if h34b.peer_frame_ready:
+				break
+			OS.delay_msec(10)
+		var hr1 := h34b.send_frame_ready(1)
+		var hr2 := h34b.send_frame_ready(1)
+		var s34_idemp_ok := (
+			gr1 and gr2 and hr1 and hr2
+			and int(spy["g_fready"]) == 1
+			and int(spy["h_fready"]) == 2 # 1 for peer_ready + 1 for local_ready
+			and h34b.are_both_frame_ready()
+		)
+		h34b.leave_room(false)
+		g34b.leave_room(false)
+		h34b.free()
+		g34b.free()
+		_assert_true(
+			g_delta == 6 and h_delta == 3 and no_spurious_cb and s34_idemp_ok,
+			"34b Stale packet rejection & idempotent barrier (g_rej=%d, h_rej=%d, no_cb=%s, idemp=%s, gf=%d, hf=%d)" % [
+				g_delta, h_delta, str(no_spurious_cb), str(s34_idemp_ok), int(spy["g_fready"]), int(spy["h_fready"])
+			]
+		)
+
+		# Instantiate dual Main nodes for Section 34c & 34d (executed at _frames == 8).
+		if _lan_scene == null:
+			_lan_scene = load("res://scenes/main.tscn")
+		if _lan_scene != null:
+			_s34_host_store = ProgressStore.new("user://test_s34_host_progress.json")
+			_s34_host_store.clear_all(true)
+			_s34_guest_store = ProgressStore.new("user://test_s34_guest_progress.json")
+			_s34_guest_store.clear_all(true)
+			_s34_host_gfx = GraphicsSettings.new("user://test_s34_host_gfx.json")
+			_s34_host_gfx.delete_file()
+			_s34_guest_gfx = GraphicsSettings.new("user://test_s34_guest_gfx.json")
+			_s34_guest_gfx.delete_file()
+
+			_s34_host_main = _lan_scene.instantiate()
+			_s34_host_main.name = "TestS34HostMain"
+			_s34_guest_main = _lan_scene.instantiate()
+			_s34_guest_main.name = "TestS34GuestMain"
+			root.add_child(_s34_host_main)
+			root.add_child(_s34_guest_main)
+			_s34_host_main.progress_store = _s34_host_store
+			_s34_host_main.graphics_settings = _s34_host_gfx
+			_s34_guest_main.progress_store = _s34_guest_store
+			_s34_guest_main.graphics_settings = _s34_guest_gfx
+		return false
+
+	elif _frames == 8:
+		# 34c. Dual real main.tscn Race-to-2 full flow with asymmetric ready barriers & breaker alternation.
+		var hm34: Node = _s34_host_main
+		var gm34: Node = _s34_guest_main
+		var strict_locked_ok := false
+		var abort_clean_ok := false
+		var prefs_restored_ok := false
+		_assert_true(hm34 != null and gm34 != null, "34c dual Main instances instantiated cleanly")
+		if hm34 != null and gm34 != null:
+			var hs34: LanSession = hm34.lan_session
+			var gs34: LanSession = gm34.lan_session
+			var res34 := hs34.host_room(
+				"房主34", "抢2联机房", "host", 29864, false,
+				LanProtocol.DEFAULT_DISCOVERY_PORT, "geometric_pro", true, "xingpai_pro", true, 2, true
+			)
+			var port34 := int(res34.get("port", 0))
+			gs34.join_room("127.0.0.1", port34, "客队34")
+			for _i34c0 in range(60):
+				hs34.poll(0.02)
+				gs34.poll(0.02)
+				if hs34.state == LanSession.State.LOBBY_CONNECTED and hs34.peer_rules_confirmed:
+					break
+				OS.delay_msec(10)
+			hm34._on_lan_start_match_requested()
+			for _i34c1 in range(60):
+				hs34.poll(0.02)
+				gs34.poll(0.02)
+				if gm34.app_mode == gm34.AppMode.LAN_PVP:
+					break
+				OS.delay_msec(10)
+
+			var g34_geom: Dictionary = hm34.sim_bridge.get_table_geometry()
+			var r34: float = hm34.sim_bridge.get_ball_radius()
+			var p34_list: Array = g34_geom.get("pockets", [])
+			var px := 1.270
+			var pz := 0.635
+			for pv in p34_list:
+				if pv is Dictionary:
+					var pd := pv as Dictionary
+					if float(pd.get("x", 0.0)) > 1.0 and float(pd.get("z", 0.0)) > 0.4:
+						px = float(pd.get("x", px))
+						pz = float(pd.get("z", pz))
+						break
+			var dir_pk := Vector3(1.0, 0.0, 1.0).normalized()
+			var yaw_pk := atan2(dir_pk.z, dir_pk.x)
+			var b8_pos := Vector3(px, r34, pz) - dir_pk * 0.14
+			var cb_pos := Vector3(px, r34, pz) - dir_pk * 0.30
+
+			# Helper to place both real Main nodes in identical legal 8-ball finish state.
+			var setup_8ball_finish := func(turn_side: int) -> void:
+				var st_fin := _mk_rack_state([1, 2, 3, 4, 5, 6, 7, 9, 10, 11, 12, 13, 14, 15])
+				var bs_arr: Array = st_fin.get("balls", [])
+				for bi in range(bs_arr.size()):
+					var bd: Dictionary = bs_arr[bi]
+					var bid := int(bd.get("id", -1))
+					if bid == 0:
+						bd["pos"] = [cb_pos.x, r34, cb_pos.z]
+						bd["state"] = "stationary"
+					elif bid == 8:
+						bd["pos"] = [b8_pos.x, r34, b8_pos.z]
+						bd["state"] = "stationary"
+					bs_arr[bi] = bd
+				st_fin["balls"] = bs_arr
+				for nd in [hm34, gm34]:
+					nd.current_state = st_fin.duplicate(true)
+					nd.match_mode.current_state = st_fin.duplicate(true)
+					nd.match_mode.is_break_shot = false
+					nd.match_mode.table_open = false
+					nd.match_mode.player_group = MatchMode.Group.SOLIDS
+					nd.match_mode.ai_group = MatchMode.Group.STRIPES
+					nd.match_mode.current_turn = turn_side
+					nd.match_mode.ball_in_hand_required = false
+					nd.ball_manager.apply_state(nd.current_state, false)
+
+			# Frame 1: Host breaks & wins (1:0). Case A: Guest ready first while Host still SIMULATING.
+			setup_8ball_finish.call(0)
+			hm34.aim_yaw = yaw_pk
+			hm34.trigger_shot(3.2)
+			for _f1w in range(80):
+				hs34.poll(0.02)
+				gs34.poll(0.02)
+				if hm34.phase == hm34.PlayPhase.SIMULATING and gm34.phase == gm34.PlayPhase.SIMULATING:
+					break
+				OS.delay_msec(10)
+			var host_sim_blocked: bool = (hm34.phase == hm34.PlayPhase.SIMULATING) and (not bool(hm34.request_lan_frame_ready()))
+			gm34.replay_ctrl.stop()
+			gm34._on_playback_finished(false)
+			gm34._finish_settling()
+			var g_ready_f1: bool = bool(gm34.request_lan_frame_ready())
+			for _f1r in range(40):
+				gs34.poll(0.02)
+				hs34.poll(0.02)
+				if hs34.peer_frame_ready:
+					break
+				OS.delay_msec(10)
+			var no_early_f1: bool = (
+				hm34.match_mode.frame_index == 1
+				and gm34.match_mode.frame_index == 1
+				and bool(gm34.get_lan_series_state()["local_ready"])
+			)
+			hm34.replay_ctrl.stop()
+			hm34._on_playback_finished(false)
+			hm34._finish_settling()
+			var h_sees_peer_f1 := bool(hm34.get_lan_series_state()["peer_ready"])
+			var h_ready_f1: bool = bool(hm34.request_lan_frame_ready())
+			for _f1n in range(60):
+				hs34.poll(0.02)
+				gs34.poll(0.02)
+				if hm34.match_mode.frame_index == 2 and gm34.match_mode.frame_index == 2:
+					break
+				OS.delay_msec(10)
+			var case_a_ok: bool = (
+				host_sim_blocked and g_ready_f1 and no_early_f1 and h_sees_peer_f1 and h_ready_f1
+				and hm34.match_mode.frame_index == 2 and gm34.match_mode.frame_index == 2
+				and hm34.match_mode.breaker_side == 1 and gm34.match_mode.breaker_side == 1
+				and gm34.phase == gm34.PlayPhase.AIMING and hm34.phase == hm34.PlayPhase.REMOTE_WAIT
+				and hm34.match_mode.player_frames == 1 and gm34.match_mode.player_frames == 1
+			)
+
+			# Frame 2: Guest breaks & wins (1:1). Case B: Host ready first, Guest ready second.
+			setup_8ball_finish.call(1)
+			gm34.aim_yaw = yaw_pk
+			gm34.trigger_shot(3.2)
+			for _f2w in range(80):
+				gs34.poll(0.02)
+				hs34.poll(0.02)
+				if hm34.phase == hm34.PlayPhase.SIMULATING and gm34.phase == gm34.PlayPhase.SIMULATING:
+					break
+				OS.delay_msec(10)
+			hm34.replay_ctrl.stop()
+			hm34._on_playback_finished(false)
+			hm34._finish_settling()
+			var h_ready_f2: bool = bool(hm34.request_lan_frame_ready())
+			for _f2r in range(40):
+				hs34.poll(0.02)
+				gs34.poll(0.02)
+				if gs34.peer_frame_ready:
+					break
+				OS.delay_msec(10)
+			var no_early_f2: bool = (
+				hm34.match_mode.frame_index == 2
+				and gm34.match_mode.frame_index == 2
+				and bool(hm34.get_lan_series_state()["local_ready"])
+			)
+			gm34.replay_ctrl.stop()
+			gm34._on_playback_finished(false)
+			gm34._finish_settling()
+			var g_sees_peer_f2 := bool(gm34.get_lan_series_state()["peer_ready"])
+			var g_ready_f2: bool = bool(gm34.request_lan_frame_ready())
+			for _f2n in range(60):
+				gs34.poll(0.02)
+				hs34.poll(0.02)
+				if hm34.match_mode.frame_index == 3 and gm34.match_mode.frame_index == 3:
+					break
+				OS.delay_msec(10)
+			var case_b_ok: bool = (
+				h_ready_f2 and no_early_f2 and g_sees_peer_f2 and g_ready_f2
+				and hm34.match_mode.frame_index == 3 and gm34.match_mode.frame_index == 3
+				and hm34.match_mode.breaker_side == 0 and gm34.match_mode.breaker_side == 0
+				and hm34.phase == hm34.PlayPhase.AIMING and gm34.phase == gm34.PlayPhase.REMOTE_WAIT
+				and hm34.match_mode.player_frames == 1 and hm34.match_mode.ai_frames == 1
+				and gm34.match_mode.player_frames == 1 and gm34.match_mode.ai_frames == 1
+			)
+
+			# Frame 3: Host breaks & wins -> 2:1 MATCH_RESULT, best-shot replay blocked in active LAN.
+			setup_8ball_finish.call(0)
+			hm34.aim_yaw = yaw_pk
+			hm34.trigger_shot(3.2)
+			for _f3w in range(80):
+				hs34.poll(0.02)
+				gs34.poll(0.02)
+				if hm34.phase == hm34.PlayPhase.SIMULATING and gm34.phase == gm34.PlayPhase.SIMULATING:
+					break
+				OS.delay_msec(10)
+			hm34.replay_ctrl.stop()
+			gm34.replay_ctrl.stop()
+			hm34._on_playback_finished(false)
+			gm34._on_playback_finished(false)
+			hm34._finish_settling()
+			gm34._finish_settling()
+
+			var sample_bs := {
+				"match_id": hs34.match_id,
+				"frame_index": 3,
+				"shot_index": 1,
+				"physics_revision": LanProtocol.PHYSICS_REVISION,
+				"callout_type": "bank_shot",
+				"callout_label": "翻袋",
+				"table_id": "xingpai_pro",
+				"cue_id": "maple_classic",
+				"tip_id": "tip_medium",
+				"pre_shot_state": _mk_rack_state([]),
+				"executed_shot": {"cue_ball_id": 0, "aim_yaw": 0.0, "speed": 3.0, "tip_x": 0.0, "tip_y": 0.0, "elevation_deg": 3.0},
+				"physics_profile": hm34.sim_bridge.get_active_physics_profile(),
+				"score": 100.0,
+				"is_legal_pot": true,
+				"pots_count": 1,
+			}
+			hm34.best_shot_tracker.consider_shot(sample_bs)
+			gm34.best_shot_tracker.consider_shot(sample_bs)
+			var bs_blocked: bool = (
+				bool(hm34.best_shot_tracker.has_record())
+				and bool(gm34.best_shot_tracker.has_record())
+				and not bool(hm34.play_best_shot_replay())
+				and not bool(gm34.play_best_shot_replay())
+			)
+			var final_match_ok: bool = (
+				hm34.match_mode.stage == SeriesState.MatchStage.MATCH_RESULT
+				and gm34.match_mode.stage == SeriesState.MatchStage.MATCH_RESULT
+				and hm34.match_mode.player_frames == 2 and hm34.match_mode.ai_frames == 1
+				and gm34.match_mode.player_frames == 2 and gm34.match_mode.ai_frames == 1
+				and hm34.match_mode.winner_side == 0 and gm34.match_mode.winner_side == 0
+				and bs_blocked
+			)
+			_assert_true(
+				case_a_ok and case_b_ok and final_match_ok,
+				"34c Dual Main race-to-2 flow & asymmetric barriers (case_a=%s, case_b=%s, final=%s, bs_blk=%s, h=%d:%d, g=%d:%d)" % [
+					str(case_a_ok), str(case_b_ok), str(final_match_ok), str(bs_blocked),
+					hm34.match_mode.player_frames, hm34.match_mode.ai_frames,
+					gm34.match_mode.player_frames, gm34.match_mode.ai_frames
+				]
+			)
+
+			# 34d. Mid-match disconnect ABORTED cleanup, personal prefs restoration & compliance audit.
+			hm34._leave_lan_if_active(false)
+			gm34._leave_lan_if_active(false)
+			hm34.graphics_settings.apply_preset("ultra")
+			hm34.enter_main_menu()
+			gm34.enter_main_menu()
+			hm34.aim_assist.set_mode_id("physics_lab")
+			hm34._apply_equipment_internal("club_casual", "carbon_ld", "tip_hard", false)
+			hm34.camera_rig.post_shot_policy = CameraRig.PostShotPolicy.TOP_DOWN
+			hm34.camera_rig.set_mode(CameraRig.Mode.TOP_DOWN)
+
+			var strict_res := hs34.host_room(
+				"房主34", "严苛抢3房", "host", 29866, false,
+				LanProtocol.DEFAULT_DISCOVERY_PORT, "sight_line", false, "vintage_nap", false, 3, true
+			)
+			var strict_port := int(strict_res.get("port", 0))
+			gs34.join_room("127.0.0.1", strict_port, "客队34")
+			for _i34d0 in range(60):
+				hs34.poll(0.02)
+				gs34.poll(0.02)
+				if hs34.peer_rules_confirmed:
+					break
+				OS.delay_msec(10)
+			hm34._on_lan_start_match_requested()
+			for _i34d1 in range(60):
+				hs34.poll(0.02)
+				gs34.poll(0.02)
+				if gm34.app_mode == gm34.AppMode.LAN_PVP:
+					break
+				OS.delay_msec(10)
+			strict_locked_ok = (
+				hm34.aim_assist.get_mode_id() == "sight_line"
+				and hm34._active_table_id == "vintage_nap"
+				and hm34._active_cue_id == EquipmentCatalog.DEFAULT_CUE_ID
+				and hm34._active_tip_id == EquipmentCatalog.DEFAULT_TIP_ID
+				and hm34.camera_rig.mode != CameraRig.Mode.TOP_DOWN
+				and hm34.match_mode.race_to == 3
+			)
+			gs34.leave_room(true)
+			for _i34d2 in range(60):
+				hs34.poll(0.02)
+				if hm34.app_mode != hm34.AppMode.LAN_PVP:
+					break
+				OS.delay_msec(10)
+			abort_clean_ok = (
+				hm34.match_mode.stage == SeriesState.MatchStage.ABORTED
+				and hm34.lan_session.state == LanSession.State.IDLE
+				and hm34.phase != hm34.PlayPhase.REMOTE_WAIT
+				and not hm34.mobile_ctrl.is_ai_turn_locked()
+			)
+			prefs_restored_ok = (
+				hm34.aim_assist.get_mode_id() == "physics_lab"
+				and hm34._active_table_id == "club_casual"
+				and hm34._active_cue_id == "carbon_ld"
+				and hm34._active_tip_id == "tip_hard"
+				and hm34.camera_rig.mode == CameraRig.Mode.TOP_DOWN
+				and hm34.camera_rig.post_shot_policy == CameraRig.PostShotPolicy.TOP_DOWN
+				and hm34.graphics_settings.preset == "ultra"
+			)
+
+			hm34._leave_lan_if_active(false)
+			gm34._leave_lan_if_active(false)
+			hm34.queue_free()
+			gm34.queue_free()
+			_s34_host_main = null
+			_s34_guest_main = null
+		if _s34_host_store != null:
+			_s34_host_store.clear_all(true)
+		if _s34_guest_store != null:
+			_s34_guest_store.clear_all(true)
+		if _s34_host_gfx != null:
+			_s34_host_gfx.delete_file()
+		if _s34_guest_gfx != null:
+			_s34_guest_gfx.delete_file()
+
+		var s34_strings: Array[String] = []
+		s34_strings.append_array(LanLobbyModal.get_all_static_ui_strings())
+		s34_strings.append_array(MenuController.get_all_static_ui_strings())
+		var s34_missing := 0
+		var s34_emojis := 0
+		var s34_samples: Array[String] = []
+		for s34_t in s34_strings:
+			for mc34 in UiFont.find_missing_chars(s34_t):
+				s34_missing += 1
+				if s34_samples.size() < 6:
+					s34_samples.append(str(mc34))
+			s34_emojis += _count_disallowed_emojis(s34_t)
+		for s34_fp in [
+			"res://scripts/presentation/lan_lobby_modal.gd",
+			"res://scripts/presentation/menu_controller.gd",
+			"res://scripts/presentation/hud_controller.gd",
+		]:
+			var s34_src := FileAccess.get_file_as_string(s34_fp)
+			for mc34f in UiFont.find_missing_chars(s34_src):
+				s34_missing += 1
+				if s34_samples.size() < 6:
+					s34_samples.append(str(mc34f))
+			if s34_fp.ends_with("lan_lobby_modal.gd"):
+				s34_emojis += _count_disallowed_emojis(s34_src)
+			else:
+				for ln34 in s34_src.split("\n"):
+					if (
+						ln34.contains("局域网") or ln34.contains("联机")
+						or ln34.contains("PVP") or ln34.contains("pvp")
+						or ln34.contains("抢") or ln34.contains("准备进入第")
+						or ln34.contains("对手已就绪") or ln34.contains("等待对手")
+						or ln34.contains("再来一局") or ln34.contains("离开房间")
+						or ln34.contains("frame_ready") or ln34.contains("frame_result")
+						or ln34.contains("series")
+					):
+						s34_emojis += _count_disallowed_emojis(ln34)
+		var s34_gpu := 0
+		var s34_stack: Array[Node] = [_pending_root]
+		while not s34_stack.is_empty():
+			var n34: Node = s34_stack.pop_back()
+			if n34 is GPUParticles3D:
+				s34_gpu += 1
+			for ch34 in n34.get_children():
+				s34_stack.append(ch34)
+
+		_assert_true(
+			strict_locked_ok and abort_clean_ok and prefs_restored_ok
+			and s34_missing == 0 and s34_emojis == 0 and s34_gpu == 0,
+			"34d Strict disconnect ABORTED, prefs restore & compliance (lock=%s, abort=%s, restore=%s, miss=%d, emojis=%d, gpu_p=%d, samples=%s)" % [
+				str(strict_locked_ok), str(abort_clean_ok), str(prefs_restored_ok),
+				s34_missing, s34_emojis, s34_gpu, ",".join(s34_samples)
 			]
 		)
 

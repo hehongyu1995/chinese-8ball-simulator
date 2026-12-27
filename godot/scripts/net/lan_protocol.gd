@@ -6,8 +6,10 @@ extends RefCounted
 
 const PROTOCOL_VERSION := 2
 const PHYSICS_REVISION := "c8b-phys-2"
-const RULES_SCHEMA_VERSION := 3
-const SUPPORTED_CAPABILITIES: Array[String] = ["aim_mode_str_v2", "equipment_v1"]
+const RULES_SCHEMA_VERSION := 4
+const SUPPORTED_CAPABILITIES: Array[String] = ["aim_mode_str_v2", "equipment_v1", "race_to_v1"]
+const DEFAULT_RACE_TO := 1
+const VALID_RACE_TO: Array[int] = [1, 2, 3, 5]
 const VALID_AIM_MODES: Array[String] = ["geometric_pro", "sight_line", "pro_none", "physics_lab"]
 const AIM_MODE_LABELS := {
 	"geometric_pro": "实战短线",
@@ -411,11 +413,34 @@ static func get_table_model_label(table_id: String) -> String:
 	return str(TABLE_MODEL_LABELS.get(table_id, ""))
 
 
+static func validate_network_race_to(raw: Variant) -> int:
+	var t := typeof(raw)
+	if t == TYPE_INT:
+		var vi := int(raw)
+		return vi if VALID_RACE_TO.has(vi) else -1
+	if t == TYPE_FLOAT:
+		var vf := float(raw)
+		if not is_finite(vf):
+			return -1
+		var vi := int(vf)
+		if not is_equal_approx(vf, float(vi)):
+			return -1
+		return vi if VALID_RACE_TO.has(vi) else -1
+	return -1
+
+
+static func format_race_to_label(race_to: int) -> String:
+	if race_to <= 1:
+		return "单局"
+	return "抢%d局" % race_to
+
+
 static func format_room_rules_short(
 	aim_mode_or_level: Variant,
 	allow_top_down: bool,
 	table_model_id: String = "",
-	allow_custom_cue: bool = true
+	allow_custom_cue: bool = true,
+	race_to: int = DEFAULT_RACE_TO
 ) -> String:
 	var aim_text := "未知规则"
 	if aim_mode_or_level is String:
@@ -433,6 +458,8 @@ static func format_room_rules_short(
 	parts.append(td_text)
 	if not allow_custom_cue:
 		parts.append("统一标准杆")
+	if race_to > 1:
+		parts.append(format_race_to_label(race_to))
 	return " · ".join(parts)
 
 
@@ -456,7 +483,9 @@ static func build_canonical_rules(
 	rules_schema: int = RULES_SCHEMA_VERSION,
 	req_caps: Array = SUPPORTED_CAPABILITIES,
 	table_model_id: String = DEFAULT_TABLE_MODEL,
-	allow_custom_cue: bool = true
+	allow_custom_cue: bool = true,
+	race_to: int = DEFAULT_RACE_TO,
+	alternate_break: bool = true
 ) -> Dictionary:
 	return {
 		"physics_revision": physics_rev,
@@ -466,6 +495,8 @@ static func build_canonical_rules(
 		"allow_top_down": allow_top_down,
 		"table_model_id": table_model_id,
 		"allow_custom_cue": allow_custom_cue,
+		"race_to": race_to,
+		"alternate_break": alternate_break,
 	}
 
 
@@ -480,7 +511,9 @@ static func compute_profile_hash(rules: Dictionary) -> String:
 	var allow_td := bool(rules.get("allow_top_down", false))
 	var table_id := str(rules.get("table_model_id", ""))
 	var allow_cue := bool(rules.get("allow_custom_cue", true))
-	var canonical_str := "physics_revision=%s|rules_schema_version=%d|required_capabilities=%s|aim_assist_mode=%s|allow_top_down=%s|table_model_id=%s|allow_custom_cue=%s" % [
+	var race_to := int(rules.get("race_to", DEFAULT_RACE_TO))
+	var alt_break := bool(rules.get("alternate_break", true))
+	var canonical_str := "physics_revision=%s|rules_schema_version=%d|required_capabilities=%s|aim_assist_mode=%s|allow_top_down=%s|table_model_id=%s|allow_custom_cue=%s|race_to=%d|alternate_break=%s" % [
 		phys,
 		schema,
 		",".join(caps),
@@ -488,6 +521,8 @@ static func compute_profile_hash(rules: Dictionary) -> String:
 		"true" if allow_td else "false",
 		table_id,
 		"true" if allow_cue else "false",
+		race_to,
+		"true" if alt_break else "false",
 	]
 	return canonical_str.sha256_text().substr(0, 16)
 
@@ -527,13 +562,23 @@ static func validate_rules_snapshot(raw: Variant) -> Dictionary:
 		return {"ok": false, "error": "缺少或无效的球杆规则字段", "rules": {}, "profile_hash": ""}
 	var allow_cue := bool(d["allow_custom_cue"])
 
+	if not d.has("race_to"):
+		return {"ok": false, "error": "缺少赛制局数字段", "rules": {}, "profile_hash": ""}
+	var race_to := validate_network_race_to(d["race_to"])
+	if race_to < 0:
+		return {"ok": false, "error": "无效的赛制局数", "rules": {}, "profile_hash": ""}
+
+	if not d.has("alternate_break") or typeof(d["alternate_break"]) != TYPE_BOOL:
+		return {"ok": false, "error": "缺少或无效的轮流开球字段", "rules": {}, "profile_hash": ""}
+	var alt_break := bool(d["alternate_break"])
+
 	if not d.has("required_capabilities") or not (d["required_capabilities"] is Array):
 		return {"ok": false, "error": "缺少或无效的必需能力列表", "rules": {}, "profile_hash": ""}
 	var raw_caps := d["required_capabilities"] as Array
 	for item in raw_caps:
 		if not (item is String) or not SUPPORTED_CAPABILITIES.has(str(item)):
 			return {"ok": false, "error": "包含不支持的联机能力：%s" % str(item), "rules": {}, "profile_hash": ""}
-	var canonical := build_canonical_rules(aim_mode, allow_td, str(phys_var), schema_i, raw_caps, table_id, allow_cue)
+	var canonical := build_canonical_rules(aim_mode, allow_td, str(phys_var), schema_i, raw_caps, table_id, allow_cue, race_to, alt_break)
 	var expected_hash := compute_profile_hash(canonical)
 
 	if d.has("profile_hash"):

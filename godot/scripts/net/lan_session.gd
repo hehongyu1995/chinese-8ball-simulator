@@ -33,6 +33,9 @@ signal shot_requested_with_equipment(shot_input: Dictionary, turn_index: int, cu
 signal shot_committed(payload: Dictionary)
 signal rematch_state_changed(local_ready: bool, peer_ready: bool)
 signal rules_sync_state_changed(confirmed: bool, profile_hash: String)
+signal frame_ready_state_changed(completed_frame_index: int, local_ready: bool, peer_ready: bool)
+signal frame_next_received(payload: Dictionary)
+signal stale_packet_rejected(msg_type: String, reason: String)
 signal peer_disconnected(reason: String)
 signal rtt_updated(rtt_ms: int)
 signal error_occurred(message: String)
@@ -54,18 +57,26 @@ var aim_assist_level: int = 0
 var allow_top_down: bool = true
 var table_model_id: String = LanProtocol.DEFAULT_TABLE_MODEL
 var allow_custom_cue: bool = true
+var race_to: int = LanProtocol.DEFAULT_RACE_TO
+var alternate_break: bool = true
 var last_shot_equipment: Dictionary = {
 	"cue_id": LanProtocol.DEFAULT_CUE_MODEL,
 	"tip_id": LanProtocol.DEFAULT_TIP_MODEL,
 }
 var physics_revision: String = LanProtocol.PHYSICS_REVISION
 var rules_schema_version: int = LanProtocol.RULES_SCHEMA_VERSION
-var required_capabilities: Array[String] = ["aim_mode_str_v2", "equipment_v1"]
+var required_capabilities: Array[String] = ["aim_mode_str_v2", "equipment_v1", "race_to_v1"]
 var profile_hash: String = ""
 var peer_rules_confirmed: bool = false
 var peer_confirmed_hash: String = ""
+var match_id: String = ""
+var first_breaker_side: int = 0
 var frame_index: int = 1
 var shot_index: int = 0
+var local_frame_ready: bool = false
+var peer_frame_ready: bool = false
+var frame_ready_for_frame: int = 0
+var stale_packets_rejected: int = 0
 var host_ip: String = ""
 var host_port: int = 0
 var rtt_ms: int = 0
@@ -158,7 +169,9 @@ func host_room(
 	p_aim_assist_level: Variant = "geometric_pro",
 	p_allow_top_down: bool = true,
 	p_table_model_id: String = LanProtocol.DEFAULT_TABLE_MODEL,
-	p_allow_custom_cue: bool = true
+	p_allow_custom_cue: bool = true,
+	p_race_to: int = LanProtocol.DEFAULT_RACE_TO,
+	p_alternate_break: bool = true
 ) -> Dictionary:
 	var resolved_mode := _resolve_aim_mode_param(p_aim_assist_level)
 	if resolved_mode.is_empty():
@@ -180,6 +193,16 @@ func host_room(
 			"port": 0,
 			"error": bad_table_msg,
 		}
+	var resolved_race := LanProtocol.validate_network_race_to(p_race_to)
+	if resolved_race < 0:
+		var bad_race_msg := "不支持的赛制局数"
+		error_occurred.emit(bad_race_msg)
+		return {
+			"ok": false,
+			"ip": "",
+			"port": 0,
+			"error": bad_race_msg,
+		}
 
 	leave_room(false)
 
@@ -192,6 +215,8 @@ func host_room(
 	allow_top_down = p_allow_top_down
 	table_model_id = resolved_table
 	allow_custom_cue = p_allow_custom_cue
+	race_to = resolved_race
+	alternate_break = p_alternate_break
 	last_shot_equipment = {
 		"cue_id": LanProtocol.DEFAULT_CUE_MODEL,
 		"tip_id": LanProtocol.DEFAULT_TIP_MODEL,
@@ -202,8 +227,7 @@ func host_room(
 	_recompute_profile_hash()
 	peer_rules_confirmed = false
 	peer_confirmed_hash = ""
-	frame_index = 1
-	shot_index = 0
+	_reset_match_runtime_identity(true)
 	room_id = "%x_%x" % [Time.get_ticks_usec(), randi()]
 
 	var srv := TCPServer.new()
@@ -293,8 +317,7 @@ func join_room(ip: String, port: int, p_guest_name: String) -> bool:
 	peer_rematch_ready = false
 	peer_rules_confirmed = false
 	peer_confirmed_hash = ""
-	frame_index = 1
-	shot_index = 0
+	_reset_match_runtime_identity(true)
 	_peer_handshake_done = false
 	_hello_sent = false
 	_recv_buf.clear()
@@ -328,6 +351,8 @@ func leave_room(send_bye: bool = true) -> void:
 	allow_top_down = true
 	table_model_id = LanProtocol.DEFAULT_TABLE_MODEL
 	allow_custom_cue = true
+	race_to = LanProtocol.DEFAULT_RACE_TO
+	alternate_break = true
 	last_shot_equipment = {
 		"cue_id": LanProtocol.DEFAULT_CUE_MODEL,
 		"tip_id": LanProtocol.DEFAULT_TIP_MODEL,
@@ -338,17 +363,12 @@ func leave_room(send_bye: bool = true) -> void:
 	_recompute_profile_hash()
 	peer_rules_confirmed = false
 	peer_confirmed_hash = ""
-	frame_index = 1
-	shot_index = 0
+	_reset_match_runtime_identity(true)
 	host_ip = ""
 	host_port = 0
 	rtt_ms = 0
 	local_rematch_ready = false
 	peer_rematch_ready = false
-	peer_rules_confirmed = false
-	peer_confirmed_hash = ""
-	frame_index = 1
-	shot_index = 0
 	_peer_handshake_done = false
 	_hello_sent = false
 	_connect_elapsed = 0.0
@@ -366,7 +386,9 @@ func set_lobby_rules(
 	p_aim_assist: Variant,
 	p_allow_top_down: bool,
 	p_table_model_id: String = LanProtocol.DEFAULT_TABLE_MODEL,
-	p_allow_custom_cue: bool = true
+	p_allow_custom_cue: bool = true,
+	p_race_to: int = -1,
+	p_alternate_break: Variant = null
 ) -> bool:
 	if not is_host():
 		return false
@@ -378,12 +400,26 @@ func set_lobby_rules(
 	if resolved_table.is_empty():
 		error_occurred.emit("不支持的球台型号")
 		return false
+	var resolved_race := race_to
+	if p_race_to != -1:
+		resolved_race = LanProtocol.validate_network_race_to(p_race_to)
+		if resolved_race < 0:
+			error_occurred.emit("不支持的赛制局数")
+			return false
+	var resolved_alt_break := alternate_break
+	if p_alternate_break != null:
+		if typeof(p_alternate_break) != TYPE_BOOL:
+			error_occurred.emit("轮流开球规则必须为布尔值")
+			return false
+		resolved_alt_break = bool(p_alternate_break)
 	starter_policy = _normalize_starter_policy(p_starter_policy)
 	aim_assist_mode = resolved_mode
 	aim_assist_level = LanProtocol.aim_mode_to_level(aim_assist_mode)
 	allow_top_down = p_allow_top_down
 	table_model_id = resolved_table
 	allow_custom_cue = p_allow_custom_cue
+	race_to = resolved_race
+	alternate_break = resolved_alt_break
 	_recompute_profile_hash()
 	peer_rules_confirmed = false
 	peer_confirmed_hash = ""
@@ -398,28 +434,36 @@ func set_lobby_rules(
 
 
 func set_lobby_starter_policy(policy: String) -> void:
-	set_lobby_rules(policy, aim_assist_mode, allow_top_down, table_model_id, allow_custom_cue)
+	set_lobby_rules(policy, aim_assist_mode, allow_top_down, table_model_id, allow_custom_cue, race_to, alternate_break)
 
 
-func send_match_start(starter_side: int, initial_state: Dictionary, match_seq: int = 1) -> bool:
+func send_match_start(
+	starter_side: int,
+	initial_state: Dictionary,
+	match_seq: int = 1,
+	p_match_id: String = ""
+) -> bool:
 	if not is_host() or not is_connected_to_peer():
 		return false
 	if not peer_rules_confirmed or peer_confirmed_hash != profile_hash:
 		error_occurred.emit("对手尚未确认当前房间规则，无法开局")
 		return false
-	local_rematch_ready = false
-	peer_rematch_ready = false
-	frame_index = maxi(1, match_seq)
-	shot_index = 0
+	var clean_mid := p_match_id.strip_edges()
+	var resolved_mid := clean_mid if not clean_mid.is_empty() else ("lan_%s_%d_%x" % [room_id, match_seq, Time.get_ticks_usec()])
+	var clean_starter := 1 if starter_side == 1 else 0
 	var rules := _build_canonical_rules()
 	var payload := {
-		"starter_side": starter_side,
+		"match_id": resolved_mid,
+		"first_breaker_side": clean_starter,
+		"starter_side": clean_starter,
 		"initial_state": initial_state.duplicate(true),
 		"match_seq": match_seq,
-		"frame_index": frame_index,
-		"shot_index": shot_index,
+		"frame_index": 1,
+		"shot_index": 0,
 		"host_name": local_name,
 		"guest_name": peer_name,
+		"race_to": race_to,
+		"alternate_break": alternate_break,
 		"rules": rules,
 		"profile_hash": profile_hash,
 		"physics_revision": physics_revision,
@@ -433,6 +477,16 @@ func send_match_start(starter_side: int, initial_state: Dictionary, match_seq: i
 	}
 	if not _send_frame("match_start", payload):
 		return false
+	local_rematch_ready = false
+	peer_rematch_ready = false
+	match_id = resolved_mid
+	first_breaker_side = clean_starter
+	frame_index = 1
+	shot_index = 0
+	local_frame_ready = false
+	peer_frame_ready = false
+	frame_ready_for_frame = 0
+	stale_packets_rejected = 0
 	_update_beacon("playing", 2)
 	_set_state(State.IN_MATCH)
 	return true
@@ -444,13 +498,20 @@ func send_aim_sync(aim_data: Dictionary, force: bool = false) -> void:
 	if not force and (_clock_sec - _last_aim_sent_sec) < AIM_SYNC_MIN_INTERVAL_SEC:
 		return
 	_last_aim_sent_sec = _clock_sec
-	_send_frame("aim_sync", aim_data)
+	var payload := aim_data.duplicate(true)
+	payload["match_id"] = match_id
+	payload["frame_index"] = frame_index
+	payload["shot_index"] = shot_index
+	_send_frame("aim_sync", payload)
 
 
 func send_bih_commit(pos: Vector3, updated_state: Dictionary = {}) -> bool:
 	if state != State.IN_MATCH or not is_connected_to_peer():
 		return false
 	var payload := {
+		"match_id": match_id,
+		"frame_index": frame_index,
+		"shot_index": shot_index,
 		"pos": [pos.x, pos.y, pos.z],
 		"state": updated_state,
 	}
@@ -474,6 +535,7 @@ func send_shot_request(
 			error_occurred.emit("出杆请求包含非法球杆或皮头型号")
 			return false
 	return _send_frame("shot_request", {
+		"match_id": match_id,
 		"shot_input": shot_input,
 		"turn_index": turn_index,
 		"cue_id": req_cue,
@@ -504,13 +566,10 @@ func send_shot_commit(
 		if auth_cue.is_empty() or auth_tip.is_empty():
 			error_occurred.emit("权威回执包含非法球杆或皮头型号")
 			return false
-	last_shot_equipment = {
-		"cue_id": auth_cue,
-		"tip_id": auth_tip,
-	}
-	shot_index = maxi(shot_index + 1, shot_seq)
+	var next_shot_index := shot_index + 1
 	var wire_turn_result := _serialize_turn_result(turn_result)
-	return _send_frame("shot_commit", {
+	var ok := _send_frame("shot_commit", {
+		"match_id": match_id,
 		"shot_input": shot_input,
 		"final_state": authoritative_final_state,
 		"turn_result": wire_turn_result,
@@ -521,10 +580,85 @@ func send_shot_commit(
 		"table_model_id": table_model_id,
 		"allow_custom_cue": allow_custom_cue,
 		"frame_index": frame_index,
-		"shot_index": shot_index,
+		"shot_index": next_shot_index,
 		"physics_revision": physics_revision,
 		"profile_hash": profile_hash,
 	})
+	if not ok:
+		return false
+	last_shot_equipment = {
+		"cue_id": auth_cue,
+		"tip_id": auth_tip,
+	}
+	shot_index = next_shot_index
+	return true
+
+
+func send_frame_ready(completed_frame_index: int = -1) -> bool:
+	if state != State.IN_MATCH or not is_connected_to_peer():
+		return false
+	var target_f := completed_frame_index if completed_frame_index > 0 else frame_index
+	if target_f != frame_index:
+		return false
+	if local_frame_ready and frame_ready_for_frame == target_f:
+		return true
+	var prev_for_frame := frame_ready_for_frame
+	frame_ready_for_frame = target_f
+	local_frame_ready = true
+	var ok := _send_frame("frame_ready", {
+		"match_id": match_id,
+		"frame_index": target_f,
+		"profile_hash": profile_hash,
+		"physics_revision": physics_revision,
+	})
+	if not ok:
+		local_frame_ready = false
+		frame_ready_for_frame = prev_for_frame
+		return false
+	frame_ready_state_changed.emit(target_f, local_frame_ready, peer_frame_ready)
+	return true
+
+
+func are_both_frame_ready() -> bool:
+	return local_frame_ready and peer_frame_ready and frame_ready_for_frame == frame_index
+
+
+func send_frame_next(
+	next_frame_index: int,
+	next_breaker_side: int,
+	initial_state: Dictionary,
+	host_frames: int,
+	guest_frames: int
+) -> bool:
+	if not is_host() or state != State.IN_MATCH or not is_connected_to_peer():
+		return false
+	if not are_both_frame_ready():
+		return false
+	if next_frame_index != frame_index + 1:
+		return false
+	var clean_breaker := 1 if next_breaker_side == 1 else 0
+	var payload := {
+		"match_id": match_id,
+		"frame_index": next_frame_index,
+		"shot_index": 0,
+		"breaker_side": clean_breaker,
+		"initial_state": initial_state.duplicate(true),
+		"host_frames": maxi(0, host_frames),
+		"guest_frames": maxi(0, guest_frames),
+		"race_to": race_to,
+		"alternate_break": alternate_break,
+		"rules": _build_canonical_rules(),
+		"profile_hash": profile_hash,
+		"physics_revision": physics_revision,
+	}
+	if not _send_frame("frame_next", payload):
+		return false
+	frame_index = next_frame_index
+	shot_index = 0
+	local_frame_ready = false
+	peer_frame_ready = false
+	frame_ready_for_frame = 0
+	return true
 
 
 func send_rematch_vote(ready: bool) -> bool:
@@ -788,6 +922,8 @@ func _handle_frame(msg_type: String, p: Dictionary) -> void:
 				"allow_top_down": allow_top_down,
 				"table_model_id": table_model_id,
 				"allow_custom_cue": allow_custom_cue,
+				"race_to": race_to,
+				"alternate_break": alternate_break,
 			})
 			_update_beacon("ready", 2)
 			_set_state(State.LOBBY_CONNECTED)
@@ -895,8 +1031,21 @@ func _handle_frame(msg_type: String, p: Dictionary) -> void:
 				peer_disconnected.emit("规则哈希不一致")
 				return
 			_apply_validated_rules(ms_check["rules"], ms_hash)
-			frame_index = maxi(1, int(p.get("frame_index", p.get("match_seq", 1))))
+			var incoming_mid := str(p.get("match_id", "")).strip_edges()
+			if incoming_mid.is_empty():
+				_close_peer()
+				_set_state(State.DISCONNECTED)
+				error_occurred.emit("开局消息缺少对局标识，已拒绝开局")
+				peer_disconnected.emit("开局参数异常")
+				return
+			match_id = incoming_mid
+			first_breaker_side = 1 if int(p.get("first_breaker_side", p.get("starter_side", 0))) == 1 else 0
+			frame_index = 1
 			shot_index = 0
+			local_frame_ready = false
+			peer_frame_ready = false
+			frame_ready_for_frame = 0
+			stale_packets_rejected = 0
 			local_rematch_ready = false
 			peer_rematch_ready = false
 			_set_state(State.IN_MATCH)
@@ -904,10 +1053,22 @@ func _handle_frame(msg_type: String, p: Dictionary) -> void:
 
 		"aim_sync":
 			if state == State.IN_MATCH:
+				if match_id.is_empty() or not p.has("match_id") or str(p.get("match_id", "")) != match_id:
+					_reject_stale_packet("aim_sync", "match_id mismatch")
+					return
+				if not p.has("frame_index") or int(p.get("frame_index", -1)) != frame_index:
+					_reject_stale_packet("aim_sync", "frame_index mismatch")
+					return
 				remote_aim_received.emit(p.duplicate(true))
 
 		"bih_commit":
 			if state == State.IN_MATCH:
+				if match_id.is_empty() or not p.has("match_id") or str(p.get("match_id", "")) != match_id:
+					_reject_stale_packet("bih_commit", "match_id mismatch")
+					return
+				if not p.has("frame_index") or int(p.get("frame_index", -1)) != frame_index:
+					_reject_stale_packet("bih_commit", "frame_index mismatch")
+					return
 				var payload := p.duplicate(true)
 				var pos_var: Variant = payload.get("pos", null)
 				if pos_var is Array and (pos_var as Array).size() >= 3:
@@ -917,6 +1078,15 @@ func _handle_frame(msg_type: String, p: Dictionary) -> void:
 
 		"shot_request":
 			if is_host() and state == State.IN_MATCH:
+				if match_id.is_empty() or not p.has("match_id") or str(p.get("match_id", "")) != match_id:
+					_reject_stale_packet("shot_request", "match_id mismatch")
+					return
+				if not p.has("frame_index") or int(p.get("frame_index", -1)) != frame_index:
+					_reject_stale_packet("shot_request", "frame_index mismatch")
+					return
+				if not p.has("shot_index") or int(p.get("shot_index", -1)) != shot_index:
+					_reject_stale_packet("shot_request", "shot_index mismatch")
+					return
 				if str(p.get("physics_revision", "")) != physics_revision or str(p.get("profile_hash", "")) != profile_hash:
 					error_occurred.emit("出杆请求的物理版本或规则哈希不匹配，已拒绝执行")
 					return
@@ -951,6 +1121,16 @@ func _handle_frame(msg_type: String, p: Dictionary) -> void:
 
 		"shot_commit":
 			if is_guest() and state == State.IN_MATCH:
+				if match_id.is_empty() or not p.has("match_id") or str(p.get("match_id", "")) != match_id:
+					_reject_stale_packet("shot_commit", "match_id mismatch")
+					return
+				if not p.has("frame_index") or int(p.get("frame_index", -1)) != frame_index:
+					_reject_stale_packet("shot_commit", "frame_index mismatch")
+					return
+				var incoming_shot_idx := int(p.get("shot_index", 0))
+				if not p.has("shot_index") or incoming_shot_idx <= shot_index:
+					_reject_stale_packet("shot_commit", "stale or duplicate shot_index")
+					return
 				if str(p.get("physics_revision", "")) != physics_revision or str(p.get("profile_hash", "")) != profile_hash:
 					error_occurred.emit("权威回执的物理版本或规则哈希不匹配，已拒绝同步")
 					_handle_unexpected_disconnect("规则或物理版本不一致")
@@ -968,8 +1148,7 @@ func _handle_frame(msg_type: String, p: Dictionary) -> void:
 					"cue_id": commit_cue,
 					"tip_id": commit_tip,
 				}
-				frame_index = maxi(frame_index, int(p.get("frame_index", frame_index)))
-				shot_index = maxi(shot_index, int(p.get("shot_index", p.get("shot_seq", shot_index))))
+				shot_index = incoming_shot_idx
 				var payload := p.duplicate(true)
 				payload["cue_id"] = commit_cue
 				payload["tip_id"] = commit_tip
@@ -979,6 +1158,53 @@ func _handle_frame(msg_type: String, p: Dictionary) -> void:
 					var fs: Dictionary = fs_var if fs_var is Dictionary else {}
 					payload["turn_result"] = _deserialize_turn_result(tr_var as Dictionary, fs)
 				shot_committed.emit(payload)
+
+		"frame_ready":
+			if state != State.IN_MATCH or not is_connected_to_peer():
+				_reject_stale_packet("frame_ready", "not in match")
+				return
+			if match_id.is_empty() or not p.has("match_id") or str(p.get("match_id", "")) != match_id:
+				_reject_stale_packet("frame_ready", "match_id mismatch")
+				return
+			if not p.has("frame_index") or int(p.get("frame_index", -1)) != frame_index:
+				_reject_stale_packet("frame_ready", "frame_index mismatch")
+				return
+			if str(p.get("profile_hash", "")) != profile_hash or str(p.get("physics_revision", "")) != physics_revision:
+				_reject_stale_packet("frame_ready", "profile or physics mismatch")
+				return
+			if peer_frame_ready and frame_ready_for_frame == frame_index:
+				return
+			frame_ready_for_frame = frame_index
+			peer_frame_ready = true
+			frame_ready_state_changed.emit(frame_index, local_frame_ready, peer_frame_ready)
+
+		"frame_next":
+			if not is_guest() or state != State.IN_MATCH:
+				_reject_stale_packet("frame_next", "invalid role or state")
+				return
+			if match_id.is_empty() or not p.has("match_id") or str(p.get("match_id", "")) != match_id:
+				_reject_stale_packet("frame_next", "match_id mismatch")
+				return
+			if not p.has("frame_index") or int(p.get("frame_index", -1)) != frame_index + 1:
+				_reject_stale_packet("frame_next", "frame_index mismatch")
+				return
+			if str(p.get("profile_hash", "")) != profile_hash or str(p.get("physics_revision", "")) != physics_revision:
+				_reject_stale_packet("frame_next", "profile or physics mismatch")
+				return
+			var next_f := int(p["frame_index"])
+			frame_index = next_f
+			shot_index = 0
+			local_frame_ready = false
+			peer_frame_ready = false
+			frame_ready_for_frame = 0
+			var next_payload := p.duplicate(true)
+			next_payload["frame_index"] = next_f
+			next_payload["shot_index"] = 0
+			next_payload["breaker_side"] = 1 if int(next_payload.get("breaker_side", 0)) == 1 else 0
+			next_payload["host_frames"] = maxi(0, int(next_payload.get("host_frames", 0)))
+			next_payload["guest_frames"] = maxi(0, int(next_payload.get("guest_frames", 0)))
+			next_payload["race_to"] = int(next_payload.get("race_to", race_to))
+			frame_next_received.emit(next_payload)
 
 		"rematch_vote":
 			if is_connected_to_peer():
@@ -1075,6 +1301,7 @@ func _handle_unexpected_disconnect(reason: String) -> void:
 	peer_rematch_ready = false
 	peer_rules_confirmed = false
 	peer_confirmed_hash = ""
+	_reset_match_runtime_identity(false)
 	_set_state(State.DISCONNECTED)
 	if was_connected:
 		peer_disconnected.emit(reason)
@@ -1091,9 +1318,27 @@ func _abort_corrupt_peer(reason: String) -> void:
 	peer_rematch_ready = false
 	peer_rules_confirmed = false
 	peer_confirmed_hash = ""
+	_reset_match_runtime_identity(false)
 	_set_state(State.DISCONNECTED)
 	error_occurred.emit(reason)
 	peer_disconnected.emit(reason)
+
+
+func _reset_match_runtime_identity(clear_stale_counter: bool = false) -> void:
+	match_id = ""
+	first_breaker_side = 0
+	frame_index = 1
+	shot_index = 0
+	local_frame_ready = false
+	peer_frame_ready = false
+	frame_ready_for_frame = 0
+	if clear_stale_counter:
+		stale_packets_rejected = 0
+
+
+func _reject_stale_packet(msg_type: String, reason: String) -> void:
+	stale_packets_rejected += 1
+	stale_packet_rejected.emit(msg_type, reason)
 
 
 func _close_peer() -> void:
@@ -1136,6 +1381,8 @@ func _build_beacon_info() -> Dictionary:
 		"allow_top_down": allow_top_down,
 		"table_model_id": table_model_id,
 		"allow_custom_cue": allow_custom_cue,
+		"race_to": race_to,
+		"alternate_break": alternate_break,
 		"profile_hash": profile_hash,
 	}
 
@@ -1156,7 +1403,9 @@ func _build_canonical_rules() -> Dictionary:
 		rules_schema_version,
 		required_capabilities,
 		table_model_id,
-		allow_custom_cue
+		allow_custom_cue,
+		race_to,
+		alternate_break
 	)
 
 
@@ -1179,6 +1428,8 @@ func _build_lobby_config_payload() -> Dictionary:
 		"allow_top_down": allow_top_down,
 		"table_model_id": table_model_id,
 		"allow_custom_cue": allow_custom_cue,
+		"race_to": race_to,
+		"alternate_break": alternate_break,
 		"room_name": room_name,
 		"host_name": local_name if is_host() else peer_name,
 		"host_title": local_player_title if is_host() else remote_player_title,
@@ -1210,6 +1461,13 @@ func _validate_incoming_rules_payload(p: Dictionary) -> Dictionary:
 	if p.has("allow_custom_cue"):
 		if typeof(p["allow_custom_cue"]) != TYPE_BOOL or bool(p["allow_custom_cue"]) != bool(canonical["allow_custom_cue"]):
 			return {"ok": false, "error": "顶层球杆规则与快照不一致", "rules": {}, "profile_hash": ""}
+	if p.has("race_to"):
+		var top_race := LanProtocol.validate_network_race_to(p["race_to"])
+		if top_race < 0 or top_race != int(canonical["race_to"]):
+			return {"ok": false, "error": "顶层赛制局数与快照不一致", "rules": {}, "profile_hash": ""}
+	if p.has("alternate_break"):
+		if typeof(p["alternate_break"]) != TYPE_BOOL or bool(p["alternate_break"]) != bool(canonical["alternate_break"]):
+			return {"ok": false, "error": "顶层轮流开球规则与快照不一致", "rules": {}, "profile_hash": ""}
 	return check
 
 
@@ -1225,6 +1483,8 @@ func _apply_validated_rules(canonical: Dictionary, validated_hash: String) -> vo
 	allow_top_down = bool(canonical["allow_top_down"])
 	table_model_id = str(canonical["table_model_id"])
 	allow_custom_cue = bool(canonical["allow_custom_cue"])
+	race_to = int(canonical["race_to"])
+	alternate_break = bool(canonical["alternate_break"])
 	profile_hash = validated_hash
 
 

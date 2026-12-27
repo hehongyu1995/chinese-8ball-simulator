@@ -244,7 +244,10 @@ func start_pvp_match(
 	p_aim_assist_level: Variant = "geometric_pro",
 	p_allow_top_down: bool = true,
 	p_table_model_id: String = "xingpai_pro",
-	p_allow_custom_cue: bool = true
+	p_allow_custom_cue: bool = true,
+	p_race_to: int = 1,
+	p_alternate_break: bool = true,
+	p_match_id: String = ""
 ) -> Dictionary:
 	is_pvp = true
 	pvp_aim_assist_mode = _resolve_pvp_aim_mode(p_aim_assist_level)
@@ -270,7 +273,7 @@ func start_pvp_match(
 	local_side = Side.AI if p_local_side == Side.AI else Side.PLAYER
 	var start_side := Side.AI if starter == Side.AI else Side.PLAYER
 
-	series.reset_series(1, start_side, true)
+	series.reset_series(maxi(1, p_race_to), start_side, p_alternate_break, p_match_id)
 	_sync_from_series()
 	_reset_match_cumulative_stats()
 	_reset_frame_state(start_side)
@@ -298,6 +301,33 @@ func advance_frame() -> Dictionary:
 		current_state = sim_bridge.get_rack_state("chinese_8ball")
 	else:
 		current_state = {}
+	_sync_potted_ids(current_state)
+	return current_state.duplicate(true)
+
+
+func advance_pvp_frame(
+	next_frame_index: int,
+	next_breaker_side: int,
+	initial_state: Dictionary
+) -> Dictionary:
+	if not is_pvp:
+		return {}
+	if stage != SeriesState.MatchStage.FRAME_RESULT or series.stage != SeriesState.MatchStage.FRAME_RESULT:
+		return {}
+	if next_frame_index != frame_index + 1:
+		return {}
+	var clean_breaker := Side.AI if next_breaker_side == Side.AI else Side.PLAYER
+	series.frame_index = next_frame_index
+	series.stage = SeriesState.MatchStage.PLAYING
+	_sync_from_series()
+	_reset_frame_state(clean_breaker)
+
+	if not initial_state.is_empty() and initial_state.has("balls"):
+		current_state = initial_state.duplicate(true)
+	elif sim_bridge != null:
+		current_state = sim_bridge.get_rack_state("chinese_8ball")
+	else:
+		current_state = initial_state.duplicate(true)
 	_sync_potted_ids(current_state)
 	return current_state.duplicate(true)
 
@@ -391,13 +421,15 @@ func load_preset(_preset_name: String) -> Dictionary:
 		return start_pvp_match(
 			host_name,
 			guest_name,
-			breaker_side,
+			series.first_breaker_side,
 			local_side,
 			{},
 			pvp_aim_assist_mode,
 			pvp_allow_top_down,
 			pvp_table_model_id,
-			pvp_allow_custom_cue
+			pvp_allow_custom_cue,
+			race_to,
+			alternate_break
 		)
 	var st := TourCatalog.get_station(tour_station_id) if not tour_station_id.is_empty() else {}
 	return start_match(difficulty, series.first_breaker_side, race_to, alternate_break, st, rule_policy)
@@ -561,6 +593,16 @@ func get_match_snapshot() -> Dictionary:
 
 func export_authoritative_state() -> Dictionary:
 	return {
+		"match_id": series.match_id,
+		"stage": stage,
+		"race_to": race_to,
+		"alternate_break": alternate_break,
+		"frame_index": frame_index,
+		"first_breaker_side": series.first_breaker_side,
+		"player_frames": player_frames,
+		"ai_frames": ai_frames,
+		"last_frame_winner_side": last_frame_winner_side,
+		"last_frame_win_reason": last_frame_win_reason,
 		"current_turn": current_turn,
 		"breaker_side": breaker_side,
 		"is_break_shot": is_break_shot,
@@ -622,8 +664,38 @@ func import_authoritative_state(auth: Dictionary, state: Dictionary, turn_res: D
 		pvp_table_model_id = _resolve_pvp_table_model(auth["pvp_table_model_id"])
 	if auth.has("pvp_allow_custom_cue"):
 		pvp_allow_custom_cue = bool(auth.get("pvp_allow_custom_cue", pvp_allow_custom_cue))
-	if match_over and series.stage == SeriesState.MatchStage.PLAYING:
+
+	if auth.has("match_id"):
+		series.match_id = str(auth["match_id"])
+	if auth.has("race_to"):
+		series.race_to = clampi(int(auth["race_to"]), 1, 5)
+	if auth.has("alternate_break"):
+		series.alternate_break = bool(auth["alternate_break"])
+	if auth.has("first_breaker_side"):
+		series.first_breaker_side = 1 if int(auth["first_breaker_side"]) == 1 else 0
+	if auth.has("frame_index"):
+		series.frame_index = maxi(1, int(auth["frame_index"]))
+	if auth.has("player_frames"):
+		series.player_frames = maxi(0, int(auth["player_frames"]))
+	if auth.has("ai_frames"):
+		series.ai_frames = maxi(0, int(auth["ai_frames"]))
+	if auth.has("last_frame_winner_side"):
+		series.last_frame_winner_side = int(auth["last_frame_winner_side"])
+	if auth.has("last_frame_win_reason"):
+		series.last_frame_win_reason = str(auth["last_frame_win_reason"])
+	if auth.has("stage"):
+		series.stage = clampi(int(auth["stage"]), SeriesState.MatchStage.PLAYING, SeriesState.MatchStage.ABORTED)
+		if series.stage == SeriesState.MatchStage.MATCH_RESULT:
+			series.match_winner_side = winner_side
+			series.match_win_reason = win_reason
+		else:
+			series.match_winner_side = -1
+			series.match_win_reason = ""
+		_sync_from_series()
+	elif match_over and series.stage == SeriesState.MatchStage.PLAYING:
 		series.record_frame_finish(winner_side, win_reason, {})
+		_sync_from_series()
+	else:
 		_sync_from_series()
 
 	if not state.is_empty():
@@ -644,8 +716,24 @@ func import_authoritative_state(auth: Dictionary, state: Dictionary, turn_res: D
 
 		if is_pvp and match_over:
 			tr["banner_color"] = COL_WIN if winner_side == local_side else COL_LOSS
+		elif is_pvp and stage == SeriesState.MatchStage.FRAME_RESULT and last_frame_winner_side >= 0:
+			tr["banner_color"] = COL_WIN if last_frame_winner_side == local_side else COL_LOSS
 
-		for int_key in ["shooter", "next_turn", "claimed_group", "winner_side"]:
+		for int_key in [
+			"shooter",
+			"shooter_side",
+			"next_turn",
+			"claimed_group",
+			"winner_side",
+			"match_winner_side",
+			"frame_winner_side",
+			"match_stage",
+			"player_frames",
+			"ai_frames",
+			"race_to",
+			"frame_index",
+			"shot_index",
+		]:
 			if tr.has(int_key):
 				tr[int_key] = int(tr[int_key])
 		for arr_key in ["legal_pots", "obj_potted"]:

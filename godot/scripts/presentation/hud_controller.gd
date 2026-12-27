@@ -1033,13 +1033,21 @@ func update_match_hud(snapshot: Dictionary, ai_status_text: String = "", extra_b
 
 	var is_pvp := bool(snapshot.get("is_pvp", false))
 	if is_pvp:
-		if _match_series_lbl != null:
-			_match_series_lbl.visible = false
-		_match_hud_panel.offset_left = -260
-		_match_hud_panel.offset_right = 260
-		_match_hud_panel.offset_bottom = 72
-		_update_banner_and_sandbox_offsets()
+		var race_to := maxi(1, int(snapshot.get("race_to", 1)))
+		var frame_idx := maxi(1, int(snapshot.get("frame_index", 1)))
 		var local_side := int(snapshot.get("local_side", 0))
+		var p_frames := maxi(0, int(snapshot.get("player_frames", 0)))
+		var a_frames := maxi(0, int(snapshot.get("ai_frames", 0)))
+		var local_frames := p_frames if local_side == 0 else a_frames
+		var remote_frames := a_frames if local_side == 0 else p_frames
+		var match_stage := int(snapshot.get("match_stage", snapshot.get("stage", SeriesState.MatchStage.PLAYING)))
+		var is_series := race_to > 1
+		var half_w := 304 if is_series else 260
+		var bar_bottom := 80 if is_series else 72
+		_match_hud_panel.offset_left = -half_w
+		_match_hud_panel.offset_right = half_w
+		_match_hud_panel.offset_bottom = bar_bottom
+		_update_banner_and_sandbox_offsets()
 		var current_turn := int(snapshot.get("current_turn", 0))
 		var match_over := bool(snapshot.get("match_over", false))
 		var bih_req := bool(snapshot.get("ball_in_hand_required", false))
@@ -1051,8 +1059,9 @@ func update_match_hud(snapshot: Dictionary, ai_status_text: String = "", extra_b
 		var local_rem: Array = snapshot.get("local_remaining_ids", snapshot.get("player_remaining_ids" if is_local_p0 else "ai_remaining_ids", []))
 		var remote_rem: Array = snapshot.get("remote_remaining_ids", snapshot.get("ai_remaining_ids" if is_local_p0 else "player_remaining_ids", []))
 
-		var local_active := (not match_over and current_turn == local_side)
-		var remote_active := (not match_over and current_turn != local_side)
+		var is_playing := (not match_over and (not is_series or match_stage == SeriesState.MatchStage.PLAYING))
+		var local_active := (is_playing and current_turn == local_side)
+		var remote_active := (is_playing and current_turn != local_side)
 
 		if _match_player_title_lbl != null:
 			_match_player_title_lbl.text = "%s · %s" % [local_name, _short_group_label(local_grp)]
@@ -1078,11 +1087,19 @@ func update_match_hud(snapshot: Dictionary, ai_status_text: String = "", extra_b
 			_match_diff_lbl.text = ("局域网 · " + extra_badge) if not extra_badge.is_empty() else "局域网 PVP"
 			_match_diff_lbl.add_theme_color_override("font_color", Color(0.38, 0.90, 1.0))
 
+		if _match_series_lbl != null:
+			_match_series_lbl.visible = is_series
+			if is_series:
+				_match_series_lbl.text = "你 %d : %d 对手 · 抢%d · 第%d局" % [local_frames, remote_frames, race_to, frame_idx]
+
 		if _match_status_lbl != null:
 			var status_txt := ""
 			var status_col := Color(0.92, 0.97, 1.0)
 			if match_over:
-				status_txt = "本局结束"
+				status_txt = "本场结束" if is_series else "本局结束"
+				status_col = Color(1.0, 0.86, 0.38)
+			elif is_series and match_stage == SeriesState.MatchStage.FRAME_RESULT:
+				status_txt = "本局结算"
 				status_col = Color(1.0, 0.86, 0.38)
 			elif local_active:
 				if bih_req:
@@ -1095,6 +1112,7 @@ func update_match_hud(snapshot: Dictionary, ai_status_text: String = "", extra_b
 				status_txt = ai_status_text if not ai_status_text.is_empty() else "等待对手…"
 				status_col = Color(1.0, 0.82, 0.32)
 			_match_status_lbl.text = status_txt
+			_match_status_lbl.add_theme_font_size_override("font_size", 12 if is_series else 14)
 			_match_status_lbl.add_theme_color_override("font_color", status_col)
 		return
 

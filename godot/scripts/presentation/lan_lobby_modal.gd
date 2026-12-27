@@ -8,9 +8,11 @@ extends CanvasLayer
 signal closed()
 signal nickname_changed(nickname: String)
 signal create_room_requested(nickname: String, room_name: String, starter_policy: String, aim_assist_mode: String, allow_top_down: bool, table_model_id: String, allow_custom_cue: bool)
+signal create_room_v4_requested(cfg: Dictionary)
 signal join_room_requested(ip: String, port: int, nickname: String)
 signal starter_policy_changed(policy: String)
 signal lobby_rules_changed(starter_policy: String, aim_assist_mode: String, allow_top_down: bool, table_model_id: String, allow_custom_cue: bool)
+signal lobby_rules_v4_changed(cfg: Dictionary)
 signal start_match_requested()
 signal leave_room_requested()
 signal refresh_scan_requested()
@@ -58,6 +60,20 @@ const CUE_RULE_OPTIONS: Array = [
 	[false, "统一标准杆"],
 ]
 
+const RACE_TO_OPTIONS: Array = [
+	[1, "单局"],
+	[2, "抢 2 局"],
+	[3, "抢 3 局"],
+	[5, "抢 5 局"],
+]
+
+const ROOM_RACE_TO_OPTIONS: Array = [
+	[1, "单局"],
+	[2, "抢2"],
+	[3, "抢3"],
+	[5, "抢5"],
+]
+
 var _ui_font: Font = null
 var _root: Control = null
 var _modal: PanelContainer = null
@@ -79,6 +95,7 @@ var _browse_assist_btns: Dictionary = {} # String mode -> Button
 var _browse_topdown_btns: Dictionary = {} # bool -> Button
 var _browse_table_btns: Dictionary = {} # String table_id -> Button
 var _browse_cue_btns: Dictionary = {} # bool allow_custom_cue -> Button
+var _browse_race_btns: Dictionary = {} # int race_to -> Button
 var _create_room_btn: Button = null
 var _scan_status_lbl: Label = null
 var _refresh_btn: Button = null
@@ -89,6 +106,8 @@ var _direct_join_btn: Button = null
 
 # View B: Room Waiting widgets
 var _rv_room_name_lbl: Label = null
+var _rv_race_pill_panel: PanelContainer = null
+var _rv_race_pill_lbl: Label = null
 var _rv_addr_lbl: Label = null
 var _rv_host_nick_lbl: Label = null
 var _rv_guest_card_style: StyleBoxFlat = null
@@ -101,6 +120,7 @@ var _room_assist_btns: Dictionary = {} # String mode -> Button
 var _room_topdown_btns: Dictionary = {} # bool -> Button
 var _room_table_btns: Dictionary = {} # String table_id -> Button
 var _room_cue_btns: Dictionary = {} # bool allow_custom_cue -> Button
+var _room_race_btns: Dictionary = {} # int race_to -> Button
 var _rv_starter_readonly_lbl: Label = null
 var _rv_rules_sync_lbl: Label = null
 var _rv_start_btn: Button = null
@@ -120,6 +140,8 @@ var _aim_assist_mode: String = "geometric_pro"
 var _allow_top_down: bool = true
 var _table_model_id: String = "xingpai_pro"
 var _allow_custom_cue: bool = true
+var _race_to: int = 1
+var _alternate_break: bool = true
 var _local_ip: String = "—"
 var _cached_rooms: Array = []
 var _suppress_nick_signal: bool = false
@@ -232,7 +254,9 @@ func show_room_view(
 	table_model_id: String = "xingpai_pro",
 	allow_custom_cue: bool = true,
 	host_title: String = "",
-	guest_title: String = ""
+	guest_title: String = "",
+	race_to: int = 1,
+	alternate_break: bool = true
 ) -> void:
 	var prev_has_guest := _has_guest
 	_in_room = true
@@ -243,6 +267,8 @@ func show_room_view(
 	_allow_top_down = allow_top_down
 	_table_model_id = _normalize_table_model_id(table_model_id)
 	_allow_custom_cue = allow_custom_cue
+	_race_to = _normalize_race_to(race_to)
+	_alternate_break = alternate_break
 	_host_nick_raw = host_nick if not host_nick.is_empty() else "房主"
 	_guest_nick_raw = guest_nick.strip_edges()
 	_host_title_raw = LanProtocol.sanitize_player_title(host_title)
@@ -284,12 +310,10 @@ func show_room_view(
 
 	if _rv_rules_edit_box != null:
 		_rv_rules_edit_box.visible = is_host
+	_refresh_room_race_pill()
+	_refresh_readonly_rules_label()
 	if _rv_starter_readonly_lbl != null:
 		_rv_starter_readonly_lbl.visible = not is_host
-		_rv_starter_readonly_lbl.text = "本局规则（进局锁定）：%s  ·  %s" % [
-			_starter_policy_label(_starter_policy),
-			_format_room_rules_full(_aim_assist_mode, _allow_top_down, _table_model_id, _allow_custom_cue),
-		]
 	_refresh_rule_buttons()
 	_refresh_rules_sync_ui()
 
@@ -307,6 +331,35 @@ func show_room_view(
 			set_status("● 房间已创建并广播，等待好友加入或报上方地址直连", CYAN_ACCENT)
 	else:
 		set_status("✓ 已加入房间，等待房主点击开始对局…", OK_STATUS_COLOR)
+
+
+func update_room_rules(
+	starter_policy: String,
+	aim_assist_mode: Variant = "geometric_pro",
+	allow_top_down: bool = true,
+	table_model_id: String = "xingpai_pro",
+	allow_custom_cue: bool = true,
+	race_to: int = 1,
+	alternate_break: bool = true
+) -> void:
+	_starter_policy = _normalize_starter_policy(starter_policy)
+	_aim_assist_mode = _normalize_aim_assist_mode(aim_assist_mode)
+	_allow_top_down = allow_top_down
+	_table_model_id = _normalize_table_model_id(table_model_id)
+	_allow_custom_cue = allow_custom_cue
+	_race_to = _normalize_race_to(race_to)
+	_alternate_break = alternate_break
+	_refresh_room_race_pill()
+	_refresh_readonly_rules_label()
+	_refresh_rule_buttons()
+
+
+func get_selected_create_race_to() -> int:
+	return _race_to
+
+
+func get_selected_room_race_to() -> int:
+	return _race_to
 
 
 func set_room_player_titles(host_title: String, guest_title: String) -> void:
@@ -481,6 +534,25 @@ static func get_all_static_ui_strings() -> Array[String]:
 		"球杆：",
 		"自由配杆",
 		"统一标准杆",
+		"赛制（进局锁定）",
+		"赛制：",
+		"单局",
+		"单局决胜",
+		"抢 2 局",
+		"抢 3 局",
+		"抢 5 局",
+		"抢2",
+		"抢3",
+		"抢5",
+		"抢2局",
+		"抢3局",
+		"抢5局",
+		"抢 2 局 · 交替开球",
+		"抢 3 局 · 交替开球",
+		"抢 5 局 · 交替开球",
+		"抢 2 局 · 固定开球",
+		"抢 3 局 · 固定开球",
+		"抢 5 局 · 固定开球",
 	]
 
 
@@ -512,6 +584,23 @@ func _update_room_name_placeholder() -> void:
 	_room_name_edit.placeholder_text = "留空自动使用 \"%s的球房\"" % nick
 
 
+func _build_rules_v4_dict() -> Dictionary:
+	return {
+		"starter_policy": _starter_policy,
+		"aim_assist_mode": _aim_assist_mode,
+		"allow_top_down": _allow_top_down,
+		"table_model_id": _table_model_id,
+		"allow_custom_cue": _allow_custom_cue,
+		"race_to": _race_to,
+		"alternate_break": _alternate_break,
+	}
+
+
+func _emit_lobby_rules_changed() -> void:
+	lobby_rules_changed.emit(_starter_policy, _aim_assist_mode, _allow_top_down, _table_model_id, _allow_custom_cue)
+	lobby_rules_v4_changed.emit(_build_rules_v4_dict())
+
+
 func _on_starter_selected(policy: String) -> void:
 	_starter_policy = _normalize_starter_policy(policy)
 	_refresh_rule_buttons()
@@ -519,7 +608,7 @@ func _on_starter_selected(policy: String) -> void:
 		if _has_guest:
 			set_rules_synced(false)
 		starter_policy_changed.emit(_starter_policy)
-		lobby_rules_changed.emit(_starter_policy, _aim_assist_mode, _allow_top_down, _table_model_id, _allow_custom_cue)
+		_emit_lobby_rules_changed()
 
 
 func _on_assist_selected(mode: String) -> void:
@@ -528,7 +617,7 @@ func _on_assist_selected(mode: String) -> void:
 	if _in_room and _is_host:
 		if _has_guest:
 			set_rules_synced(false)
-		lobby_rules_changed.emit(_starter_policy, _aim_assist_mode, _allow_top_down, _table_model_id, _allow_custom_cue)
+		_emit_lobby_rules_changed()
 
 
 func _on_topdown_selected(allowed: bool) -> void:
@@ -537,7 +626,7 @@ func _on_topdown_selected(allowed: bool) -> void:
 	if _in_room and _is_host:
 		if _has_guest:
 			set_rules_synced(false)
-		lobby_rules_changed.emit(_starter_policy, _aim_assist_mode, _allow_top_down, _table_model_id, _allow_custom_cue)
+		_emit_lobby_rules_changed()
 
 
 func _on_table_model_selected(table_id: String) -> void:
@@ -546,7 +635,7 @@ func _on_table_model_selected(table_id: String) -> void:
 	if _in_room and _is_host:
 		if _has_guest:
 			set_rules_synced(false)
-		lobby_rules_changed.emit(_starter_policy, _aim_assist_mode, _allow_top_down, _table_model_id, _allow_custom_cue)
+		_emit_lobby_rules_changed()
 
 
 func _on_cue_rule_selected(allow_custom: bool) -> void:
@@ -555,7 +644,18 @@ func _on_cue_rule_selected(allow_custom: bool) -> void:
 	if _in_room and _is_host:
 		if _has_guest:
 			set_rules_synced(false)
-		lobby_rules_changed.emit(_starter_policy, _aim_assist_mode, _allow_top_down, _table_model_id, _allow_custom_cue)
+		_emit_lobby_rules_changed()
+
+
+func _on_race_to_selected(race_val: int) -> void:
+	_race_to = _normalize_race_to(race_val)
+	_refresh_rule_buttons()
+	_refresh_room_race_pill()
+	_refresh_readonly_rules_label()
+	if _in_room and _is_host:
+		if _has_guest:
+			set_rules_synced(false)
+		_emit_lobby_rules_changed()
 
 
 func _refresh_rule_buttons() -> void:
@@ -591,6 +691,32 @@ func _refresh_rule_buttons() -> void:
 	for cue_key in _room_cue_btns.keys():
 		var btn: Button = _room_cue_btns[cue_key]
 		_style_cyan_toggle_button(btn, bool(cue_key) == _allow_custom_cue, true)
+	for r_key in _browse_race_btns.keys():
+		var btn: Button = _browse_race_btns[r_key]
+		_style_toggle_button(btn, int(r_key) == _race_to, true)
+	for r_key in _room_race_btns.keys():
+		var btn: Button = _room_race_btns[r_key]
+		_style_toggle_button(btn, int(r_key) == _race_to, true)
+
+
+func _refresh_room_race_pill() -> void:
+	if _rv_race_pill_lbl != null:
+		_rv_race_pill_lbl.text = _format_race_guest_label(_race_to, _alternate_break)
+		_rv_race_pill_lbl.add_theme_color_override("font_color", GOLD_ACCENT if _race_to > 1 else Color(0.56, 0.94, 1.0))
+	if _rv_race_pill_panel != null:
+		var st := _rv_race_pill_panel.get_theme_stylebox("panel") as StyleBoxFlat
+		if st != null:
+			st.bg_color = Color(0.20, 0.145, 0.04, 0.94) if _race_to > 1 else Color(0.055, 0.14, 0.19, 0.92)
+			st.border_color = GOLD_ACCENT if _race_to > 1 else Color(0.28, 0.82, 0.98, 0.72)
+
+
+func _refresh_readonly_rules_label() -> void:
+	if _rv_starter_readonly_lbl != null:
+		_rv_starter_readonly_lbl.text = "本局规则（进局锁定）：%s  ·  %s  ·  %s" % [
+			_format_race_guest_label(_race_to, _alternate_break),
+			_starter_policy_label(_starter_policy),
+			_format_room_rules_full(_aim_assist_mode, _allow_top_down, _table_model_id, _allow_custom_cue),
+		]
 
 
 func _on_create_room_pressed() -> void:
@@ -601,6 +727,10 @@ func _on_create_room_pressed() -> void:
 	if room.is_empty():
 		room = "%s的球房" % nick
 	create_room_requested.emit(nick, room, _starter_policy, _aim_assist_mode, _allow_top_down, _table_model_id, _allow_custom_cue)
+	var cfg := _build_rules_v4_dict()
+	cfg["nickname"] = nick
+	cfg["room_name"] = room
+	create_room_v4_requested.emit(cfg)
 
 
 func _on_direct_join_pressed() -> void:
@@ -745,14 +875,15 @@ func _build_room_item_card(room: Dictionary) -> PanelContainer:
 	var allow_top_down := bool(room.get("allow_top_down", true))
 	var table_model_id := _normalize_table_model_id(str(room.get("table_model_id", room.get("table_id", EquipmentCatalog.DEFAULT_TABLE_ID))))
 	var allow_custom_cue := bool(room.get("allow_custom_cue", true))
+	var room_race_to := _normalize_race_to(int(room.get("race_to", 1)))
 	var is_hardcore := (aim_assist_mode == "pro_none" or not allow_top_down or table_model_id == "vintage_nap")
-	var rules_col := GOLD_ACCENT if (is_hardcore and not in_match) else (Color(0.46, 0.88, 0.98) if not in_match else Color(0.48, 0.54, 0.60))
+	var rules_col := GOLD_ACCENT if ((is_hardcore or room_race_to > 1) and not in_match) else (Color(0.46, 0.88, 0.98) if not in_match else Color(0.48, 0.54, 0.60))
 	var rules_lbl := _make_label(
-		"规则：%s" % _format_room_rules_full(aim_assist_mode, allow_top_down, table_model_id, allow_custom_cue),
+		"规则：%s" % _format_room_rules_full(aim_assist_mode, allow_top_down, table_model_id, allow_custom_cue, room_race_to),
 		12,
 		rules_col
 	)
-	rules_lbl.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
+	rules_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	info_v.add_child(rules_lbl)
 
 	var join_btn := _make_base_button("▶ 加入", 14)
@@ -988,6 +1119,21 @@ func _build_browse_view() -> void:
 		cue_row.add_child(btn)
 		_browse_cue_btns[cue_allow] = btn
 
+	form_v.add_child(_make_label("赛制（进局锁定）", 12, Color(0.76, 0.88, 0.96)))
+	var race_row := HBoxContainer.new()
+	race_row.add_theme_constant_override("separation", 5)
+	form_v.add_child(race_row)
+	for opt in RACE_TO_OPTIONS:
+		var r_val: int = int(opt[0])
+		var r_lbl: String = str(opt[1])
+		var btn := _make_base_button(r_lbl, 12)
+		btn.custom_minimum_size = Vector2(0, 30)
+		btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		var cap_r := r_val
+		btn.pressed.connect(func() -> void: _on_race_to_selected(cap_r))
+		race_row.add_child(btn)
+		_browse_race_btns[r_val] = btn
+
 	var create_hint := _make_label(
 		"创建后自动局域网广播 · 进局后规则锁定不可改",
 		11,
@@ -1078,9 +1224,24 @@ func _build_room_view() -> void:
 	bv.add_theme_constant_override("separation", 5)
 	banner.add_child(bv)
 
+	var rv_title_row := HBoxContainer.new()
+	rv_title_row.alignment = BoxContainer.ALIGNMENT_CENTER
+	rv_title_row.add_theme_constant_override("separation", 10)
+	bv.add_child(rv_title_row)
+
 	_rv_room_name_lbl = _make_label("球友的球房", 20, Color(0.98, 0.99, 1.0))
-	_rv_room_name_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	bv.add_child(_rv_room_name_lbl)
+	rv_title_row.add_child(_rv_room_name_lbl)
+
+	_rv_race_pill_panel = _make_section_card(Color(0.055, 0.14, 0.19, 0.92), Color(0.28, 0.82, 0.98, 0.72), 12, 4)
+	var rp_st := _rv_race_pill_panel.get_theme_stylebox("panel") as StyleBoxFlat
+	if rp_st != null:
+		rp_st.content_margin_left = 10
+		rp_st.content_margin_right = 10
+		rp_st.content_margin_top = 2
+		rp_st.content_margin_bottom = 2
+	_rv_race_pill_lbl = _make_label("单局决胜", 12, Color(0.56, 0.94, 1.0))
+	_rv_race_pill_panel.add_child(_rv_race_pill_lbl)
+	rv_title_row.add_child(_rv_race_pill_panel)
 
 	_rv_addr_lbl = _make_label("房主地址：192.168.1.100 : 19848", 22, Color(0.42, 0.94, 1.0))
 	_rv_addr_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
@@ -1151,7 +1312,7 @@ func _build_room_view() -> void:
 	policy_card.add_child(policy_holder)
 
 	_rv_rules_edit_box = VBoxContainer.new()
-	_rv_rules_edit_box.add_theme_constant_override("separation", 8)
+	_rv_rules_edit_box.add_theme_constant_override("separation", 5)
 	policy_holder.add_child(_rv_rules_edit_box)
 
 	_rv_starter_edit_row = HBoxContainer.new()
@@ -1164,7 +1325,7 @@ func _build_room_view() -> void:
 		var p_key: String = opt[0]
 		var p_lbl: String = opt[1]
 		var btn := _make_base_button(p_lbl, 13)
-		btn.custom_minimum_size = Vector2(98, 34)
+		btn.custom_minimum_size = Vector2(98, 30)
 		var cap_key := p_key
 		btn.pressed.connect(func() -> void: _on_starter_selected(cap_key))
 		_rv_starter_edit_row.add_child(btn)
@@ -1179,7 +1340,7 @@ func _build_room_view() -> void:
 		var td_val: bool = bool(opt[0])
 		var td_lbl: String = opt[1]
 		var btn := _make_base_button(td_lbl, 13)
-		btn.custom_minimum_size = Vector2(88, 34)
+		btn.custom_minimum_size = Vector2(88, 30)
 		var cap_td := td_val
 		btn.pressed.connect(func() -> void: _on_topdown_selected(cap_td))
 		_rv_starter_edit_row.add_child(btn)
@@ -1195,7 +1356,7 @@ func _build_room_view() -> void:
 		var a_mode: String = str(opt[0])
 		var a_lbl: String = str(opt[1])
 		var btn := _make_base_button(a_lbl, 12)
-		btn.custom_minimum_size = Vector2(124, 32)
+		btn.custom_minimum_size = Vector2(124, 30)
 		var cap_mode := a_mode
 		btn.pressed.connect(func() -> void: _on_assist_selected(cap_mode))
 		assist_edit_row.add_child(btn)
@@ -1211,7 +1372,7 @@ func _build_room_view() -> void:
 		var t_id: String = str(opt[0])
 		var t_lbl: String = str(opt[1])
 		var btn := _make_base_button(t_lbl, 12)
-		btn.custom_minimum_size = Vector2(110, 32)
+		btn.custom_minimum_size = Vector2(110, 30)
 		var cap_tid := t_id
 		btn.pressed.connect(func() -> void: _on_table_model_selected(cap_tid))
 		table_edit_row.add_child(btn)
@@ -1226,11 +1387,27 @@ func _build_room_view() -> void:
 		var cue_allow: bool = bool(opt[0])
 		var cue_lbl: String = str(opt[1])
 		var btn := _make_base_button(cue_lbl, 12)
-		btn.custom_minimum_size = Vector2(88, 32)
+		btn.custom_minimum_size = Vector2(88, 30)
 		var cap_cue := cue_allow
 		btn.pressed.connect(func() -> void: _on_cue_rule_selected(cap_cue))
 		table_edit_row.add_child(btn)
 		_room_cue_btns[cue_allow] = btn
+
+	var race_edit_row := HBoxContainer.new()
+	race_edit_row.alignment = BoxContainer.ALIGNMENT_CENTER
+	race_edit_row.add_theme_constant_override("separation", 8)
+	_rv_rules_edit_box.add_child(race_edit_row)
+
+	race_edit_row.add_child(_make_label("赛制（进局锁定）：", 13, Color(0.82, 0.92, 0.98)))
+	for opt in ROOM_RACE_TO_OPTIONS:
+		var r_val: int = int(opt[0])
+		var r_lbl: String = str(opt[1])
+		var btn := _make_base_button(r_lbl, 12)
+		btn.custom_minimum_size = Vector2(84, 30)
+		var cap_r := r_val
+		btn.pressed.connect(func() -> void: _on_race_to_selected(cap_r))
+		race_edit_row.add_child(btn)
+		_room_race_btns[r_val] = btn
 
 	_rv_starter_readonly_lbl = _make_label("本局规则（进局锁定）：房主先开  ·  实战短线 · 允许俯视", 15, GOLD_ACCENT)
 	_rv_starter_readonly_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
@@ -1364,12 +1541,35 @@ func _cue_rule_label(allow_custom_cue: bool) -> String:
 	return "自由配杆" if allow_custom_cue else "统一标准杆"
 
 
-func _format_room_rules_full(aim_mode: String, allow_top_down: bool, table_model_id: String, allow_custom_cue: bool) -> String:
-	return "%s · %s · %s" % [
+func _normalize_race_to(val: int) -> int:
+	match val:
+		1, 2, 3, 5:
+			return val
+		_:
+			return 1
+
+
+func _format_race_label(race_to: int) -> String:
+	var r := _normalize_race_to(race_to)
+	return "单局" if r <= 1 else ("抢%d局" % r)
+
+
+func _format_race_guest_label(race_to: int, alternate_break: bool) -> String:
+	var r := _normalize_race_to(race_to)
+	if r <= 1:
+		return "单局决胜"
+	return ("抢 %d 局 · 交替开球" % r) if alternate_break else ("抢 %d 局 · 固定开球" % r)
+
+
+func _format_room_rules_full(aim_mode: String, allow_top_down: bool, table_model_id: String, allow_custom_cue: bool, race_to: int = -1) -> String:
+	var base := "%s · %s · %s" % [
 		_format_room_rules_short(aim_mode, allow_top_down),
 		_table_model_label(table_model_id),
 		_cue_rule_label(allow_custom_cue),
 	]
+	if race_to >= 1:
+		return "%s · %s" % [_format_race_label(race_to), base]
+	return base
 
 
 func _make_section_card(bg_col: Color, border_col: Color, radius: int, pad: int) -> PanelContainer:

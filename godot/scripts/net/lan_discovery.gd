@@ -94,11 +94,26 @@ func _send_beacon() -> void:
 	if table_id.is_empty():
 		table_id = LanProtocol.DEFAULT_TABLE_MODEL
 	var allow_custom_cue := bool(_adv_room_info.get("allow_custom_cue", true))
+	var race_to := LanProtocol.validate_network_race_to(_adv_room_info.get("race_to", LanProtocol.DEFAULT_RACE_TO))
+	if race_to < 0:
+		race_to = LanProtocol.DEFAULT_RACE_TO
+	var alt_break_var: Variant = _adv_room_info.get("alternate_break", true)
+	var alternate_break := bool(alt_break_var) if typeof(alt_break_var) == TYPE_BOOL else true
 	var phys_rev := str(_adv_room_info.get("physics_revision", LanProtocol.PHYSICS_REVISION))
 	var schema_ver := int(_adv_room_info.get("rules_schema_version", LanProtocol.RULES_SCHEMA_VERSION))
 	var raw_caps_var: Variant = _adv_room_info.get("required_capabilities", LanProtocol.SUPPORTED_CAPABILITIES)
 	var req_caps: Array = raw_caps_var if raw_caps_var is Array else LanProtocol.SUPPORTED_CAPABILITIES
-	var canonical := LanProtocol.build_canonical_rules(aim_mode, allow_td, phys_rev, schema_ver, req_caps, table_id, allow_custom_cue)
+	var canonical := LanProtocol.build_canonical_rules(
+		aim_mode,
+		allow_td,
+		phys_rev,
+		schema_ver,
+		req_caps,
+		table_id,
+		allow_custom_cue,
+		race_to,
+		alternate_break
+	)
 	var profile_hash := str(_adv_room_info.get("profile_hash", ""))
 	if profile_hash.is_empty():
 		profile_hash = LanProtocol.compute_profile_hash(canonical)
@@ -121,6 +136,8 @@ func _send_beacon() -> void:
 		"allow_top_down": canonical["allow_top_down"],
 		"table_model_id": canonical["table_model_id"],
 		"allow_custom_cue": canonical["allow_custom_cue"],
+		"race_to": canonical["race_to"],
+		"alternate_break": canonical["alternate_break"],
 		"profile_hash": profile_hash,
 	}
 	var bytes := JSON.stringify(beacon).to_utf8_buffer()
@@ -306,6 +323,8 @@ func poll(delta: float) -> void:
 				"allow_top_down": bool(canonical_rules["allow_top_down"]),
 				"table_model_id": str(canonical_rules["table_model_id"]),
 				"allow_custom_cue": bool(canonical_rules["allow_custom_cue"]),
+				"race_to": int(canonical_rules["race_to"]),
+				"alternate_break": bool(canonical_rules["alternate_break"]),
 				"profile_hash": validated_hash,
 				"last_seen_ms": now_ms,
 			}
@@ -349,4 +368,6 @@ static func _room_fields_changed(a: Dictionary, b: Dictionary) -> bool:
 		or bool(a.get("allow_top_down", true)) != bool(b.get("allow_top_down", true))
 		or str(a.get("table_model_id", "")) != str(b.get("table_model_id", ""))
 		or bool(a.get("allow_custom_cue", true)) != bool(b.get("allow_custom_cue", true))
+		or int(a.get("race_to", LanProtocol.DEFAULT_RACE_TO)) != int(b.get("race_to", LanProtocol.DEFAULT_RACE_TO))
+		or bool(a.get("alternate_break", true)) != bool(b.get("alternate_break", true))
 	)

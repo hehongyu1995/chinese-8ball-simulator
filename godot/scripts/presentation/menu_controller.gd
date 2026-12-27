@@ -18,6 +18,7 @@ signal ghost_retry_failed_in_practice_requested()
 signal ghost_rematch_requested()
 signal best_shot_replay_requested()
 signal open_lan_lobby_requested()
+signal pvp_frame_ready_requested()
 signal pvp_rematch_requested()
 signal open_stage_select_requested()
 signal back_to_main_menu_requested()
@@ -103,6 +104,9 @@ var _fres_badge_lbl: Label = null
 var _fres_next_lbl: Label = null
 var _fres_next_btn: Button = null
 var _fres_retry_miss_btn: Button = null
+var _fres_exit_btn: Button = null
+var _fres_is_pvp: bool = false
+var _fres_next_frame_num: int = 2
 
 var _gfres_title_lbl: Label = null
 var _gfres_score_lbl: Label = null
@@ -267,6 +271,19 @@ static func get_all_static_ui_strings() -> Array[String]:
 		"本次挑战未通关",
 		"▶ 练习模式重练失败局",
 		"再来一场",
+		"离开房间",
+		"结束返回菜单",
+		"对手赢下本局",
+		"◆ 本局拿下！",
+		"第 2 局将由 对手 开球",
+		"▶ 准备进入第 2 局",
+		"点击「准备进入第 2 局」，双方就绪后自动开球",
+		"★ 双方已就绪，正在开球…",
+		"★ 双方已就绪，第 2 局马上开球…",
+		"✓ 已准备（等待对手…）",
+		"你已准备第 2 局，等待对手播放完毕并准备…",
+		"▶ 对手已就绪 · 进入第 2 局",
+		"对手已准备就绪，等你点击进入第 2 局！",
 	]
 
 
@@ -579,21 +596,37 @@ func show_match_result(match_snapshot: Dictionary, pve_stats: Dictionary) -> voi
 
 func show_frame_result_modal(info: Dictionary) -> void:
 	hide_all()
+	var is_pvp := bool(info.get("is_pvp", false))
+	_fres_is_pvp = is_pvp
 	var player_won := bool(info.get("player_won", false))
-	if info.has("winner_side"):
-		player_won = (int(info.get("winner_side", -1)) == MatchMode.Side.PLAYER)
-	var win_reason := str(info.get("win_reason", info.get("reason", "")))
 	var p_frames := int(info.get("player_frames", 0))
 	var a_frames := int(info.get("ai_frames", 0))
+	if is_pvp:
+		var local_side := int(info.get("local_side", 0))
+		if info.has("winner_side"):
+			player_won = (int(info.get("winner_side", -1)) == local_side)
+		if info.has("local_frames"):
+			p_frames = int(info.get("local_frames", p_frames))
+		elif local_side == 1 and info.has("ai_frames"):
+			var tmp_f := p_frames
+			p_frames = a_frames
+			a_frames = tmp_f
+		if info.has("remote_frames"):
+			a_frames = int(info.get("remote_frames", a_frames))
+	elif info.has("winner_side"):
+		player_won = (int(info.get("winner_side", -1)) == MatchMode.Side.PLAYER)
+	var win_reason := str(info.get("win_reason", info.get("reason", "")))
 	var race_to := maxi(1, int(info.get("race_to", 2)))
 	var next_frame_num := int(info.get("next_frame", p_frames + a_frames + 1))
+	_fres_next_frame_num = next_frame_num
 	var opp_name := str(info.get("opponent_name", "对手")).strip_edges()
 	if opp_name.is_empty():
 		opp_name = "对手"
 	var next_breaker := str(info.get("next_breaker_name", "")).strip_edges()
 	if next_breaker.is_empty():
 		var nb_side := int(info.get("next_breaker_side", 0))
-		next_breaker = "你" if nb_side == MatchMode.Side.PLAYER else opp_name
+		var my_side := int(info.get("local_side", MatchMode.Side.PLAYER)) if is_pvp else MatchMode.Side.PLAYER
+		next_breaker = "你" if nb_side == my_side else opp_name
 
 	if _fres_title_lbl != null:
 		_fres_title_lbl.text = "◆ 本局拿下！" if player_won else "对手赢下本局"
@@ -614,17 +647,101 @@ func show_frame_result_modal(info: Dictionary) -> void:
 		_fres_badge_lbl.text = badge_txt
 		_fres_badge_lbl.visible = not badge_txt.is_empty()
 
-	if _fres_next_lbl != null:
-		_fres_next_lbl.text = "第 %d 局将由 %s 开球" % [next_frame_num, next_breaker]
-	if _fres_next_btn != null:
-		_fres_next_btn.text = "▶ 进入第 %d 局" % next_frame_num
-	if _fres_retry_miss_btn != null:
-		var has_miss := bool(info.get("has_critical_miss", false))
-		_fres_retry_miss_btn.disabled = not has_miss
-		_fres_retry_miss_btn.add_theme_color_override("font_color", Color(0.98, 0.94, 0.80) if has_miss else Color(0.50, 0.56, 0.62))
+	if is_pvp:
+		if _fres_retry_miss_btn != null:
+			_fres_retry_miss_btn.visible = false
+		if _fres_exit_btn != null:
+			_fres_exit_btn.text = "离开房间"
+		if _fres_next_btn != null:
+			_fres_next_btn.custom_minimum_size = Vector2(238, 40)
+		update_pvp_frame_ready(
+			bool(info.get("local_ready", false)),
+			bool(info.get("peer_ready", false)),
+			next_frame_num
+		)
+	else:
+		if _fres_retry_miss_btn != null:
+			_fres_retry_miss_btn.visible = true
+			var has_miss := bool(info.get("has_critical_miss", false))
+			_fres_retry_miss_btn.disabled = not has_miss
+			_fres_retry_miss_btn.add_theme_color_override("font_color", Color(0.98, 0.94, 0.80) if has_miss else Color(0.50, 0.56, 0.62))
+		if _fres_exit_btn != null:
+			_fres_exit_btn.text = "结束返回菜单"
+		if _fres_next_lbl != null:
+			_fres_next_lbl.text = "第 %d 局将由 %s 开球" % [next_frame_num, next_breaker]
+			_fres_next_lbl.add_theme_color_override("font_color", Color(0.68, 0.92, 1.0))
+		if _fres_next_btn != null:
+			_fres_next_btn.custom_minimum_size = Vector2(156, 40)
+			_fres_next_btn.text = "▶ 进入第 %d 局" % next_frame_num
+			_fres_next_btn.disabled = false
+			_apply_accent_button_style(_fres_next_btn, Color(0.14, 0.58, 0.42), false, Color(0.46, 0.86, 0.72))
 
 	if _frame_result_view != null:
 		_frame_result_view.visible = true
+
+
+func update_pvp_frame_ready(local_ready: bool, peer_ready: bool, next_frame: int = 2) -> void:
+	var use_next := maxi(2, next_frame)
+	_fres_next_frame_num = use_next
+	var btn_text := "▶ 准备进入第 %d 局" % use_next
+	var btn_col := Color(0.10, 0.56, 0.46)
+	var border_col := btn_col.lightened(0.34)
+	var btn_dis := false
+	var status_text := "点击「准备进入第 %d 局」，双方就绪后自动开球" % use_next
+	var status_col := Color(0.68, 0.92, 1.0)
+
+	if local_ready and peer_ready:
+		btn_text = "★ 双方已就绪，正在开球…"
+		btn_col = Color(0.12, 0.52, 0.42)
+		border_col = Color(0.38, 0.96, 0.74)
+		btn_dis = true
+		status_text = "★ 双方已就绪，第 %d 局马上开球…" % use_next
+		status_col = Color(0.38, 0.96, 0.74)
+	elif local_ready and not peer_ready:
+		btn_text = "✓ 已准备（等待对手…）"
+		btn_col = Color(0.18, 0.30, 0.38)
+		border_col = btn_col.lightened(0.18)
+		btn_dis = true
+		status_text = "你已准备第 %d 局，等待对手播放完毕并准备…" % use_next
+		status_col = Color(1.0, 0.84, 0.32)
+	elif not local_ready and peer_ready:
+		btn_text = "▶ 对手已就绪 · 进入第 %d 局" % use_next
+		btn_col = Color(0.20, 0.60, 0.34)
+		border_col = Color(1.0, 0.84, 0.30)
+		btn_dis = false
+		status_text = "对手已准备就绪，等你点击进入第 %d 局！" % use_next
+		status_col = Color(0.38, 0.96, 0.74)
+
+	if _fres_next_btn != null:
+		_fres_next_btn.text = btn_text
+		_fres_next_btn.disabled = btn_dis
+		_apply_accent_button_style(_fres_next_btn, btn_col, btn_dis, border_col)
+	if _fres_next_lbl != null:
+		_fres_next_lbl.text = status_text
+		_fres_next_lbl.add_theme_color_override("font_color", status_col)
+
+
+func _apply_accent_button_style(btn: Button, base_col: Color, is_disabled: bool, border_col: Color) -> void:
+	var normal := StyleBoxFlat.new()
+	normal.bg_color = base_col
+	normal.border_color = border_col
+	normal.set_border_width_all(2 if (border_col.r > 0.85 and border_col.g > 0.75 and not is_disabled) else 1)
+	normal.set_corner_radius_all(8)
+	normal.content_margin_left = 14
+	normal.content_margin_right = 14
+	normal.content_margin_top = 8
+	normal.content_margin_bottom = 8
+	btn.add_theme_stylebox_override("normal", normal)
+	btn.add_theme_stylebox_override("disabled", normal)
+	var hover := normal.duplicate() as StyleBoxFlat
+	hover.bg_color = base_col if is_disabled else base_col.lightened(0.12)
+	btn.add_theme_stylebox_override("hover", hover)
+	btn.add_theme_stylebox_override("pressed", hover)
+	var fcol := Color(0.76, 0.86, 0.92) if is_disabled else Color(0.98, 0.99, 1.0)
+	btn.add_theme_color_override("font_color", fcol)
+	btn.add_theme_color_override("font_hover_color", fcol)
+	btn.add_theme_color_override("font_pressed_color", fcol)
+	btn.add_theme_color_override("font_disabled_color", fcol)
 
 
 func _populate_mres_extras(match_snapshot: Dictionary) -> void:
@@ -1744,6 +1861,7 @@ func _build_frame_result_modal() -> void:
 
 	_fres_next_lbl = _make_label("第 2 局将由 对手 开球", 14, Color(0.68, 0.92, 1.0))
 	_fres_next_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_fres_next_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	vbox.add_child(_fres_next_lbl)
 
 	var btn_row := HBoxContainer.new()
@@ -1752,7 +1870,10 @@ func _build_frame_result_modal() -> void:
 	vbox.add_child(btn_row)
 
 	_fres_next_btn = _make_accent_button("▶ 进入第 2 局", Color(0.14, 0.58, 0.42), func() -> void:
-		next_frame_requested.emit()
+		if _fres_is_pvp:
+			pvp_frame_ready_requested.emit()
+		else:
+			next_frame_requested.emit()
 	)
 	_fres_next_btn.custom_minimum_size = Vector2(156, 40)
 	btn_row.add_child(_fres_next_btn)
@@ -1763,11 +1884,11 @@ func _build_frame_result_modal() -> void:
 	_fres_retry_miss_btn.custom_minimum_size = Vector2(152, 40)
 	btn_row.add_child(_fres_retry_miss_btn)
 
-	var exit_btn := _make_std_button("结束返回菜单", func() -> void:
+	_fres_exit_btn = _make_std_button("结束返回菜单", func() -> void:
 		back_to_main_menu_requested.emit()
 	)
-	exit_btn.custom_minimum_size = Vector2(126, 40)
-	btn_row.add_child(exit_btn)
+	_fres_exit_btn.custom_minimum_size = Vector2(126, 40)
+	btn_row.add_child(_fres_exit_btn)
 
 
 func _build_ghost_frame_result_modal() -> void:
