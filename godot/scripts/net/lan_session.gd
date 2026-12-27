@@ -44,6 +44,8 @@ var state: int = State.IDLE
 var role: int = Role.NONE
 var local_name: String = "台球手"
 var peer_name: String = ""
+var local_player_title: String = ""
+var remote_player_title: String = ""
 var room_name: String = ""
 var room_id: String = ""
 var starter_policy: String = "host"
@@ -123,6 +125,19 @@ func is_connected_to_peer() -> bool:
 
 func get_local_side() -> int:
 	return 1 if role == Role.GUEST else 0
+
+
+func set_local_player_title(title: String) -> void:
+	local_player_title = LanProtocol.sanitize_player_title(title)
+
+
+func get_peer_display_badge(fallback_name: String = "对手") -> String:
+	var base := peer_name.strip_edges()
+	if base.is_empty():
+		base = fallback_name
+	if remote_player_title.is_empty():
+		return base
+	return "%s · 「%s」" % [base, remote_player_title]
 
 
 func set_discovery_extra_targets(targets: Array[String]) -> void:
@@ -217,6 +232,7 @@ func host_room(
 	host_port = bound_port
 	host_ip = LanProtocol.get_primary_lan_ip()
 	peer_name = ""
+	remote_player_title = ""
 	rtt_ms = 0
 	local_rematch_ready = false
 	peer_rematch_ready = false
@@ -269,6 +285,7 @@ func join_room(ip: String, port: int, p_guest_name: String) -> bool:
 	host_ip = clean_ip
 	host_port = port
 	peer_name = ""
+	remote_player_title = ""
 	room_name = ""
 	room_id = ""
 	rtt_ms = 0
@@ -303,6 +320,7 @@ func leave_room(send_bye: bool = true) -> void:
 
 	role = Role.NONE
 	peer_name = ""
+	remote_player_title = ""
 	room_name = ""
 	room_id = ""
 	aim_assist_mode = "geometric_pro"
@@ -609,14 +627,7 @@ func _poll_guest(dt: float) -> void:
 				_peer.set_no_delay(true)
 				_hello_sent = true
 				_last_rx_sec = _clock_sec
-				_send_frame("hello", {
-					"proto": LanProtocol.PROTOCOL_VERSION,
-					"protocol_version": LanProtocol.PROTOCOL_VERSION,
-					"name": local_name,
-					"physics_revision": LanProtocol.PHYSICS_REVISION,
-					"rules_schema_version": LanProtocol.RULES_SCHEMA_VERSION,
-					"supported_capabilities": LanProtocol.SUPPORTED_CAPABILITIES.duplicate(),
-				})
+				_send_frame("hello", LanProtocol.make_hello(local_name, local_player_title))
 			_pump_incoming_data()
 			if _peer == null or state != State.CONNECTING:
 				return
@@ -750,6 +761,7 @@ func _handle_frame(msg_type: String, p: Dictionary) -> void:
 
 			_peer_handshake_done = true
 			peer_name = LanProtocol.sanitize_nickname(str(p.get("name", "")), "对手", 12)
+			remote_player_title = LanProtocol.sanitize_player_title(p.get("player_title", ""))
 			local_rematch_ready = false
 			peer_rematch_ready = false
 			peer_rules_confirmed = false
@@ -764,6 +776,7 @@ func _handle_frame(msg_type: String, p: Dictionary) -> void:
 				"room_id": room_id,
 				"room_name": room_name,
 				"host_name": local_name,
+				"player_title": local_player_title,
 				"starter_policy": starter_policy,
 				"rules": host_rules,
 				"profile_hash": profile_hash,
@@ -804,6 +817,7 @@ func _handle_frame(msg_type: String, p: Dictionary) -> void:
 			room_id = str(p.get("room_id", ""))
 			room_name = LanProtocol.sanitize_nickname(str(p.get("room_name", "")), "中式八球房", 24)
 			peer_name = LanProtocol.sanitize_nickname(str(p.get("host_name", "")), "房主", 12)
+			remote_player_title = LanProtocol.sanitize_player_title(p.get("player_title", ""))
 			starter_policy = _normalize_starter_policy(str(p.get("starter_policy", "host")))
 			local_rematch_ready = false
 			peer_rematch_ready = false
@@ -1167,6 +1181,7 @@ func _build_lobby_config_payload() -> Dictionary:
 		"allow_custom_cue": allow_custom_cue,
 		"room_name": room_name,
 		"host_name": local_name if is_host() else peer_name,
+		"host_title": local_player_title if is_host() else remote_player_title,
 	}
 
 

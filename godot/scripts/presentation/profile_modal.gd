@@ -2,12 +2,14 @@ class_name ProfileModal
 extends CanvasLayer
 
 ## Dark-glass responsive Player Profile Modal ("个人球手档案").
-## Two tabs in v1.3b-1 (reserving a clean slot for v1.3b-2 weak-spot drill tab):
-##   Tab 0: Rank & Honors (L1-L5 badge, promotion checklist, 6 honor badges, title pills)
-##   Tab 1: Career Stats & 3x3 Shot Callout Codex (9 skill shot medals)
+## Three tabs in v1.3b-2:
+##   Tab 0: Rank & Honors (L1-L5/L6 badge, promotion checklist, 6 honor badges, title pills)
+##   Tab 1: Career Stats (4x2 KPIs incl. Ghost) & 3x3 Shot Callout Codex (9 skill shot medals)
+##   Tab 2: Weak-Spot Drills (causal miss ranking + one-click drill launch)
 ## Strictly zero Emoji; uses only bundled NotoSansSC safe symbols.
 
 signal title_selected(title_text: String)
+signal weakness_drill_requested(archetype_id: String, drill_cfg: Dictionary)
 signal closed()
 
 const GOLD_ACCENT := Color(1.0, 0.82, 0.30)
@@ -20,6 +22,40 @@ const MUTED_FG := Color(0.56, 0.66, 0.76)
 const TAB_LABELS: Array[String] = [
 	"◆ 段位与荣誉",
 	"◆ 生涯统计与神球图鉴",
+	"◆ 弱点专项练",
+]
+
+const STARTER_WEAKNESS_DRILLS: Array[Dictionary] = [
+	{
+		"archetype_id": "long_straight",
+		"title": "远台直球",
+		"desc": "远距离母球到目标球直线击打稳定度",
+		"drill_title": "远台直球定位练",
+		"coaching_tip": "出杆前锁定进球中心点，收紧手腕避免远台偏摆",
+		"count": 0,
+		"ratio": 0.0,
+		"is_starter": true,
+	},
+	{
+		"archetype_id": "thin_cut",
+		"title": "大角度薄切",
+		"desc": "厚薄度判断与薄切假想球点控制",
+		"drill_title": "薄切进球线专项练",
+		"coaching_tip": "先找目标球进袋延长线，再倒推母球碰撞球心位置",
+		"count": 0,
+		"ratio": 0.0,
+		"is_starter": true,
+	},
+	{
+		"archetype_id": "side_spin_squirt",
+		"title": "加塞让点",
+		"desc": "强左右塞母球前段偏移与吃库走位修正",
+		"drill_title": "加塞让点补偿练",
+		"coaching_tip": "发力越大让点越明显，先用中力体会当前球杆的偏移量",
+		"count": 0,
+		"ratio": 0.0,
+		"is_starter": true,
+	},
 ]
 
 const FALLBACK_CALLOUT_METAS: Array = [
@@ -52,6 +88,10 @@ var _titles_flow: HFlowContainer = null
 var _stats_page: Control = null
 var _kpi_grid: GridContainer = null
 var _codex_grid: GridContainer = null
+
+var _weakness_page: Control = null
+var _weakness_banner_lbl: Label = null
+var _weakness_list: VBoxContainer = null
 
 var _profile_data: Dictionary = {}
 var _equipped_title: String = "初入球房"
@@ -103,6 +143,8 @@ func select_tab(idx: int) -> void:
 			_rank_page.visible = (_active_tab == 0)
 		if _stats_page != null:
 			_stats_page.visible = (_active_tab == 1)
+		if _weakness_page != null:
+			_weakness_page.visible = (_active_tab == 2)
 
 
 static func get_all_static_ui_strings() -> Array[String]:
@@ -111,6 +153,7 @@ static func get_all_static_ui_strings() -> Array[String]:
 		"关闭 (Esc)",
 		"◆ 段位与荣誉",
 		"◆ 生涯统计与神球图鉴",
+		"◆ 弱点专项练",
 		"晋级下一段位条件",
 		"晋级下一段位条件（满足任一即可）",
 		"当前段位状态",
@@ -127,6 +170,11 @@ static func get_all_static_ui_strings() -> Array[String]:
 		"踢馆进度",
 		"学院大师金章",
 		"沙盒掌握球数",
+		"幽灵最高认证",
+		"每日首战连胜",
+		"抢 3 正式认证",
+		"累计通关",
+		"未认证",
 		"◆ 神球图鉴 (9 类)",
 		"未发现",
 		"已发现",
@@ -147,10 +195,21 @@ static func get_all_static_ui_strings() -> Array[String]:
 		"球房踢馆通关至少 3 站",
 		"点亮 6 类神球图鉴",
 		"球房踢馆全通 5 站",
+		"◆ 根据你在实战与幽灵挑战中的因果失误统计自动排序，点击「专项练习」一键进入对应球阵演练。",
+		"◎ 暂无足够失误样本，先为你推荐 3 项基础核心专项练！",
+		"◆ 已根据你的近期失误样本按占比从高到低自动排序",
+		"▶ 专项练习",
+		"基础",
+		"失误占比",
 	]
 	for item in FALLBACK_CALLOUT_METAS:
 		strings.append(str(item["name"]))
 		strings.append(str(item["desc"]))
+	for drill in STARTER_WEAKNESS_DRILLS:
+		strings.append(str(drill["title"]))
+		strings.append(str(drill["desc"]))
+		strings.append(str(drill["drill_title"]))
+		strings.append(str(drill["coaching_tip"]))
 	return strings
 
 
@@ -230,7 +289,7 @@ func _build_ui() -> void:
 	close_btn.pressed.connect(close_modal)
 	hdr.add_child(close_btn)
 
-	# 2 Tabs (cleanly extensible for v1.3b-2 weak-spot drill tab)
+	# 3 Tabs (Rank, Stats+Codex, Weak-Spot Drills)
 	var tab_bar := HBoxContainer.new()
 	tab_bar.add_theme_constant_override("separation", 10)
 	_root_vbox.add_child(tab_bar)
@@ -263,6 +322,7 @@ func _build_ui() -> void:
 
 	_build_rank_page(body_stack)
 	_build_stats_page(body_stack)
+	_build_weakness_page(body_stack)
 
 
 func _build_rank_page(parent: Control) -> void:
@@ -357,10 +417,10 @@ func _build_stats_page(parent: Control) -> void:
 
 	v.add_child(_make_label("◆ 生涯核心数据", 15, CYAN_ACCENT))
 	_kpi_grid = GridContainer.new()
-	_kpi_grid.columns = 3
+	_kpi_grid.columns = 4
 	_kpi_grid.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_kpi_grid.add_theme_constant_override("h_separation", 10)
-	_kpi_grid.add_theme_constant_override("v_separation", 10)
+	_kpi_grid.add_theme_constant_override("v_separation", 8)
 	v.add_child(_kpi_grid)
 
 	v.add_child(_make_label("◆ 神球图鉴 (9 类)", 15, GOLD_ACCENT))
@@ -368,8 +428,47 @@ func _build_stats_page(parent: Control) -> void:
 	_codex_grid.columns = 3
 	_codex_grid.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_codex_grid.add_theme_constant_override("h_separation", 10)
-	_codex_grid.add_theme_constant_override("v_separation", 10)
+	_codex_grid.add_theme_constant_override("v_separation", 8)
 	v.add_child(_codex_grid)
+
+
+func _build_weakness_page(parent: Control) -> void:
+	_weakness_page = ScrollContainer.new()
+	_weakness_page.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	(_weakness_page as ScrollContainer).horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	(_weakness_page as ScrollContainer).vertical_scroll_mode = ScrollContainer.SCROLL_MODE_AUTO
+	parent.add_child(_weakness_page)
+
+	var v := VBoxContainer.new()
+	v.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	v.add_theme_constant_override("separation", 10)
+	_weakness_page.add_child(v)
+
+	var intro := _make_panel(
+		Color(0.042, 0.076, 0.112, 0.92),
+		Color(0.26, 0.86, 1.0, 0.56),
+		10,
+		14,
+		10
+	)
+	v.add_child(intro)
+	var iv := VBoxContainer.new()
+	iv.add_theme_constant_override("separation", 4)
+	intro.add_child(iv)
+	var top_txt := _make_label(
+		"◆ 根据你在实战与幽灵挑战中的因果失误统计自动排序，点击「专项练习」一键进入对应球阵演练。",
+		13,
+		Color(0.88, 0.95, 1.0)
+	)
+	top_txt.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	iv.add_child(top_txt)
+	_weakness_banner_lbl = _make_label("", 12, GOLD_ACCENT)
+	iv.add_child(_weakness_banner_lbl)
+
+	_weakness_list = VBoxContainer.new()
+	_weakness_list.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_weakness_list.add_theme_constant_override("separation", 10)
+	v.add_child(_weakness_list)
 
 
 func _refresh_all() -> void:
@@ -378,11 +477,14 @@ func _refresh_all() -> void:
 	_rebuild_titles()
 	_rebuild_kpis()
 	_rebuild_codex()
+	_rebuild_weakness()
 	_refresh_tabs()
 	if _rank_page != null:
 		_rank_page.visible = (_active_tab == 0)
 	if _stats_page != null:
 		_stats_page.visible = (_active_tab == 1)
+	if _weakness_page != null:
+		_weakness_page.visible = (_active_tab == 2)
 
 
 func _refresh_tabs() -> void:
@@ -593,6 +695,13 @@ func _rebuild_kpis() -> void:
 	var tour_c := int(_profile_data.get("tour_cleared_count", 0))
 	var master_c := int(_profile_data.get("master_clear_count", 0))
 	var sandbox_c := int(_profile_data.get("sandbox_mastered_count", 0))
+	var ghost_sum_var: Variant = _profile_data.get("ghost_summary", {})
+	var ghost_sum: Dictionary = ghost_sum_var as Dictionary if ghost_sum_var is Dictionary else {}
+	var ghost_max_cert := int(ghost_sum.get("max_certified_balls", _profile_data.get("ghost_max_certified", 0)))
+	var daily_streak := int(ghost_sum.get("daily_streak_days", ghost_sum.get("streak_days", _profile_data.get("daily_streak", 0))))
+	var daily_cleared := int(ghost_sum.get("daily_cleared_days", ghost_sum.get("total_cleared_days", _profile_data.get("daily_cleared_days", 0))))
+
+	var ghost_cert_str := ("最高 %d 球" % ghost_max_cert) if ghost_max_cert > 0 else "未认证"
 
 	var kpis: Array = [
 		["进球杆占比", pot_pct_str, "%d / %d 杆" % [pot_shots, total_shots], CYAN_ACCENT],
@@ -601,6 +710,8 @@ func _rebuild_kpis() -> void:
 		["踢馆进度", "%d / 5 站" % tour_c, "球房巡回挑战", GOLD_ACCENT],
 		["学院大师金章", "%d / 15" % master_c, "无物理透视通关", Color(1.0, 0.78, 0.34)],
 		["沙盒掌握球数", "%d 球" % sandbox_c, "自由练球累积", CYAN_ACCENT],
+		["幽灵最高认证", ghost_cert_str, "抢 3 正式认证", OK_ACCENT],
+		["每日首战连胜", "%d 天" % daily_streak, "累计通关 %d 天" % daily_cleared, GOLD_ACCENT],
 	]
 
 	for item in kpis:
@@ -608,16 +719,16 @@ func _rebuild_kpis() -> void:
 			Color(0.046, 0.078, 0.114, 0.92),
 			Color((item[3] as Color).r, (item[3] as Color).g, (item[3] as Color).b, 0.56),
 			10,
-			14,
-			10
+			12,
+			8
 		)
 		card.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 		var v := VBoxContainer.new()
-		v.add_theme_constant_override("separation", 3)
+		v.add_theme_constant_override("separation", 2)
 		card.add_child(v)
-		v.add_child(_make_label(str(item[0]), 12, Color(0.76, 0.86, 0.94)))
-		v.add_child(_make_label(str(item[1]), 22, item[3] as Color))
-		v.add_child(_make_label(str(item[2]), 11, MUTED_FG))
+		v.add_child(_make_label(str(item[0]), 11, Color(0.76, 0.86, 0.94)))
+		v.add_child(_make_label(str(item[1]), 19, item[3] as Color))
+		v.add_child(_make_label(str(item[2]), 10, MUTED_FG))
 		_kpi_grid.add_child(card)
 
 
@@ -695,6 +806,142 @@ func _rebuild_codex() -> void:
 		_codex_grid.add_child(card)
 
 
+func _rebuild_weakness() -> void:
+	if _weakness_list == null:
+		return
+	for ch in _weakness_list.get_children():
+		_weakness_list.remove_child(ch)
+		ch.queue_free()
+
+	var raw_var: Variant = _profile_data.get("weakness_items", [])
+	var items: Array = []
+	var has_samples := false
+	if raw_var is Array:
+		for it in (raw_var as Array):
+			if it is Dictionary:
+				var d := it as Dictionary
+				items.append(d)
+				if int(d.get("count", 0)) > 0:
+					has_samples = true
+
+	var display_items: Array = items
+	if not has_samples:
+		if _weakness_banner_lbl != null:
+			_weakness_banner_lbl.text = "◎ 暂无足够失误样本，先为你推荐 3 项基础核心专项练！"
+			_weakness_banner_lbl.add_theme_color_override("font_color", GOLD_ACCENT)
+		if display_items.is_empty():
+			display_items = STARTER_WEAKNESS_DRILLS.duplicate(true)
+	else:
+		if _weakness_banner_lbl != null:
+			_weakness_banner_lbl.text = "◆ 已根据你的近期失误样本按占比从高到低自动排序"
+			_weakness_banner_lbl.add_theme_color_override("font_color", OK_ACCENT)
+
+	var rank_idx := 0
+	for item_var in display_items:
+		if not (item_var is Dictionary):
+			continue
+		var item := (item_var as Dictionary).duplicate(true)
+		rank_idx += 1
+		var arch_id := str(item.get("archetype_id", "starter_%d" % rank_idx))
+		var title := str(item.get("title", arch_id))
+		var desc := str(item.get("desc", ""))
+		var tip := str(item.get("coaching_tip", item.get("drill_title", "")))
+		var cnt := int(item.get("count", 0))
+		var raw_ratio := float(item.get("ratio", 0.0))
+		var ratio := raw_ratio / 100.0 if raw_ratio > 1.0 else raw_ratio
+		ratio = clampf(ratio, 0.0, 1.0)
+		var is_starter := bool(item.get("is_starter", cnt <= 0 and not has_samples))
+
+		var card := _make_panel(
+			Color(0.048, 0.080, 0.118, 0.94),
+			Color(0.96, 0.78, 0.30, 0.62) if (rank_idx == 1 and not is_starter) else Color(0.28, 0.56, 0.72, 0.52),
+			10,
+			14,
+			10
+		)
+		card.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+
+		var row := HBoxContainer.new()
+		row.add_theme_constant_override("separation", 14)
+		card.add_child(row)
+
+		# Rank badge
+		var badge_txt := "基础" if is_starter else ("#%d" % rank_idx)
+		var badge_col := CYAN_ACCENT if is_starter else (GOLD_ACCENT if rank_idx == 1 else Color(0.84, 0.90, 0.96))
+		var rank_box := _make_panel(
+			Color(0.08, 0.14, 0.20, 0.94),
+			Color(badge_col.r, badge_col.g, badge_col.b, 0.72),
+			8,
+			10,
+			8
+		)
+		rank_box.custom_minimum_size = Vector2(62, 0)
+		rank_box.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+		var rl := _make_label(badge_txt, 16, badge_col)
+		rl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+		rank_box.add_child(rl)
+		row.add_child(rank_box)
+
+		# Middle info + progress bar
+		var info := VBoxContainer.new()
+		info.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		info.add_theme_constant_override("separation", 4)
+		row.add_child(info)
+
+		var top_r := HBoxContainer.new()
+		top_r.add_theme_constant_override("separation", 8)
+		info.add_child(top_r)
+		var tl := _make_label(title, 16, Color(0.98, 0.99, 1.0))
+		top_r.add_child(tl)
+		if is_starter:
+			top_r.add_child(_make_status_pill("推荐基础", Color(0.08, 0.22, 0.30, 0.94), CYAN_ACCENT))
+		else:
+			top_r.add_child(_make_status_pill(
+				"%d 次 · %.0f%%" % [cnt, ratio * 100.0],
+				Color(0.28, 0.16, 0.08, 0.94),
+				Color(1.0, 0.78, 0.36)
+			))
+
+		# Ratio bar
+		var bar_bg := ColorRect.new()
+		bar_bg.custom_minimum_size = Vector2(0, 7)
+		bar_bg.color = Color(0.10, 0.16, 0.24, 0.92)
+		bar_bg.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		info.add_child(bar_bg)
+
+		var bar_fill := ColorRect.new()
+		bar_fill.anchor_left = 0.0
+		bar_fill.anchor_top = 0.0
+		bar_fill.anchor_bottom = 1.0
+		bar_fill.anchor_right = 0.18 if is_starter else clampf(ratio, 0.04, 1.0)
+		bar_fill.color = CYAN_ACCENT if is_starter else (GOLD_ACCENT if rank_idx == 1 else Color(0.96, 0.56, 0.34))
+		bar_fill.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		bar_bg.add_child(bar_fill)
+
+		if not desc.is_empty():
+			var dl := _make_label(desc, 12, Color(0.80, 0.90, 0.96))
+			dl.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
+			info.add_child(dl)
+		if not tip.is_empty():
+			var tip_l := _make_label("◆ " + tip, 11, OK_ACCENT if not is_starter else MUTED_FG)
+			tip_l.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+			info.add_child(tip_l)
+
+		# Right action button
+		var drill_btn := _make_accent_button("▶ 专项练习", Color(0.12, 0.52, 0.44), false, 14)
+		drill_btn.custom_minimum_size = Vector2(126, 40)
+		drill_btn.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+		var cap_id := arch_id
+		var cap_item := item.duplicate(true)
+		drill_btn.pressed.connect(func() -> void:
+			close_modal()
+			weakness_drill_requested.emit(cap_id, cap_item)
+		)
+		row.add_child(drill_btn)
+
+		_weakness_list.add_child(card)
+
+
 func _resolve_callout_metas() -> Array:
 	var raw: Variant = _profile_data.get("callout_metas", [])
 	var out: Array = []
@@ -759,7 +1006,7 @@ func _update_responsive_layout() -> void:
 	if _badges_grid != null:
 		_badges_grid.columns = 3 if mw >= 860.0 else 2
 	if _kpi_grid != null:
-		_kpi_grid.columns = 3 if mw >= 860.0 else 2
+		_kpi_grid.columns = 4 if mw >= 860.0 else 2
 	if _codex_grid != null:
 		_codex_grid.columns = 3 if mw >= 860.0 else 2
 

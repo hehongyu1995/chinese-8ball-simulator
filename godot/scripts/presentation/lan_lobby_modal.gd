@@ -124,6 +124,10 @@ var _local_ip: String = "—"
 var _cached_rooms: Array = []
 var _suppress_nick_signal: bool = false
 var _is_connecting: bool = false
+var _host_nick_raw: String = "房主"
+var _guest_nick_raw: String = ""
+var _host_title_raw: String = ""
+var _guest_title_raw: String = ""
 
 
 func _init() -> void:
@@ -226,7 +230,9 @@ func show_room_view(
 	aim_assist_mode: Variant = "geometric_pro",
 	allow_top_down: bool = true,
 	table_model_id: String = "xingpai_pro",
-	allow_custom_cue: bool = true
+	allow_custom_cue: bool = true,
+	host_title: String = "",
+	guest_title: String = ""
 ) -> void:
 	var prev_has_guest := _has_guest
 	_in_room = true
@@ -237,6 +243,10 @@ func show_room_view(
 	_allow_top_down = allow_top_down
 	_table_model_id = _normalize_table_model_id(table_model_id)
 	_allow_custom_cue = allow_custom_cue
+	_host_nick_raw = host_nick if not host_nick.is_empty() else "房主"
+	_guest_nick_raw = guest_nick.strip_edges()
+	_host_title_raw = LanProtocol.sanitize_player_title(host_title)
+	_guest_title_raw = LanProtocol.sanitize_player_title(guest_title)
 	if _browse_view != null:
 		_browse_view.visible = false
 	if _room_view != null:
@@ -254,19 +264,12 @@ func show_room_view(
 		_rv_room_name_lbl.text = clean_room
 	if _rv_addr_lbl != null:
 		_rv_addr_lbl.text = "房主地址：%s : %d" % [clean_ip, use_port]
-	if _rv_host_nick_lbl != null:
-		_rv_host_nick_lbl.text = host_nick if not host_nick.is_empty() else "房主"
+	_refresh_seat_badges()
 
-	var has_guest := not guest_nick.strip_edges().is_empty()
+	var has_guest := not _guest_nick_raw.is_empty()
 	_has_guest = has_guest
 	if not has_guest or not prev_has_guest:
 		_rules_synced = false
-	if _rv_guest_nick_lbl != null:
-		_rv_guest_nick_lbl.text = guest_nick.strip_edges() if has_guest else "等待对手加入…"
-		_rv_guest_nick_lbl.add_theme_color_override(
-			"font_color",
-			Color(0.98, 0.99, 1.0) if has_guest else Color(0.56, 0.66, 0.74)
-		)
 	if _rv_guest_status_lbl != null:
 		if has_guest:
 			_rv_guest_status_lbl.text = "✓ 已就绪"
@@ -304,6 +307,37 @@ func show_room_view(
 			set_status("● 房间已创建并广播，等待好友加入或报上方地址直连", CYAN_ACCENT)
 	else:
 		set_status("✓ 已加入房间，等待房主点击开始对局…", OK_STATUS_COLOR)
+
+
+func set_room_player_titles(host_title: String, guest_title: String) -> void:
+	_host_title_raw = LanProtocol.sanitize_player_title(host_title)
+	_guest_title_raw = LanProtocol.sanitize_player_title(guest_title)
+	_refresh_seat_badges()
+
+
+static func format_player_badge(player_name: String, player_title: String = "") -> String:
+	var clean_name := LanProtocol.sanitize_nickname(player_name, "", 12)
+	var clean_title := LanProtocol.sanitize_player_title(player_title)
+	if clean_title.is_empty():
+		return clean_name
+	return "%s · 「%s」" % [clean_name, clean_title]
+
+
+func _refresh_seat_badges() -> void:
+	if _rv_host_nick_lbl != null:
+		var host_badge := format_player_badge(_host_nick_raw, _host_title_raw)
+		_rv_host_nick_lbl.text = host_badge
+		_rv_host_nick_lbl.add_theme_font_size_override("font_size", 19 if not _host_title_raw.is_empty() else 22)
+	if _rv_guest_nick_lbl != null:
+		var has_guest := not _guest_nick_raw.is_empty()
+		if has_guest:
+			_rv_guest_nick_lbl.text = format_player_badge(_guest_nick_raw, _guest_title_raw)
+			_rv_guest_nick_lbl.add_theme_font_size_override("font_size", 19 if not _guest_title_raw.is_empty() else 22)
+			_rv_guest_nick_lbl.add_theme_color_override("font_color", Color(0.98, 0.99, 1.0))
+		else:
+			_rv_guest_nick_lbl.text = "等待对手加入…"
+			_rv_guest_nick_lbl.add_theme_font_size_override("font_size", 22)
+			_rv_guest_nick_lbl.add_theme_color_override("font_color", Color(0.56, 0.66, 0.74))
 
 
 func set_rules_synced(synced: bool) -> void:

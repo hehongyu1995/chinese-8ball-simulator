@@ -315,6 +315,30 @@ static func sanitize_nickname(raw: String, fallback: String = "台球手", max_l
 	return cleaned
 
 
+static func sanitize_player_title(raw: Variant, max_len: int = 16) -> String:
+	if not (raw is String):
+		return ""
+	return sanitize_nickname(str(raw), "", max_len)
+
+
+static func make_hello(
+	player_name: String,
+	player_title: String = "",
+	physics_rev: String = PHYSICS_REVISION,
+	rules_schema: int = RULES_SCHEMA_VERSION,
+	caps: Array = SUPPORTED_CAPABILITIES
+) -> Dictionary:
+	return {
+		"proto": PROTOCOL_VERSION,
+		"protocol_version": PROTOCOL_VERSION,
+		"name": sanitize_nickname(player_name, "台球手", 12),
+		"player_title": sanitize_player_title(player_title),
+		"physics_revision": physics_rev,
+		"rules_schema_version": rules_schema,
+		"supported_capabilities": normalize_capabilities(caps),
+	}
+
+
 static func validate_network_aim_mode(raw: Variant) -> String:
 	if not (raw is String):
 		return ""

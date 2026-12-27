@@ -11,6 +11,12 @@ signal open_tour_select_requested()
 signal open_profile_requested()
 signal next_frame_requested()
 signal retry_critical_miss_requested()
+signal ghost_challenge_requested()
+signal ghost_next_frame_requested()
+signal ghost_continue_practice_requested()
+signal ghost_retry_failed_in_practice_requested()
+signal ghost_rematch_requested()
+signal best_shot_replay_requested()
 signal open_lan_lobby_requested()
 signal pvp_rematch_requested()
 signal open_stage_select_requested()
@@ -35,6 +41,8 @@ var _briefing_view: Control = null
 var _result_view: Control = null
 var _match_result_view: Control = null
 var _frame_result_view: Control = null
+var _ghost_frame_result_view: Control = null
+var _ghost_series_result_view: Control = null
 
 var _tier_filter: String = "all"
 var _cached_stages: Array = []
@@ -51,6 +59,7 @@ var _hero_master_lbl: Label = null
 var _hero_tour_progress_lbl: Label = null
 var _hero_pve_stats_lbl: Label = null
 var _hero_pvp_stats_lbl: Label = null
+var _hero_ghost_summary_lbl: Label = null
 var _profile_btn: Button = null
 var _cached_tour_cleared: int = 0
 var _cached_rank_tier: int = 1
@@ -84,7 +93,7 @@ var _mres_player_summary_lbl: Label = null
 var _mres_ai_summary_lbl: Label = null
 var _mres_extra_box: VBoxContainer = null
 var _mres_record_lbl: Label = null
-var _mres_btn_row: HBoxContainer = null
+var _mres_btn_row: HFlowContainer = null
 var _mres_pvp_rematch_btn: Button = null
 
 var _fres_title_lbl: Label = null
@@ -94,6 +103,19 @@ var _fres_badge_lbl: Label = null
 var _fres_next_lbl: Label = null
 var _fres_next_btn: Button = null
 var _fres_retry_miss_btn: Button = null
+
+var _gfres_title_lbl: Label = null
+var _gfres_score_lbl: Label = null
+var _gfres_progress_lbl: Label = null
+var _gfres_reason_lbl: Label = null
+var _gfres_btn_row: HBoxContainer = null
+
+var _gsres_title_lbl: Label = null
+var _gsres_score_lbl: Label = null
+var _gsres_progress_lbl: Label = null
+var _gsres_unlock_box: VBoxContainer = null
+var _gsres_reason_lbl: Label = null
+var _gsres_btn_row: HFlowContainer = null
 
 
 func _init() -> void:
@@ -114,6 +136,8 @@ func _ready() -> void:
 	_build_result_modal()
 	_build_match_result_modal()
 	_build_frame_result_modal()
+	_build_ghost_frame_result_modal()
+	_build_ghost_series_result_modal()
 	var vp := get_viewport()
 	if vp != null:
 		vp.size_changed.connect(_update_responsive_layout)
@@ -134,6 +158,10 @@ func hide_all() -> void:
 		_match_result_view.visible = false
 	if _frame_result_view != null:
 		_frame_result_view.visible = false
+	if _ghost_frame_result_view != null:
+		_ghost_frame_result_view.visible = false
+	if _ghost_series_result_view != null:
+		_ghost_series_result_view.visible = false
 
 
 func is_main_menu_visible() -> bool:
@@ -160,6 +188,14 @@ func is_frame_result_visible() -> bool:
 	return _frame_result_view != null and _frame_result_view.visible
 
 
+func is_ghost_frame_result_visible() -> bool:
+	return _ghost_frame_result_view != null and _ghost_frame_result_view.visible
+
+
+func is_ghost_series_result_visible() -> bool:
+	return _ghost_series_result_view != null and _ghost_series_result_view.visible
+
+
 func is_blocking_input() -> bool:
 	return (
 		is_main_menu_visible()
@@ -167,6 +203,8 @@ func is_blocking_input() -> bool:
 		or is_result_visible()
 		or is_match_result_visible()
 		or is_frame_result_visible()
+		or is_ghost_frame_result_visible()
+		or is_ghost_series_result_visible()
 	)
 
 
@@ -204,8 +242,47 @@ func set_rank_badge(tier: int, rank_name: String, tour_cleared: int = 0) -> void
 		_hero_tour_progress_lbl.text = "踢馆进度 %d / 5 站" % _cached_tour_cleared
 
 
-func show_main_menu(progress_summary: Dictionary, pve_stats: Dictionary = {}, pvp_stats: Dictionary = {}) -> void:
-	hide_all()
+static func get_all_static_ui_strings() -> Array[String]:
+	return [
+		"◉ 幽灵清台 & 自由练球",
+		"抢 3 幽灵认证 · 每日挑战 · 自由物理沙盒",
+		"幽灵认证：未认证 · 今日挑战待战",
+		"▶ 幽灵清台",
+		"进入自由练球",
+		"▶ 最佳神球回放",
+		"★ 最佳神球：",
+		"◆ 本局清台成功!",
+		"◆ 本局断杆 · 幽灵拿 1 局",
+		"◆ 练习局断杆",
+		"◆ 练习局清台成功!",
+		"▶ 进入第 2 局",
+		"重打关键失误杆",
+		"▶ 继续打完本局",
+		"再来一局",
+		"返回幽灵大厅",
+		"返回菜单",
+		"返回主菜单",
+		"★ 幽灵认证通关!",
+		"◆ 每日幽灵首战告捷!",
+		"本次挑战未通关",
+		"▶ 练习模式重练失败局",
+		"再来一场",
+	]
+
+
+func set_ghost_summary(summary_text: String) -> void:
+	if _hero_ghost_summary_lbl == null:
+		return
+	var txt := summary_text.strip_edges()
+	_hero_ghost_summary_lbl.text = txt if not txt.is_empty() else "幽灵认证：未认证 · 今日挑战待战"
+
+
+func update_progress(
+	progress_summary: Dictionary,
+	pve_stats: Dictionary = {},
+	pvp_stats: Dictionary = {},
+	ghost_summary: Dictionary = {}
+) -> void:
 	var comp := int(progress_summary.get("completed_count", 0))
 	var tot := int(progress_summary.get("total_stages", 15))
 	var stars := int(progress_summary.get("total_stars", 0))
@@ -229,6 +306,34 @@ func show_main_menu(progress_summary: Dictionary, pve_stats: Dictionary = {}, pv
 		var pvp_wins := int(pvp_stats.get("wins", 0))
 		var pvp_losses := int(pvp_stats.get("losses", 0))
 		_hero_pvp_stats_lbl.text = "联机战绩：%d 胜 · %d 负" % [pvp_wins, pvp_losses]
+	_apply_ghost_summary_dict(ghost_summary, progress_summary)
+
+
+func _apply_ghost_summary_dict(ghost_summary: Dictionary, progress_summary: Dictionary = {}) -> void:
+	if _hero_ghost_summary_lbl == null:
+		return
+	var g_dict := ghost_summary
+	if g_dict.is_empty() and progress_summary.has("ghost_summary") and progress_summary["ghost_summary"] is Dictionary:
+		g_dict = progress_summary["ghost_summary"] as Dictionary
+	var direct_txt := str(g_dict.get("summary_text", "")).strip_edges()
+	if not direct_txt.is_empty():
+		_hero_ghost_summary_lbl.text = direct_txt
+		return
+	var max_cert := int(g_dict.get("max_certified_balls", progress_summary.get("ghost_max_certified", 0)))
+	var has_daily_pending := bool(g_dict.get("daily_pending", progress_summary.get("daily_pending", true)))
+	var cert_part := ("最高 %d 球" % max_cert) if max_cert > 0 else "未认证"
+	var daily_part := "今日挑战待战" if has_daily_pending else "今日已挑战"
+	_hero_ghost_summary_lbl.text = "幽灵认证：%s · %s" % [cert_part, daily_part]
+
+
+func show_main_menu(
+	progress_summary: Dictionary,
+	pve_stats: Dictionary = {},
+	pvp_stats: Dictionary = {},
+	ghost_summary: Dictionary = {}
+) -> void:
+	hide_all()
+	update_progress(progress_summary, pve_stats, pvp_stats, ghost_summary)
 	_update_responsive_layout()
 	if _main_menu_view != null:
 		_main_menu_view.visible = true
@@ -449,6 +554,16 @@ func show_match_result(match_snapshot: Dictionary, pve_stats: Dictionary) -> voi
 				pve_rematch_requested.emit(captured_diff)
 			))
 
+		if bool(match_snapshot.get("can_replay_best_shot", false)):
+			var best_btn := _make_accent_button("▶ 最佳神球回放", Color(0.10, 0.50, 0.68), func() -> void:
+				best_shot_replay_requested.emit()
+			)
+			var bs_st := best_btn.get_theme_stylebox("normal") as StyleBoxFlat
+			if bs_st != null:
+				bs_st.border_color = Color(1.0, 0.82, 0.30, 0.88)
+				bs_st.set_border_width_all(2)
+			_mres_btn_row.add_child(best_btn)
+
 		if bool(match_snapshot.get("has_critical_miss", false)):
 			_mres_btn_row.add_child(_make_accent_button("重打关键失误杆", Color(0.56, 0.38, 0.12), func() -> void:
 				retry_critical_miss_requested.emit()
@@ -550,7 +665,185 @@ func _populate_mres_extras(match_snapshot: Dictionary) -> void:
 		rp.add_child(r_lbl)
 		_mres_extra_box.add_child(rp)
 
+	if bool(match_snapshot.get("can_replay_best_shot", false)):
+		var bs_lbl_txt := str(match_snapshot.get("best_shot_label", "")).strip_edges()
+		if not bs_lbl_txt.is_empty():
+			var bs_lbl := _make_label("★ 最佳神球：%s" % bs_lbl_txt, 13, Color(0.46, 0.94, 1.0))
+			bs_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+			_mres_extra_box.add_child(bs_lbl)
+
 	_mres_extra_box.visible = (_mres_extra_box.get_child_count() > 0)
+
+
+func show_ghost_frame_result(info: Dictionary) -> void:
+	hide_all()
+	var cleared := bool(info.get("player_won", info.get("cleared", false)))
+	var is_practice := bool(info.get("is_practice", false))
+	var p_frames := int(info.get("player_frames", 0))
+	var g_frames := int(info.get("ghost_frames", info.get("ai_frames", 0)))
+	var race_to := maxi(1, int(info.get("race_to", 3)))
+	var balls_cleared := int(info.get("balls_cleared", info.get("cleared_balls", 0)))
+	var total_balls := maxi(1, int(info.get("total_balls", info.get("ball_count", 3))))
+	var next_frame_num := int(info.get("next_frame", p_frames + g_frames + 1))
+	var miss_reason := str(info.get("miss_reason", info.get("win_reason", info.get("reason", "")))).strip_edges()
+
+	if _gfres_title_lbl != null:
+		if is_practice:
+			_gfres_title_lbl.text = "◆ 练习局清台成功!" if cleared else "◆ 练习局断杆"
+		else:
+			_gfres_title_lbl.text = "◆ 本局清台成功!" if cleared else "◆ 本局断杆 · 幽灵拿 1 局"
+		_gfres_title_lbl.add_theme_color_override("font_color", Color(0.32, 0.96, 0.68) if cleared else Color(1.0, 0.72, 0.34))
+
+	if _gfres_score_lbl != null:
+		if is_practice:
+			_gfres_score_lbl.text = "单局自由练习"
+			_gfres_score_lbl.add_theme_color_override("font_color", Color(0.46, 0.90, 1.0))
+		else:
+			_gfres_score_lbl.text = "你  %d : %d  幽灵（抢 %d 局）" % [p_frames, g_frames, race_to]
+			_gfres_score_lbl.add_theme_color_override("font_color", Color(1.0, 0.86, 0.32))
+
+	if _gfres_progress_lbl != null:
+		_gfres_progress_lbl.text = "本局已清 %d / %d 球" % [balls_cleared, total_balls]
+
+	if _gfres_reason_lbl != null:
+		_gfres_reason_lbl.text = miss_reason
+		_gfres_reason_lbl.visible = not miss_reason.is_empty()
+
+	if _gfres_btn_row != null:
+		for ch in _gfres_btn_row.get_children():
+			ch.queue_free()
+		if is_practice:
+			if not cleared:
+				var cont_btn := _make_accent_button("▶ 继续打完本局", Color(0.14, 0.56, 0.42), func() -> void:
+					ghost_continue_practice_requested.emit()
+				)
+				cont_btn.custom_minimum_size = Vector2(152, 40)
+				_gfres_btn_row.add_child(cont_btn)
+			var again_btn := _make_accent_button("再来一局", Color(0.12, 0.48, 0.68), func() -> void:
+				ghost_rematch_requested.emit()
+			)
+			again_btn.custom_minimum_size = Vector2(118, 40)
+			_gfres_btn_row.add_child(again_btn)
+			var back_btn := _make_std_button("返回菜单", func() -> void:
+				back_to_main_menu_requested.emit()
+			)
+			back_btn.custom_minimum_size = Vector2(108, 40)
+			_gfres_btn_row.add_child(back_btn)
+		else:
+			var next_btn := _make_accent_button("▶ 进入第 %d 局" % next_frame_num, Color(0.14, 0.58, 0.42), func() -> void:
+				ghost_next_frame_requested.emit()
+			)
+			next_btn.custom_minimum_size = Vector2(152, 40)
+			_gfres_btn_row.add_child(next_btn)
+
+			var has_miss := bool(info.get("has_critical_miss", false))
+			var retry_btn := _make_accent_button("重打关键失误杆", Color(0.56, 0.38, 0.12), func() -> void:
+				retry_critical_miss_requested.emit()
+			)
+			retry_btn.custom_minimum_size = Vector2(148, 40)
+			retry_btn.disabled = not has_miss
+			retry_btn.add_theme_color_override("font_color", Color(0.98, 0.94, 0.80) if has_miss else Color(0.50, 0.56, 0.62))
+			_gfres_btn_row.add_child(retry_btn)
+
+			var exit_btn := _make_std_button("返回菜单", func() -> void:
+				back_to_main_menu_requested.emit()
+			)
+			exit_btn.custom_minimum_size = Vector2(108, 40)
+			_gfres_btn_row.add_child(exit_btn)
+
+	if _ghost_frame_result_view != null:
+		_ghost_frame_result_view.visible = true
+
+
+func show_ghost_series_result(info: Dictionary) -> void:
+	hide_all()
+	var player_won := bool(info.get("player_won", false))
+	var mode := str(info.get("mode", "certified")).to_lower()
+	var ball_count := maxi(1, int(info.get("ball_count", 3)))
+	var p_frames := int(info.get("player_frames", 0))
+	var g_frames := int(info.get("ghost_frames", info.get("ai_frames", 0)))
+	var race_to := maxi(1, int(info.get("race_to", 3)))
+	var best_cleared := int(info.get("best_frame_cleared", info.get("max_cleared", 0)))
+	var miss_summary := str(info.get("miss_summary", info.get("reason", ""))).strip_edges()
+
+	var headline := str(info.get("headline", "")).strip_edges()
+	if headline.is_empty():
+		if player_won:
+			if mode == "daily_first":
+				headline = "◆ 每日幽灵首战告捷!"
+			elif mode == "daily_best":
+				headline = "◆ 今日最佳挑战通关!"
+			else:
+				headline = "★ %d 球幽灵认证通关!" % ball_count
+		else:
+			headline = "本次挑战未通关"
+
+	if _gsres_title_lbl != null:
+		_gsres_title_lbl.text = headline
+		_gsres_title_lbl.add_theme_color_override("font_color", Color(1.0, 0.86, 0.28) if player_won else Color(1.0, 0.68, 0.36))
+
+	if _gsres_score_lbl != null:
+		_gsres_score_lbl.text = "最终比分  %d : %d（抢 %d 局）" % [p_frames, g_frames, race_to]
+
+	if _gsres_progress_lbl != null:
+		_gsres_progress_lbl.text = "单局最高清球：%d / %d 球" % [best_cleared, ball_count]
+
+	if _gsres_unlock_box != null:
+		for ch in _gsres_unlock_box.get_children():
+			_gsres_unlock_box.remove_child(ch)
+			ch.queue_free()
+		var unlock_lines: Array[String] = []
+		for key in ["unlock_text", "rank_up_text", "honor_text", "daily_summary_text"]:
+			var val := str(info.get(key, "")).strip_edges()
+			if not val.is_empty():
+				unlock_lines.append(val)
+		if info.has("best_shot_label") and bool(info.get("can_replay_best_shot", false)):
+			var bs_txt := str(info.get("best_shot_label", "")).strip_edges()
+			if not bs_txt.is_empty():
+				unlock_lines.append("★ 最佳神球：%s" % bs_txt)
+		for line in unlock_lines:
+			var rp := _make_glass_panel(Color(0.20, 0.15, 0.04, 0.94), Color(1.0, 0.82, 0.30, 0.80), 8, 6)
+			var rl := _make_label(line, 13, Color(1.0, 0.90, 0.44))
+			rl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+			rp.add_child(rl)
+			_gsres_unlock_box.add_child(rp)
+		_gsres_unlock_box.visible = not unlock_lines.is_empty()
+
+	if _gsres_reason_lbl != null:
+		_gsres_reason_lbl.text = miss_summary
+		_gsres_reason_lbl.visible = not miss_summary.is_empty()
+
+	if _gsres_btn_row != null:
+		for ch in _gsres_btn_row.get_children():
+			ch.queue_free()
+		if bool(info.get("can_replay_best_shot", false)):
+			var bs_btn := _make_accent_button("▶ 最佳神球回放", Color(0.10, 0.50, 0.68), func() -> void:
+				best_shot_replay_requested.emit()
+			)
+			var bs_st := bs_btn.get_theme_stylebox("normal") as StyleBoxFlat
+			if bs_st != null:
+				bs_st.border_color = Color(1.0, 0.82, 0.30, 0.88)
+				bs_st.set_border_width_all(2)
+			_gsres_btn_row.add_child(bs_btn)
+
+		if not player_won and bool(info.get("has_failed_layout", false)):
+			var retry_failed_btn := _make_accent_button("▶ 练习模式重练失败局", Color(0.64, 0.42, 0.12), func() -> void:
+				ghost_retry_failed_in_practice_requested.emit()
+			)
+			_gsres_btn_row.add_child(retry_failed_btn)
+
+		_gsres_btn_row.add_child(_make_accent_button("再来一场", Color(0.14, 0.56, 0.42), func() -> void:
+			ghost_rematch_requested.emit()
+		))
+		_gsres_btn_row.add_child(_make_std_button("返回幽灵大厅", func() -> void:
+			ghost_challenge_requested.emit()
+		))
+		_gsres_btn_row.add_child(_make_std_button("返回主菜单", func() -> void:
+			back_to_main_menu_requested.emit()
+		))
+
+	if _ghost_series_result_view != null:
+		_ghost_series_result_view.visible = true
 
 
 func show_pvp_match_result(
@@ -858,24 +1151,33 @@ func _build_main_menu() -> void:
 	btn_pvp.custom_minimum_size = Vector2(0, 42)
 	pvp_v.add_child(btn_pvp)
 
-	# Card 4: Free Play.
-	var card_fp := _make_glass_panel(Color(0.048, 0.078, 0.112, 0.90), Color(0.32, 0.68, 0.94, 0.65), 14, 16)
-	card_fp.custom_minimum_size = Vector2(280, 254)
+	# Card 4: Playing the Ghost & Free Play.
+	var card_fp := _make_glass_panel(Color(0.048, 0.078, 0.112, 0.90), Color(0.32, 0.68, 0.94, 0.65), 14, 15)
+	card_fp.custom_minimum_size = Vector2(280, 274)
 	_main_menu_cards.append(card_fp)
 	cards_row.add_child(card_fp)
 	var fp_v := VBoxContainer.new()
-	fp_v.add_theme_constant_override("separation", 8)
+	fp_v.add_theme_constant_override("separation", 7)
 	card_fp.add_child(fp_v)
-	fp_v.add_child(_make_label("◉ 自由练球模式", 19, Color(0.98, 0.99, 1.0)))
-	var fp_desc := _make_label("16 球标准开球阵 / 切球与加塞练习\n双球沙盒 / 自由摆球 / 慢放复盘", 13, Color(0.76, 0.86, 0.92))
+	fp_v.add_child(_make_label("◉ 幽灵清台 & 自由练球", 18, Color(0.98, 0.99, 1.0)))
+	var fp_desc := _make_label("抢 3 幽灵认证 · 每日挑战 · 自由物理沙盒", 12, Color(0.76, 0.86, 0.92))
 	fp_desc.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	fp_v.add_child(fp_desc)
-	fp_v.add_child(_make_label("完全自由物理沙盒 · 实时预览轨迹", 14, Color(0.46, 0.86, 1.0)))
+	_hero_ghost_summary_lbl = _make_label("幽灵认证：未认证 · 今日挑战待战", 12, Color(1.0, 0.86, 0.36))
+	_hero_ghost_summary_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	fp_v.add_child(_hero_ghost_summary_lbl)
 	var spacer2 := Control.new()
 	spacer2.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	fp_v.add_child(spacer2)
-	var btn_fp := _make_accent_button("进入自由练球", Color(0.16, 0.46, 0.72), func() -> void: enter_free_play_requested.emit())
-	btn_fp.custom_minimum_size = Vector2(0, 42)
+	var btn_ghost := _make_accent_button("▶ 幽灵清台", Color(0.10, 0.54, 0.66), func() -> void: ghost_challenge_requested.emit())
+	btn_ghost.custom_minimum_size = Vector2(0, 38)
+	var bg_st := btn_ghost.get_theme_stylebox("normal") as StyleBoxFlat
+	if bg_st != null:
+		bg_st.border_color = Color(1.0, 0.82, 0.30, 0.86)
+		bg_st.set_border_width_all(2)
+	fp_v.add_child(btn_ghost)
+	var btn_fp := _make_accent_button("进入自由练球", Color(0.16, 0.44, 0.68), func() -> void: enter_free_play_requested.emit())
+	btn_fp.custom_minimum_size = Vector2(0, 36)
 	fp_v.add_child(btn_fp)
 
 	# Sleek graphics, audio & crash diagnostics entries directly below the two mode cards.
@@ -1325,7 +1627,7 @@ func _build_match_result_modal() -> void:
 	var c_st := card.get_theme_stylebox("panel") as StyleBoxFlat
 	if c_st != null:
 		c_st.set_border_width_all(2)
-	card.custom_minimum_size = Vector2(560, 0)
+	card.custom_minimum_size = Vector2(680, 0)
 	center.add_child(card)
 
 	var vbox := VBoxContainer.new()
@@ -1383,9 +1685,10 @@ func _build_match_result_modal() -> void:
 	var sep := HSeparator.new()
 	vbox.add_child(sep)
 
-	_mres_btn_row = HBoxContainer.new()
-	_mres_btn_row.alignment = BoxContainer.ALIGNMENT_CENTER
-	_mres_btn_row.add_theme_constant_override("separation", 10)
+	_mres_btn_row = HFlowContainer.new()
+	_mres_btn_row.alignment = FlowContainer.ALIGNMENT_CENTER
+	_mres_btn_row.add_theme_constant_override("h_separation", 8)
+	_mres_btn_row.add_theme_constant_override("v_separation", 8)
 	vbox.add_child(_mres_btn_row)
 
 
@@ -1465,6 +1768,120 @@ func _build_frame_result_modal() -> void:
 	)
 	exit_btn.custom_minimum_size = Vector2(126, 40)
 	btn_row.add_child(exit_btn)
+
+
+func _build_ghost_frame_result_modal() -> void:
+	_ghost_frame_result_view = Control.new()
+	_ghost_frame_result_view.name = "GhostFrameResultModal"
+	_ghost_frame_result_view.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	_ghost_frame_result_view.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_root.add_child(_ghost_frame_result_view)
+
+	var scrim := ColorRect.new()
+	scrim.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	scrim.color = Color(0.014, 0.024, 0.040, 0.62)
+	scrim.mouse_filter = Control.MOUSE_FILTER_STOP
+	_ghost_frame_result_view.add_child(scrim)
+
+	var center := CenterContainer.new()
+	center.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	center.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_ghost_frame_result_view.add_child(center)
+
+	var card := _make_glass_panel(Color(0.042, 0.068, 0.102, 0.96), Color(0.26, 0.86, 1.0, 0.82), 14, 24)
+	var c_st := card.get_theme_stylebox("panel") as StyleBoxFlat
+	if c_st != null:
+		c_st.set_border_width_all(2)
+	card.custom_minimum_size = Vector2(560, 0)
+	center.add_child(card)
+
+	var vbox := VBoxContainer.new()
+	vbox.add_theme_constant_override("separation", 12)
+	card.add_child(vbox)
+
+	_gfres_title_lbl = _make_label("◆ 本局清台成功!", 26, Color(0.32, 0.96, 0.68))
+	_gfres_title_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	vbox.add_child(_gfres_title_lbl)
+
+	_gfres_score_lbl = _make_label("你  1 : 0  幽灵（抢 3 局）", 28, Color(1.0, 0.86, 0.32))
+	_gfres_score_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	vbox.add_child(_gfres_score_lbl)
+
+	_gfres_progress_lbl = _make_label("本局已清 0 / 3 球", 15, Color(0.76, 0.92, 1.0))
+	_gfres_progress_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	vbox.add_child(_gfres_progress_lbl)
+
+	_gfres_reason_lbl = _make_label("", 14, Color(0.92, 0.95, 0.98))
+	_gfres_reason_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_gfres_reason_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	vbox.add_child(_gfres_reason_lbl)
+
+	vbox.add_child(HSeparator.new())
+
+	_gfres_btn_row = HBoxContainer.new()
+	_gfres_btn_row.alignment = BoxContainer.ALIGNMENT_CENTER
+	_gfres_btn_row.add_theme_constant_override("separation", 10)
+	vbox.add_child(_gfres_btn_row)
+
+
+func _build_ghost_series_result_modal() -> void:
+	_ghost_series_result_view = Control.new()
+	_ghost_series_result_view.name = "GhostSeriesResultModal"
+	_ghost_series_result_view.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	_ghost_series_result_view.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_root.add_child(_ghost_series_result_view)
+
+	var scrim := ColorRect.new()
+	scrim.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	scrim.color = Color(0.014, 0.024, 0.040, 0.66)
+	scrim.mouse_filter = Control.MOUSE_FILTER_STOP
+	_ghost_series_result_view.add_child(scrim)
+
+	var center := CenterContainer.new()
+	center.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	center.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_ghost_series_result_view.add_child(center)
+
+	var card := _make_glass_panel(Color(0.042, 0.068, 0.102, 0.96), Color(0.96, 0.78, 0.30, 0.86), 14, 24)
+	var c_st := card.get_theme_stylebox("panel") as StyleBoxFlat
+	if c_st != null:
+		c_st.set_border_width_all(2)
+	card.custom_minimum_size = Vector2(680, 0)
+	center.add_child(card)
+
+	var vbox := VBoxContainer.new()
+	vbox.add_theme_constant_override("separation", 12)
+	card.add_child(vbox)
+
+	_gsres_title_lbl = _make_label("★ 幽灵认证通关!", 27, Color(1.0, 0.86, 0.28))
+	_gsres_title_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	vbox.add_child(_gsres_title_lbl)
+
+	_gsres_score_lbl = _make_label("最终比分  3 : 1（抢 3 局）", 26, Color(0.96, 0.98, 1.0))
+	_gsres_score_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	vbox.add_child(_gsres_score_lbl)
+
+	_gsres_progress_lbl = _make_label("单局最高清球：0 / 3 球", 15, Color(0.46, 0.92, 1.0))
+	_gsres_progress_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	vbox.add_child(_gsres_progress_lbl)
+
+	_gsres_unlock_box = VBoxContainer.new()
+	_gsres_unlock_box.add_theme_constant_override("separation", 6)
+	_gsres_unlock_box.visible = false
+	vbox.add_child(_gsres_unlock_box)
+
+	_gsres_reason_lbl = _make_label("", 13, Color(0.86, 0.92, 0.96))
+	_gsres_reason_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_gsres_reason_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	vbox.add_child(_gsres_reason_lbl)
+
+	vbox.add_child(HSeparator.new())
+
+	_gsres_btn_row = HFlowContainer.new()
+	_gsres_btn_row.alignment = FlowContainer.ALIGNMENT_CENTER
+	_gsres_btn_row.add_theme_constant_override("h_separation", 8)
+	_gsres_btn_row.add_theme_constant_override("v_separation", 8)
+	vbox.add_child(_gsres_btn_row)
 
 
 func _format_stars(stars: int) -> String:

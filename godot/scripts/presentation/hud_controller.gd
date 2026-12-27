@@ -222,7 +222,8 @@ class MatchBallsRow extends Control:
 			else:
 				draw_circle(center, radius, bcol)
 
-			draw_arc(center, radius, 0.0, TAU, 20, Color(0.08, 0.10, 0.14, 0.72), 1.0, true)
+			var rim_col := Color(0.94, 0.84, 0.42, 0.88) if bid == 8 else Color(0.08, 0.10, 0.14, 0.72)
+			draw_arc(center, radius, 0.0, TAU, 20, rim_col, 1.2 if bid == 8 else 1.0, true)
 			if not compact:
 				draw_circle(center + Vector2(-radius * 0.30, -radius * 0.32), 1.7, Color(1.0, 1.0, 1.0, 0.48))
 				if ui_font != null:
@@ -298,7 +299,12 @@ var _match_ai_box: PanelContainer = null
 var _match_ai_style: StyleBoxFlat = null
 var _match_ai_title_lbl: Label = null
 var _match_ai_balls: MatchBallsRow = null
+var _match_ghost_info_lbl: Label = null
 var _match_hud_visible: bool = false
+
+var _best_shot_banner_panel: PanelContainer = null
+var _best_shot_banner_lbl: Label = null
+var _best_shot_banner_active: bool = false
 
 # Peek crouch indicator, post-shot causal error diagnosis card, quick pill, and sandbox bar.
 var _peek_crouch_active: bool = false
@@ -883,6 +889,7 @@ func _build_ui() -> void:
 	_build_top_right_fps_pill()
 	_build_top_right_task_card()
 	_build_match_hud_bar()
+	_build_best_shot_replay_banner()
 	_build_sandbox_top_bar()
 	_build_top_center_banner()
 	_build_bottom_left_help()
@@ -903,6 +910,115 @@ func is_match_hud_visible() -> bool:
 	return _match_hud_visible and _match_hud_panel != null and _match_hud_panel.visible
 
 
+func set_best_shot_replay_banner(active: bool, label_text: String = "") -> void:
+	_best_shot_banner_active = active
+	if _best_shot_banner_panel == null:
+		return
+	_best_shot_banner_panel.visible = active
+	if active and _best_shot_banner_lbl != null:
+		var clean := label_text.strip_edges()
+		if clean.is_empty():
+			_best_shot_banner_lbl.text = "★ 最佳神球独立回放"
+		else:
+			_best_shot_banner_lbl.text = "★ 最佳神球回放 · %s" % clean
+
+
+func is_best_shot_replay_banner_visible() -> bool:
+	return _best_shot_banner_active and _best_shot_banner_panel != null and _best_shot_banner_panel.visible
+
+
+func update_ghost_hud(snapshot: Dictionary) -> void:
+	if _match_hud_panel == null or snapshot.is_empty():
+		return
+
+	var sub_mode := int(snapshot.get("sub_mode", GhostChallengeMode.GhostSubMode.PRACTICE))
+	var stage := int(snapshot.get("stage", GhostChallengeMode.GhostStage.PLAYING))
+	var ball_count := maxi(1, int(snapshot.get("ball_count", 5)))
+	var cleared := clampi(int(snapshot.get("cleared_in_frame", 0)), 0, ball_count)
+	var best_cleared := clampi(int(snapshot.get("best_cleared_in_run", 0)), 0, ball_count)
+	var race_to := maxi(1, int(snapshot.get("race_to", 1)))
+	var frame_idx := maxi(1, int(snapshot.get("frame_index", 1)))
+	var p_frames := maxi(0, int(snapshot.get("player_frames", 0)))
+	var g_frames := maxi(0, int(snapshot.get("ghost_frames", 0)))
+	var bih_avail := bool(snapshot.get("bih_available", false))
+	var cont_after_miss := bool(snapshot.get("continued_after_miss", false))
+	var rem_ids: Array = snapshot.get("remaining_object_ids", [])
+	var tid := str(snapshot.get("table_id", EquipmentCatalog.DEFAULT_TABLE_ID))
+	var t_name := str(EquipmentCatalog.get_table(tid).get("name", "星牌标准赛台"))
+
+	var is_series := race_to > 1
+	var half_w := 318
+	var bar_bottom := 80 if is_series else 72
+	_match_hud_panel.offset_left = -half_w
+	_match_hud_panel.offset_right = half_w
+	_match_hud_panel.offset_bottom = bar_bottom
+	_update_banner_and_sandbox_offsets()
+
+	var is_playing := (stage == GhostChallengeMode.GhostStage.PLAYING)
+
+	if _match_player_title_lbl != null:
+		_match_player_title_lbl.text = "我 · 清球 %d/%d" % [cleared, ball_count]
+		_match_player_title_lbl.add_theme_color_override("font_color", Color(0.38, 0.98, 0.74) if is_playing else Color(0.84, 0.90, 0.94))
+	if _match_player_style != null:
+		_match_player_style.bg_color = Color(0.05, 0.14, 0.11, 0.92) if is_playing else Color(0.045, 0.068, 0.095, 0.72)
+		_match_player_style.border_color = Color(0.30, 0.96, 0.70, 0.92) if is_playing else Color(0.28, 0.42, 0.52, 0.36)
+		_match_player_style.set_border_width_all(2 if is_playing else 1)
+	if _match_player_balls != null:
+		_match_player_balls.visible = true
+		_match_player_balls.set_balls(rem_ids, is_playing)
+
+	if _match_diff_lbl != null:
+		var mode_hdr := ""
+		match sub_mode:
+			GhostChallengeMode.GhostSubMode.CERTIFIED:
+				mode_hdr = "幽灵认证 · %d球 · %s" % [ball_count, t_name]
+			GhostChallengeMode.GhostSubMode.DAILY_FIRST:
+				mode_hdr = "每日幽灵 · 首战 · %d球" % ball_count
+			GhostChallengeMode.GhostSubMode.DAILY_BEST:
+				mode_hdr = "每日幽灵 · 刷分 · %d球" % ball_count
+			_:
+				mode_hdr = "幽灵练习 · %d球 · %s" % [ball_count, t_name]
+		_match_diff_lbl.text = mode_hdr
+		_match_diff_lbl.add_theme_color_override("font_color", Color(0.86, 0.94, 1.0))
+
+	if _match_series_lbl != null:
+		_match_series_lbl.visible = is_series
+		if is_series:
+			_match_series_lbl.text = "你 %d : %d 幽灵 · 抢%d · 第%d局" % [p_frames, g_frames, race_to, frame_idx]
+
+	if _match_status_lbl != null:
+		var st_txt := "连续清台中"
+		var st_col := Color(0.38, 0.96, 0.72)
+		if stage == GhostChallengeMode.GhostStage.SERIES_RESULT:
+			st_txt = "本场结束"
+			st_col = Color(1.0, 0.86, 0.38)
+		elif stage == GhostChallengeMode.GhostStage.FRAME_RESULT:
+			st_txt = "本局结算"
+			st_col = Color(1.0, 0.86, 0.38)
+		elif cont_after_miss:
+			st_txt = "残局练习中"
+			st_col = Color(0.42, 0.90, 1.0)
+		elif bih_avail:
+			st_txt = "首杆自由球可摆位"
+			st_col = Color(0.42, 0.98, 0.76)
+		_match_status_lbl.text = st_txt
+		_match_status_lbl.add_theme_font_size_override("font_size", 12 if is_series else 14)
+		_match_status_lbl.add_theme_color_override("font_color", st_col)
+
+	if _match_ai_title_lbl != null:
+		_match_ai_title_lbl.text = ("幽灵 · 抢%d" % race_to) if is_series else "幽灵 · 练习"
+		_match_ai_title_lbl.add_theme_color_override("font_color", Color(1.0, 0.84, 0.36))
+	if _match_ai_style != null:
+		_match_ai_style.bg_color = Color(0.068, 0.064, 0.044, 0.86)
+		_match_ai_style.border_color = Color(0.96, 0.78, 0.30, 0.56)
+		_match_ai_style.set_border_width_all(1)
+	if _match_ai_balls != null:
+		_match_ai_balls.visible = false
+	if _match_ghost_info_lbl != null:
+		_match_ghost_info_lbl.visible = true
+		_match_ghost_info_lbl.text = "本场最高 %d/%d 球 · 剩 %d 球" % [best_cleared, ball_count, rem_ids.size()]
+
+
 func update_match_scoreboard(snapshot: Dictionary, ai_status_text: String = "", extra_badge: String = "") -> void:
 	update_match_hud(snapshot, ai_status_text, extra_badge)
 
@@ -910,6 +1026,10 @@ func update_match_scoreboard(snapshot: Dictionary, ai_status_text: String = "", 
 func update_match_hud(snapshot: Dictionary, ai_status_text: String = "", extra_badge: String = "") -> void:
 	if _match_hud_panel == null or snapshot.is_empty():
 		return
+	if _match_ai_balls != null:
+		_match_ai_balls.visible = true
+	if _match_ghost_info_lbl != null:
+		_match_ghost_info_lbl.visible = false
 
 	var is_pvp := bool(snapshot.get("is_pvp", false))
 	if is_pvp:
@@ -1197,6 +1317,52 @@ func _build_match_hud_bar() -> void:
 	_match_ai_balls.ui_font = _ui_font
 	_match_ai_balls.align_right = true
 	av.add_child(_match_ai_balls)
+
+	_match_ghost_info_lbl = _make_label("", 12, Color(0.84, 0.92, 0.98))
+	_match_ghost_info_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
+	_match_ghost_info_lbl.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
+	_match_ghost_info_lbl.visible = false
+	av.add_child(_match_ghost_info_lbl)
+
+
+func _build_best_shot_replay_banner() -> void:
+	# Placed directly on the CanvasLayer so it remains visible while regular HUD is hidden during replay.
+	_best_shot_banner_panel = _make_glass_panel(Color(0.050, 0.082, 0.118, 0.94))
+	_best_shot_banner_panel.name = "BestShotReplayBanner"
+	_best_shot_banner_panel.anchor_left = 0.5
+	_best_shot_banner_panel.anchor_right = 0.5
+	_best_shot_banner_panel.anchor_top = 0.0
+	_best_shot_banner_panel.anchor_bottom = 0.0
+	_best_shot_banner_panel.grow_horizontal = Control.GROW_DIRECTION_BOTH
+	_best_shot_banner_panel.offset_left = -286
+	_best_shot_banner_panel.offset_right = 286
+	_best_shot_banner_panel.offset_top = 14
+	_best_shot_banner_panel.offset_bottom = 60
+	_best_shot_banner_panel.visible = false
+	var st := _best_shot_banner_panel.get_theme_stylebox("panel") as StyleBoxFlat
+	if st != null:
+		st.border_color = Color(1.0, 0.82, 0.30, 0.88)
+		st.set_border_width_all(2)
+		st.set_corner_radius_all(12)
+		st.content_margin_left = 14
+		st.content_margin_right = 12
+		st.content_margin_top = 6
+		st.content_margin_bottom = 6
+	add_child(_best_shot_banner_panel)
+
+	var hbox := HBoxContainer.new()
+	hbox.alignment = BoxContainer.ALIGNMENT_CENTER
+	hbox.add_theme_constant_override("separation", 12)
+	_best_shot_banner_panel.add_child(hbox)
+
+	_best_shot_banner_lbl = _make_label("★ 最佳神球独立回放", 14, Color(1.0, 0.88, 0.38))
+	_best_shot_banner_lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_best_shot_banner_lbl.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
+	hbox.add_child(_best_shot_banner_lbl)
+
+	var stop_btn := _make_action_button("结束回放 (Esc)", "stop_best_shot_replay")
+	stop_btn.custom_minimum_size = Vector2(126, 32)
+	hbox.add_child(stop_btn)
 
 
 func _build_top_right_fps_pill() -> void:

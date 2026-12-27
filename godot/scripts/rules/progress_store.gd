@@ -84,14 +84,34 @@ func _default_career_stats() -> Dictionary:
 	}
 
 
+const DAILY_GHOST_STATUSES: Array[String] = [
+	"not_started",
+	"in_progress",
+	"completed",
+	"abandoned",
+]
+const MAX_GHOST_RECENT_RESULTS := 10
+
+
 func _default_daily_ghost() -> Dictionary:
 	return {
 		"last_date": "",
 		"first_try_done": false,
 		"first_try_won": false,
+		"first_try_status": "not_started",
+		"first_try_frames_won": 0,
+		"first_try_frames_lost": 0,
+		"first_try_best_cleared": 0,
+		"first_try_resume_snapshot": {},
 		"best_shots": 0,
+		"best_won": false,
+		"best_frames_won": 0,
+		"best_frames_lost": 0,
+		"best_cleared": 0,
+		"best_attempts": 0,
 		"streak_days": 0,
 		"completed_days": 0,
+		"last_win_date": "",
 	}
 
 
@@ -110,6 +130,7 @@ func _default_tour_record() -> Dictionary:
 func _default_ghost_record() -> Dictionary:
 	var empty_tables: Array[String] = []
 	var empty_hard: Array[String] = []
+	var empty_recent: Array = []
 	return {
 		"certified": false,
 		"best_for": 0,
@@ -117,7 +138,171 @@ func _default_ghost_record() -> Dictionary:
 		"tables_cleared": empty_tables,
 		"pro_none_clear": false,
 		"sight_line_or_harder_tables": empty_hard,
+		"best_cleared": 0,
+		"total_frames": 0,
+		"won_frames": 0,
+		"recent_10_results": empty_recent,
+		"fail_ball_hist": {},
 	}
+
+
+func _sanitize_ghost_recent(raw: Variant) -> Array:
+	var out: Array = []
+	if not (raw is Array):
+		return out
+	for item in (raw as Array):
+		out.append(bool(item))
+	while out.size() > MAX_GHOST_RECENT_RESULTS:
+		out.pop_front()
+	return out
+
+
+func _sanitize_fail_ball_hist(raw: Variant) -> Dictionary:
+	var out: Dictionary = {}
+	if not (raw is Dictionary):
+		return out
+	var d := raw as Dictionary
+	for k in d.keys():
+		var idx := str(k).strip_edges().to_int()
+		var cnt := maxi(0, int(d[k]))
+		if idx >= 1 and idx <= 10 and cnt > 0:
+			out[str(idx)] = cnt
+	return out
+
+
+func _sanitize_ghost_record(raw: Dictionary) -> Dictionary:
+	return {
+		"certified": bool(raw.get("certified", false)),
+		"best_for": maxi(0, int(raw.get("best_for", 0))),
+		"best_against": maxi(0, int(raw.get("best_against", 0))),
+		"tables_cleared": _sanitize_string_array(raw.get("tables_cleared", [])),
+		"pro_none_clear": bool(raw.get("pro_none_clear", false)),
+		"sight_line_or_harder_tables": _sanitize_string_array(raw.get("sight_line_or_harder_tables", [])),
+		"best_cleared": maxi(0, int(raw.get("best_cleared", 0))),
+		"total_frames": maxi(0, int(raw.get("total_frames", 0))),
+		"won_frames": maxi(0, int(raw.get("won_frames", 0))),
+		"recent_10_results": _sanitize_ghost_recent(raw.get("recent_10_results", [])),
+		"fail_ball_hist": _sanitize_fail_ball_hist(raw.get("fail_ball_hist", {})),
+	}
+
+
+func _sanitize_daily_ghost(raw: Dictionary) -> Dictionary:
+	var first_done := bool(raw.get("first_try_done", false))
+	var raw_status := str(raw.get("first_try_status", "")).strip_edges()
+	if not DAILY_GHOST_STATUSES.has(raw_status):
+		raw_status = "completed" if first_done else "not_started"
+	var snap_var: Variant = raw.get("first_try_resume_snapshot", {})
+	var snap: Dictionary = (snap_var as Dictionary).duplicate(true) if snap_var is Dictionary else {}
+	if raw_status == "completed" or raw_status == "abandoned":
+		snap = {}
+	return {
+		"last_date": str(raw.get("last_date", "")).strip_edges(),
+		"first_try_done": first_done,
+		"first_try_won": bool(raw.get("first_try_won", false)),
+		"first_try_status": raw_status,
+		"first_try_frames_won": maxi(0, int(raw.get("first_try_frames_won", 0))),
+		"first_try_frames_lost": maxi(0, int(raw.get("first_try_frames_lost", 0))),
+		"first_try_best_cleared": maxi(0, int(raw.get("first_try_best_cleared", 0))),
+		"first_try_resume_snapshot": snap,
+		"best_shots": maxi(0, int(raw.get("best_shots", 0))),
+		"best_won": bool(raw.get("best_won", false)),
+		"best_frames_won": maxi(0, int(raw.get("best_frames_won", 0))),
+		"best_frames_lost": maxi(0, int(raw.get("best_frames_lost", 0))),
+		"best_cleared": maxi(0, int(raw.get("best_cleared", 0))),
+		"best_attempts": maxi(0, int(raw.get("best_attempts", 0))),
+		"streak_days": maxi(0, int(raw.get("streak_days", 0))),
+		"completed_days": maxi(0, int(raw.get("completed_days", 0))),
+		"last_win_date": str(raw.get("last_win_date", "")).strip_edges(),
+	}
+
+
+func _copy_daily_ghost_dict(src: Dictionary) -> Dictionary:
+	return _sanitize_daily_ghost(src)
+
+
+func _rollover_daily_if_needed(daily_id: String) -> void:
+	var cid := daily_id.strip_edges()
+	if str(_daily_ghost.get("last_date", "")) == cid:
+		return
+	var kept_streak := maxi(0, int(_daily_ghost.get("streak_days", 0)))
+	var kept_completed := maxi(0, int(_daily_ghost.get("completed_days", 0)))
+	var kept_last_win := str(_daily_ghost.get("last_win_date", "")).strip_edges()
+	var fresh := _default_daily_ghost()
+	fresh["last_date"] = cid
+	fresh["streak_days"] = kept_streak
+	fresh["completed_days"] = kept_completed
+	fresh["last_win_date"] = kept_last_win
+	_daily_ghost = fresh
+
+
+func _apply_daily_best_update(won: bool, best_cleared: int, frames_won: int, frames_lost: int, shots_used: int) -> void:
+	var fw := maxi(0, frames_won)
+	var fl := maxi(0, frames_lost)
+	var bc := maxi(0, best_cleared)
+	var su := maxi(0, shots_used)
+	var prev_won := bool(_daily_ghost.get("best_won", false))
+	var prev_fw := maxi(0, int(_daily_ghost.get("best_frames_won", 0)))
+	var prev_fl := maxi(0, int(_daily_ghost.get("best_frames_lost", 0)))
+	var prev_shots := maxi(0, int(_daily_ghost.get("best_shots", 0)))
+	var prev_cleared := maxi(0, int(_daily_ghost.get("best_cleared", 0)))
+
+	_daily_ghost["best_attempts"] = maxi(0, int(_daily_ghost.get("best_attempts", 0))) + 1
+	_daily_ghost["best_cleared"] = maxi(prev_cleared, bc)
+
+	if won:
+		var better := false
+		if not prev_won:
+			better = true
+		elif (fw - fl) > (prev_fw - prev_fl):
+			better = true
+		elif (fw - fl) == (prev_fw - prev_fl) and su > 0 and (prev_shots == 0 or su < prev_shots):
+			better = true
+		if better:
+			_daily_ghost["best_won"] = true
+			_daily_ghost["best_frames_won"] = fw
+			_daily_ghost["best_frames_lost"] = fl
+			if su > 0:
+				_daily_ghost["best_shots"] = su
+	elif not prev_won:
+		var better_loss := (
+			fw > prev_fw
+			or (fw == prev_fw and bc >= prev_cleared and (fl < prev_fl or (prev_fw == 0 and prev_fl == 0)))
+		)
+		if better_loss:
+			_daily_ghost["best_frames_won"] = fw
+			_daily_ghost["best_frames_lost"] = fl
+			if su > 0 and (prev_shots == 0 or su < prev_shots):
+				_daily_ghost["best_shots"] = su
+
+
+static func _parse_iso_date_noon_unix(date_str: String) -> int:
+	var s := date_str.strip_edges()
+	var parts := s.split("-")
+	if parts.size() != 3:
+		return -1
+	if not parts[0].is_valid_int() or not parts[1].is_valid_int() or not parts[2].is_valid_int():
+		return -1
+	var y := parts[0].to_int()
+	var m := parts[1].to_int()
+	var d := parts[2].to_int()
+	if y < 2000 or m < 1 or m > 12 or d < 1 or d > 31:
+		return -1
+	return Time.get_unix_time_from_datetime_dict({
+		"year": y,
+		"month": m,
+		"day": d,
+		"hour": 12,
+		"minute": 0,
+		"second": 0,
+	})
+
+
+static func _are_consecutive_dates(prev_date: String, curr_date: String) -> bool:
+	var u_prev := _parse_iso_date_noon_unix(prev_date)
+	var u_curr := _parse_iso_date_noon_unix(curr_date)
+	if u_prev < 0 or u_curr < 0:
+		return false
+	return int(round(float(u_curr - u_prev) / 86400.0)) == 1
 
 
 func _reset_v3_state() -> void:
@@ -287,27 +472,11 @@ func load_progress() -> void:
 			var entry_var: Variant = g_dict[k]
 			if tkey.is_empty() or not (entry_var is Dictionary):
 				continue
-			var entry := entry_var as Dictionary
-			_ghost_records[tkey] = {
-				"certified": bool(entry.get("certified", false)),
-				"best_for": maxi(0, int(entry.get("best_for", 0))),
-				"best_against": maxi(0, int(entry.get("best_against", 0))),
-				"tables_cleared": _sanitize_string_array(entry.get("tables_cleared", [])),
-				"pro_none_clear": bool(entry.get("pro_none_clear", false)),
-				"sight_line_or_harder_tables": _sanitize_string_array(entry.get("sight_line_or_harder_tables", [])),
-			}
+			_ghost_records[tkey] = _sanitize_ghost_record(entry_var as Dictionary)
 
 	var raw_daily: Variant = data.get("daily_ghost", null)
 	if raw_daily is Dictionary:
-		var d_dict := raw_daily as Dictionary
-		_daily_ghost = {
-			"last_date": str(d_dict.get("last_date", "")).strip_edges(),
-			"first_try_done": bool(d_dict.get("first_try_done", false)),
-			"first_try_won": bool(d_dict.get("first_try_won", false)),
-			"best_shots": maxi(0, int(d_dict.get("best_shots", 0))),
-			"streak_days": maxi(0, int(d_dict.get("streak_days", 0))),
-			"completed_days": maxi(0, int(d_dict.get("completed_days", 0))),
-		}
+		_daily_ghost = _sanitize_daily_ghost(raw_daily as Dictionary)
 
 	_peak_rank_tier = clampi(int(data.get("peak_rank_tier", 1)), 1, 6)
 
@@ -717,7 +886,7 @@ func get_callout_medal_tier(kind: String) -> int:
 	return 0
 
 
-# --- v3: Ghost placeholders (reserved for v1.3b-2) ---
+# --- v3: Ghost records & daily dual-track anti-scum persistence (v1.3b-2) ---
 
 func get_ghost_records() -> Dictionary:
 	var out: Dictionary = {}
@@ -725,15 +894,7 @@ func get_ghost_records() -> Dictionary:
 		var tkey := str(k)
 		var raw: Variant = _ghost_records[k]
 		if raw is Dictionary:
-			var entry := raw as Dictionary
-			out[tkey] = {
-				"certified": bool(entry.get("certified", false)),
-				"best_for": maxi(0, int(entry.get("best_for", 0))),
-				"best_against": maxi(0, int(entry.get("best_against", 0))),
-				"tables_cleared": _sanitize_string_array(entry.get("tables_cleared", [])),
-				"pro_none_clear": bool(entry.get("pro_none_clear", false)),
-				"sight_line_or_harder_tables": _sanitize_string_array(entry.get("sight_line_or_harder_tables", [])),
-			}
+			out[tkey] = _sanitize_ghost_record(raw as Dictionary)
 	return out
 
 
@@ -755,15 +916,7 @@ func record_ghost_certified(
 	var entry: Dictionary = _default_ghost_record()
 	var existing_var: Variant = _ghost_records.get(tk, null)
 	if existing_var is Dictionary:
-		var existing := existing_var as Dictionary
-		entry = {
-			"certified": bool(existing.get("certified", false)),
-			"best_for": maxi(0, int(existing.get("best_for", 0))),
-			"best_against": maxi(0, int(existing.get("best_against", 0))),
-			"tables_cleared": _sanitize_string_array(existing.get("tables_cleared", [])),
-			"pro_none_clear": bool(existing.get("pro_none_clear", false)),
-			"sight_line_or_harder_tables": _sanitize_string_array(existing.get("sight_line_or_harder_tables", [])),
-		}
+		entry = _sanitize_ghost_record(existing_var as Dictionary)
 
 	var s_for := maxi(0, score_for)
 	var s_against := maxi(0, score_against)
@@ -795,15 +948,289 @@ func record_ghost_certified(
 	return true
 
 
-func get_daily_ghost() -> Dictionary:
+func record_ghost_frame_outcome(
+	event_key: String,
+	tier_key: String,
+	won: bool,
+	cleared_count: int,
+	failed_ball_idx: int = 0
+) -> bool:
+	var tk := tier_key.strip_edges()
+	if tk.is_empty():
+		return false
+	if not _add_settled_key_internal(event_key):
+		return false
+
+	var entry: Dictionary = _default_ghost_record()
+	var existing_var: Variant = _ghost_records.get(tk, null)
+	if existing_var is Dictionary:
+		entry = _sanitize_ghost_record(existing_var as Dictionary)
+
+	var cc := maxi(0, cleared_count)
+	entry["best_cleared"] = maxi(int(entry.get("best_cleared", 0)), cc)
+	entry["total_frames"] = int(entry.get("total_frames", 0)) + 1
+	if won:
+		entry["won_frames"] = int(entry.get("won_frames", 0)) + 1
+	elif failed_ball_idx >= 1 and failed_ball_idx <= 10:
+		var hist: Dictionary = entry["fail_ball_hist"]
+		var fk := str(failed_ball_idx)
+		hist[fk] = maxi(0, int(hist.get(fk, 0))) + 1
+		entry["fail_ball_hist"] = hist
+
+	var recent: Array = entry["recent_10_results"]
+	recent.append(won)
+	while recent.size() > MAX_GHOST_RECENT_RESULTS:
+		recent.pop_front()
+	entry["recent_10_results"] = recent
+
+	_ghost_records[tk] = entry
+	save_progress()
+	return true
+
+
+func get_ghost_tier_stats(tier_key: String) -> Dictionary:
+	var tk := tier_key.strip_edges()
+	var entry: Dictionary = _default_ghost_record()
+	var raw: Variant = _ghost_records.get(tk, null)
+	if raw is Dictionary:
+		entry = _sanitize_ghost_record(raw as Dictionary)
+
+	var recent: Array = entry["recent_10_results"]
+	var r_count := recent.size()
+	var r_wins := 0
+	for item in recent:
+		if bool(item):
+			r_wins += 1
+	var r_rate := (float(r_wins) / float(r_count)) if r_count > 0 else 0.0
+
+	var hist: Dictionary = entry["fail_ball_hist"]
+	var common_ball := 0
+	var max_fail := 0
+	for ball_i in range(1, 11):
+		var cnt := maxi(0, int(hist.get(str(ball_i), 0)))
+		if cnt > max_fail:
+			max_fail = cnt
+			common_ball = ball_i
+
 	return {
-		"last_date": str(_daily_ghost.get("last_date", "")),
-		"first_try_done": bool(_daily_ghost.get("first_try_done", false)),
-		"first_try_won": bool(_daily_ghost.get("first_try_won", false)),
-		"best_shots": maxi(0, int(_daily_ghost.get("best_shots", 0))),
-		"streak_days": maxi(0, int(_daily_ghost.get("streak_days", 0))),
-		"completed_days": maxi(0, int(_daily_ghost.get("completed_days", 0))),
+		"tier_key": tk,
+		"certified": bool(entry["certified"]),
+		"tables_cleared": entry["tables_cleared"],
+		"sight_line_or_harder_tables": entry["sight_line_or_harder_tables"],
+		"pro_none_clear": bool(entry["pro_none_clear"]),
+		"best_for": int(entry["best_for"]),
+		"best_against": int(entry["best_against"]),
+		"best_cleared": int(entry["best_cleared"]),
+		"total_frames": int(entry["total_frames"]),
+		"won_frames": int(entry["won_frames"]),
+		"recent_10_rate": r_rate,
+		"recent_10_count": r_count,
+		"most_common_fail_ball": common_ball,
 	}
+
+
+func get_ghost_overview() -> Dictionary:
+	var certified_count := 0
+	var highest_tier := 0
+	var total_frames := 0
+	var total_wins := 0
+	for k in _ghost_records.keys():
+		var raw: Variant = _ghost_records[k]
+		if not (raw is Dictionary):
+			continue
+		var entry := _sanitize_ghost_record(raw as Dictionary)
+		total_frames += int(entry["total_frames"])
+		total_wins += int(entry["won_frames"])
+		if bool(entry["certified"]):
+			certified_count += 1
+			var t_num := str(k).strip_edges().to_int()
+			if t_num > highest_tier:
+				highest_tier = t_num
+	return {
+		"certified_tiers_count": certified_count,
+		"highest_certified_tier": highest_tier,
+		"total_ghost_frames": total_frames,
+		"total_ghost_wins": total_wins,
+	}
+
+
+func get_daily_ghost() -> Dictionary:
+	return _copy_daily_ghost_dict(_daily_ghost)
+
+
+func get_daily_ghost_for_date(daily_id: String) -> Dictionary:
+	var cid := daily_id.strip_edges()
+	if not cid.is_empty() and str(_daily_ghost.get("last_date", "")) == cid:
+		return _copy_daily_ghost_dict(_daily_ghost)
+	var view := _default_daily_ghost()
+	view["last_date"] = cid
+	view["streak_days"] = maxi(0, int(_daily_ghost.get("streak_days", 0)))
+	view["completed_days"] = maxi(0, int(_daily_ghost.get("completed_days", 0)))
+	view["last_win_date"] = str(_daily_ghost.get("last_win_date", "")).strip_edges()
+	return view
+
+
+func begin_daily_first_attempt(daily_id: String, _spec: Dictionary = {}, resume_snapshot: Dictionary = {}) -> bool:
+	var cid := daily_id.strip_edges()
+	if cid.is_empty():
+		return false
+	_rollover_daily_if_needed(cid)
+	var status := str(_daily_ghost.get("first_try_status", "not_started"))
+	if status != "not_started" or bool(_daily_ghost.get("first_try_done", false)):
+		return false
+	_daily_ghost["first_try_status"] = "in_progress"
+	_daily_ghost["first_try_done"] = false
+	_daily_ghost["first_try_won"] = false
+	_daily_ghost["first_try_frames_won"] = 0
+	_daily_ghost["first_try_frames_lost"] = 0
+	_daily_ghost["first_try_best_cleared"] = 0
+	_daily_ghost["first_try_resume_snapshot"] = resume_snapshot.duplicate(true)
+	save_progress()
+	return true
+
+
+func update_daily_first_progress(
+	daily_id: String,
+	frames_won: int,
+	frames_lost: int,
+	best_cleared: int,
+	resume_snapshot: Dictionary
+) -> void:
+	var cid := daily_id.strip_edges()
+	if cid.is_empty() or str(_daily_ghost.get("last_date", "")) != cid:
+		return
+	if str(_daily_ghost.get("first_try_status", "not_started")) != "in_progress":
+		return
+	_daily_ghost["first_try_frames_won"] = maxi(0, frames_won)
+	_daily_ghost["first_try_frames_lost"] = maxi(0, frames_lost)
+	_daily_ghost["first_try_best_cleared"] = maxi(
+		maxi(0, int(_daily_ghost.get("first_try_best_cleared", 0))),
+		maxi(0, best_cleared)
+	)
+	_daily_ghost["first_try_resume_snapshot"] = resume_snapshot.duplicate(true)
+	save_progress()
+
+
+func complete_daily_first_attempt(
+	event_key: String,
+	daily_id: String,
+	won: bool,
+	best_cleared: int,
+	frames_won: int,
+	frames_lost: int,
+	shots_used: int
+) -> bool:
+	var cid := daily_id.strip_edges()
+	if cid.is_empty():
+		return false
+	var ek := event_key.strip_edges()
+	if ek.is_empty() or _settled_lookup.has(ek):
+		return false
+	if str(_daily_ghost.get("last_date", "")) == cid:
+		var cur_status := str(_daily_ghost.get("first_try_status", "not_started"))
+		if cur_status == "completed" or cur_status == "abandoned" or bool(_daily_ghost.get("first_try_done", false)):
+			return false
+	if not _add_settled_key_internal(ek):
+		return false
+
+	_rollover_daily_if_needed(cid)
+	var bc := maxi(0, best_cleared)
+	var fw := maxi(0, frames_won)
+	var fl := maxi(0, frames_lost)
+	_daily_ghost["first_try_done"] = true
+	_daily_ghost["first_try_won"] = won
+	_daily_ghost["first_try_status"] = "completed"
+	_daily_ghost["first_try_frames_won"] = fw
+	_daily_ghost["first_try_frames_lost"] = fl
+	_daily_ghost["first_try_best_cleared"] = maxi(maxi(0, int(_daily_ghost.get("first_try_best_cleared", 0))), bc)
+	_daily_ghost["first_try_resume_snapshot"] = {}
+
+	if won:
+		var last_win := str(_daily_ghost.get("last_win_date", "")).strip_edges()
+		if last_win != cid:
+			_daily_ghost["completed_days"] = maxi(0, int(_daily_ghost.get("completed_days", 0))) + 1
+			if _are_consecutive_dates(last_win, cid):
+				_daily_ghost["streak_days"] = maxi(0, int(_daily_ghost.get("streak_days", 0))) + 1
+			else:
+				_daily_ghost["streak_days"] = 1
+			_daily_ghost["last_win_date"] = cid
+	else:
+		_daily_ghost["streak_days"] = 0
+
+	_apply_daily_best_update(won, bc, fw, fl, shots_used)
+	save_progress()
+	return true
+
+
+func abandon_daily_first_attempt(daily_id: String) -> bool:
+	var cid := daily_id.strip_edges()
+	if cid.is_empty():
+		return false
+	_rollover_daily_if_needed(cid)
+	var cur_status := str(_daily_ghost.get("first_try_status", "not_started"))
+	if cur_status == "completed" or cur_status == "abandoned" or bool(_daily_ghost.get("first_try_done", false)):
+		return false
+	_daily_ghost["first_try_done"] = true
+	_daily_ghost["first_try_won"] = false
+	_daily_ghost["first_try_status"] = "abandoned"
+	_daily_ghost["first_try_resume_snapshot"] = {}
+	_daily_ghost["streak_days"] = 0
+	save_progress()
+	return true
+
+
+func record_daily_best_attempt(
+	daily_id: String,
+	won: bool,
+	best_cleared: int,
+	frames_won: int,
+	frames_lost: int,
+	shots_used: int
+) -> void:
+	var cid := daily_id.strip_edges()
+	if cid.is_empty():
+		return
+	_rollover_daily_if_needed(cid)
+	_apply_daily_best_update(won, best_cleared, frames_won, frames_lost, shots_used)
+	save_progress()
+
+
+# --- v3: Weakness report ---
+
+func get_weakness_report(limit: int = 5) -> Array[Dictionary]:
+	var total := 0
+	var rows: Array[Dictionary] = []
+	for k in _miss_stats.keys():
+		var cnt := maxi(0, int(_miss_stats[k]))
+		if cnt > 0:
+			total += cnt
+			rows.append({"id": str(k), "count": cnt})
+	rows.sort_custom(func(a: Dictionary, b: Dictionary) -> bool:
+		var ca := int(a["count"])
+		var cb := int(b["count"])
+		if ca != cb:
+			return ca > cb
+		return str(a["id"]) < str(b["id"])
+	)
+	var max_items := maxi(0, limit)
+	if rows.size() > max_items:
+		rows.resize(max_items)
+	var out: Array[Dictionary] = []
+	for row in rows:
+		var aid := str(row["id"])
+		var cnt := int(row["count"])
+		var def := WeaknessDrillCatalog.get_archetype_def(aid)
+		out.append({
+			"archetype_id": aid,
+			"count": cnt,
+			"ratio": (float(cnt) / float(total)) if total > 0 else 0.0,
+			"title": str(def.get("title", "")),
+			"desc": str(def.get("desc", "")),
+			"drill_title": str(def.get("drill_title", "")),
+			"coaching_tip": str(def.get("coaching_tip", "")),
+			"recommended_stage_id": str(def.get("recommended_stage_id", "")),
+		})
+	return out
 
 
 # --- v3: Peak rank, equipped title, station loadout & briefing memory ---

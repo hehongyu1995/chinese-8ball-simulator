@@ -155,6 +155,64 @@ static func for_sandbox(initial_mode: String = "geometric_pro") -> Dictionary:
 	)
 
 
+static func for_ghost_practice(table_id: String = "") -> Dictionary:
+	return _build_policy(
+		"ghost_practice",
+		ALL_AIM_MODES,
+		"geometric_pro",
+		true,
+		false,
+		true,
+		true,
+		true,
+		true,
+		false,
+		table_id
+	)
+
+
+static func for_ghost_certified(
+	table_id: String,
+	ball_count: int,
+	max_aim_mode: String = ""
+) -> Dictionary:
+	var allowed: Array[String] = COMPETITIVE_AIM_MODES
+	if max_aim_mode == "pro_none":
+		allowed = ["pro_none"]
+	elif max_aim_mode == "sight_line" or (table_id == "vintage_nap" and ball_count >= 6):
+		allowed = HARDCORE_AIM_MODES
+	return _build_policy(
+		"ghost_certified",
+		allowed,
+		allowed[0],
+		true,
+		false,
+		false,
+		false,
+		true,
+		false,
+		false,
+		table_id
+	)
+
+
+static func for_ghost_daily(table_id: String, allowed_aim_modes: Array = []) -> Dictionary:
+	var sanitized := _sanitize_aim_modes(allowed_aim_modes, COMPETITIVE_AIM_MODES, false)
+	return _build_policy(
+		"ghost_daily",
+		sanitized,
+		sanitized[0],
+		true,
+		false,
+		false,
+		false,
+		true,
+		false,
+		false,
+		table_id
+	)
+
+
 static func is_aim_mode_allowed(policy: Dictionary, mode_id: String) -> bool:
 	if mode_id.is_empty():
 		return false

@@ -5903,6 +5903,516 @@ func _process(_delta: float) -> bool:
 			]
 		)
 
+		# ------------------------------------------------------------------
+		# 32. v1.3b-2 Ghost Run-Out: 3-Tier Geometry, Exact Rules,
+		#     Daily Dual-Track Anti-Scum & 6-Tier Rank Alternate Paths
+		# ------------------------------------------------------------------
+		print("--- Section 32: v1.3b-2 Ghost Run-Out Geometry, Rules, Daily & Rank ---")
+
+		# 32a. Target ball IDs (zero duplicate 8-ball), 4 tables x N=2..10 random & fallback verify, vintage_nap & determinism.
+		var ids_ok := true
+		var ids_n2 := GhostLayoutGenerator.get_target_ball_ids(2)
+		var ids_n8 := GhostLayoutGenerator.get_target_ball_ids(8)
+		var ids_n9 := GhostLayoutGenerator.get_target_ball_ids(9)
+		var ids_n10 := GhostLayoutGenerator.get_target_ball_ids(10)
+		if ids_n2 != [1, 8] or ids_n8 != [1, 2, 3, 4, 5, 6, 7, 8] or ids_n9 != [1, 2, 3, 4, 5, 6, 7, 9, 8] or ids_n10 != [1, 2, 3, 4, 5, 6, 7, 9, 10, 8]:
+			ids_ok = false
+		for n_chk in range(2, 11):
+			var arr := GhostLayoutGenerator.get_target_ball_ids(n_chk)
+			if arr.size() != n_chk or arr[arr.size() - 1] != 8:
+				ids_ok = false
+			var seen_id: Dictionary = {}
+			var count_8 := 0
+			for bid in arr:
+				if seen_id.has(bid):
+					ids_ok = false
+				seen_id[bid] = true
+				if bid == 8:
+					count_8 += 1
+			if count_8 != 1:
+				ids_ok = false
+
+		var s32_tables: Array[String] = ["club_casual", "xingpai_pro", "joy_fast", "vintage_nap"]
+		var nap_flag_ok := (
+			GhostLayoutGenerator.table_has_nap("vintage_nap")
+			and not GhostLayoutGenerator.table_has_nap("club_casual")
+			and not GhostLayoutGenerator.table_has_nap("xingpai_pro")
+			and not GhostLayoutGenerator.table_has_nap("joy_fast")
+		)
+		var rand_matrix_ok := true
+		var fb_matrix_ok := true
+		var s32_fail_notes: Array[String] = []
+		var base_spec_32 := sb.get_default_table_spec()
+		var base_cfg_32 := sb.get_default_config()
+		for tid in s32_tables:
+			var t_prof := MatchPhysicsProfile.build(tid, EquipmentCatalog.DEFAULT_CUE_ID, EquipmentCatalog.DEFAULT_TIP_ID, base_spec_32, base_cfg_32)
+			sb.apply_physics_profile(t_prof)
+			var t_geom := sb.get_table_geometry()
+			for n_b in range(2, 11):
+				var seed_s := "s32_test|%s|%d" % [tid, n_b]
+				var gen_res := GhostLayoutGenerator.generate_layout(n_b, tid, seed_s, t_geom, sb)
+				var g_ver := GhostLayoutGenerator.verify_layout(gen_res.get("state", {}), tid, t_geom, sb)
+				if not bool(gen_res.get("ok", false)) or not bool(g_ver.get("ok", false)):
+					rand_matrix_ok = false
+					if s32_fail_notes.size() < 4:
+						s32_fail_notes.append("rnd:%s:%d:%s" % [tid, n_b, ",".join(g_ver.get("reasons", []))])
+				for my in [false, true]:
+					var fb_st := GhostLayoutGenerator.get_fallback_template_state(n_b, tid, bool(my), t_geom)
+					var fb_v := GhostLayoutGenerator.verify_layout(fb_st, tid, t_geom, sb)
+					if not bool(fb_v.get("ok", false)):
+						fb_matrix_ok = false
+						if s32_fail_notes.size() < 4:
+							s32_fail_notes.append("fb:%s:%d:my=%s:%s" % [tid, n_b, str(my), ",".join(fb_v.get("reasons", []))])
+
+		# Determinism check across identical daily seed parameters.
+		var det_prof := MatchPhysicsProfile.build("xingpai_pro", EquipmentCatalog.DEFAULT_CUE_ID, EquipmentCatalog.DEFAULT_TIP_ID, base_spec_32, base_cfg_32)
+		sb.apply_physics_profile(det_prof)
+		var det_geom := sb.get_table_geometry()
+		var det_seed := GhostLayoutGenerator.make_daily_seed("2026-12-27", "xingpai_pro", 2, MatchPhysicsProfile.PHYSICS_REVISION)
+		var det_a := GhostLayoutGenerator.generate_layout(5, "xingpai_pro", det_seed, det_geom, sb)
+		var det_b := GhostLayoutGenerator.generate_layout(5, "xingpai_pro", det_seed, det_geom, sb)
+		var det_ok := _balls_state_close(det_a.get("state", {}), det_b.get("state", {}), 1e-6)
+		sb.apply_physics_profile(MatchPhysicsProfile.build_standard(base_spec_32, base_cfg_32))
+
+		_assert_true(
+			ids_ok and nap_flag_ok and rand_matrix_ok and fb_matrix_ok and det_ok,
+			"32a GhostLayoutGenerator IDs, 4x9 random/fallback verify, nap & determinism (ids=%s, nap=%s, rnd=%s, fb=%s, det=%s, notes=%s)" % [
+				str(ids_ok), str(nap_flag_ok), str(rand_matrix_ok), str(fb_matrix_ok), str(det_ok), ";".join(s32_fail_notes)
+			]
+		)
+
+		# 32b. Exact GhostChallengeMode rule order, first-shot BIH lock, practice continuation & race-to-3 lifecycle.
+		var gm_t := GhostChallengeMode.new()
+		gm_t.sim_bridge = sb
+		var s32_r := 0.028575
+		var mk_g_state := func(ids_alive: Array, cue_xz: Vector2 = Vector2(-0.50, 0.0)) -> Dictionary:
+			var arr: Array = [{
+				"id": 0, "state": "stationary", "pos": [cue_xz.x, s32_r, cue_xz.y],
+				"vel": [0.0, 0.0, 0.0], "omega": [0.0, 0.0, 0.0], "quat": [0.0, 0.0, 0.0, 1.0],
+			}]
+			var idx_i := 0
+			for bid_v in ids_alive:
+				var bid := int(bid_v)
+				arr.append({
+					"id": bid, "state": "stationary",
+					"pos": [0.10 + float(idx_i) * 0.20, s32_r, -0.20 + float(idx_i % 2) * 0.40],
+					"vel": [0.0, 0.0, 0.0], "omega": [0.0, 0.0, 0.0], "quat": [0.0, 0.0, 0.0, 1.0],
+				})
+				idx_i += 1
+			return {"balls": arr}
+
+		# First-shot BIH movable multiple times, then locked permanently after shot 1.
+		gm_t.start_run({"sub_mode": GhostChallengeMode.GhostSubMode.PRACTICE, "ball_count": 3, "table_id": "xingpai_pro", "custom_start_state": mk_g_state.call([1, 2, 8])}, base_spec_32)
+		var bih_init_ok := (
+			gm_t.bih_available
+			and gm_t.set_cue_ball_position(Vector2(-0.40, 0.15))
+			and gm_t.set_cue_ball_position(Vector2(-0.30, -0.10))
+		)
+		var shot1_pre := gm_t.current_state.duplicate(true)
+		var shot1_post: Dictionary = mk_g_state.call([2, 8], Vector2(-0.15, 0.0))
+		var shot1_res := gm_t.evaluate_shot_outcome(shot1_pre, _mk_summary(1, [1], []), shot1_post)
+		var bih_locked_ok := (
+			not gm_t.bih_available
+			and not gm_t.set_cue_ball_position(Vector2(-0.20, 0.20))
+			and str(shot1_res.get("outcome", "")) == "continue"
+			and not bool(shot1_res.get("frame_over", true))
+		)
+
+		# Early 8-ball (both ordinary + 8 in same shot) -> loss.
+		gm_t.start_run({"sub_mode": GhostChallengeMode.GhostSubMode.CERTIFIED, "ball_count": 3, "table_id": "xingpai_pro", "custom_start_state": mk_g_state.call([1, 2, 8])}, base_spec_32)
+		var early8_g := gm_t.evaluate_shot_outcome(gm_t.current_state.duplicate(true), _mk_summary(1, [1, 8], []), mk_g_state.call([2]))
+		var early8_g_ok := (bool(early8_g["frame_over"]) and not bool(early8_g["frame_won"]) and str(early8_g["outcome"]) == "early_eight")
+
+		# No-hit foul -> loss.
+		gm_t.start_run({"sub_mode": GhostChallengeMode.GhostSubMode.CERTIFIED, "ball_count": 3, "table_id": "xingpai_pro", "custom_start_state": mk_g_state.call([1, 2, 8])}, base_spec_32)
+		var nohit_g := gm_t.evaluate_shot_outcome(gm_t.current_state.duplicate(true), _mk_summary(-1, [], [0]), gm_t.current_state.duplicate(true))
+		var nohit_g_ok := (bool(nohit_g["frame_over"]) and not bool(nohit_g["frame_won"]) and bool(nohit_g["foul"]))
+
+		# Scratch foul -> loss.
+		gm_t.start_run({"sub_mode": GhostChallengeMode.GhostSubMode.CERTIFIED, "ball_count": 3, "table_id": "xingpai_pro", "custom_start_state": mk_g_state.call([1, 2, 8])}, base_spec_32)
+		var scr_g := gm_t.evaluate_shot_outcome(gm_t.current_state.duplicate(true), _mk_summary(1, [1], [], true), mk_g_state.call([2, 8]))
+		var scr_g_ok := (bool(scr_g["frame_over"]) and not bool(scr_g["frame_won"]) and bool(scr_g["foul"]))
+
+		# Touching 8-ball first while ordinary balls remain -> loss.
+		gm_t.start_run({"sub_mode": GhostChallengeMode.GhostSubMode.CERTIFIED, "ball_count": 3, "table_id": "xingpai_pro", "custom_start_state": mk_g_state.call([1, 2, 8])}, base_spec_32)
+		var hit8_g := gm_t.evaluate_shot_outcome(gm_t.current_state.duplicate(true), _mk_summary(8, [1], []), mk_g_state.call([2, 8]))
+		var hit8_g_ok := (bool(hit8_g["frame_over"]) and not bool(hit8_g["frame_won"]) and bool(hit8_g["foul"]))
+
+		# Clear ordinary -> legal 8-ball win.
+		gm_t.start_run({"sub_mode": GhostChallengeMode.GhostSubMode.CERTIFIED, "ball_count": 2, "table_id": "xingpai_pro", "custom_start_state": mk_g_state.call([1, 8])}, base_spec_32)
+		gm_t.evaluate_shot_outcome(gm_t.current_state.duplicate(true), _mk_summary(1, [1], []), mk_g_state.call([8]))
+		var win8_g := gm_t.evaluate_shot_outcome(gm_t.current_state.duplicate(true), _mk_summary(8, [8], []), mk_g_state.call([]))
+		var win8_g_ok := (bool(win8_g["frame_over"]) and bool(win8_g["frame_won"]) and str(win8_g["outcome"]) == "frame_cleared")
+
+		# Practice miss -> continue_after_miss_in_practice() locks out BIH & certification permanently.
+		gm_t.start_run({"sub_mode": GhostChallengeMode.GhostSubMode.PRACTICE, "ball_count": 3, "table_id": "xingpai_pro", "custom_start_state": mk_g_state.call([1, 2, 8])}, base_spec_32)
+		gm_t.evaluate_shot_outcome(gm_t.current_state.duplicate(true), _mk_summary(1, [], [1]), mk_g_state.call([1, 2, 8]))
+		var cont_ok := (
+			gm_t.continue_after_miss_in_practice()
+			and gm_t.continued_after_miss
+			and not gm_t.bih_available
+			and not gm_t.is_certified_eligible()
+			and gm_t.stage == GhostChallengeMode.GhostStage.PLAYING
+		)
+
+		# Certified race-to-3 (3:1): PLAYING -> FRAME_RESULT -> advance_frame (idempotent) -> SERIES_RESULT.
+		gm_t.start_run({"sub_mode": GhostChallengeMode.GhostSubMode.CERTIFIED, "ball_count": 2, "table_id": "xingpai_pro", "race_to": 3}, base_spec_32)
+		var g_seq: Array[bool] = [true, false, true, true]
+		var series_flow_ok := true
+		for fi in range(g_seq.size()):
+			var won_f: bool = g_seq[fi]
+			if gm_t.stage != GhostChallengeMode.GhostStage.PLAYING:
+				series_flow_ok = false
+			if won_f:
+				var st_only8: Dictionary = mk_g_state.call([8])
+				gm_t.current_state = st_only8.duplicate(true)
+				gm_t.evaluate_shot_outcome(st_only8, _mk_summary(8, [8], []), mk_g_state.call([]))
+			else:
+				gm_t.evaluate_shot_outcome(gm_t.current_state.duplicate(true), _mk_summary(-1, [], [0]), gm_t.current_state.duplicate(true))
+			if fi < g_seq.size() - 1:
+				if gm_t.stage != GhostChallengeMode.GhostStage.FRAME_RESULT:
+					series_flow_ok = false
+				if gm_t.advance_frame(base_spec_32).is_empty():
+					series_flow_ok = false
+				if not gm_t.advance_frame(base_spec_32).is_empty():
+					series_flow_ok = false # Must be idempotent while PLAYING
+			else:
+				if gm_t.stage != GhostChallengeMode.GhostStage.SERIES_RESULT or not gm_t.run_over or not gm_t.run_won:
+					series_flow_ok = false
+				if gm_t.player_frames != 3 or gm_t.ghost_frames != 1:
+					series_flow_ok = false
+
+		_assert_true(
+			bih_init_ok and bih_locked_ok and early8_g_ok and nohit_g_ok and scr_g_ok and hit8_g_ok and win8_g_ok and cont_ok and series_flow_ok,
+			"32b Ghost rules, BIH lock, practice continue & race-to-3 (bih=%s/%s, e8=%s, nh=%s, scr=%s, h8=%s, w8=%s, cont=%s, ser=%s)" % [
+				str(bih_init_ok), str(bih_locked_ok), str(early8_g_ok), str(nohit_g_ok),
+				str(scr_g_ok), str(hit8_g_ok), str(win8_g_ok), str(cont_ok), str(series_flow_ok)
+			]
+		)
+
+		# 32c. Daily Ghost dual-track anti-scum & lossless resume.
+		var s32_orig_store: ProgressStore = _pending_root.progress_store
+		var s32_iso_store := ProgressStore.new("user://test_v13b2_s32_progress.json")
+		s32_iso_store.clear_all(true)
+		_pending_root.progress_store = s32_iso_store
+
+		var d_id := GhostLayoutGenerator.get_local_daily_id()
+		var started_df: bool = _pending_root.start_ghost_run({
+			"sub_mode": GhostChallengeMode.GhostSubMode.DAILY_FIRST,
+			"daily_id": d_id,
+			"cue_id": "carbon_ld",
+			"tip_id": "tip_hard",
+		})
+		var df_saved_state: Dictionary = _pending_root.current_state.duplicate(true)
+		var df_rec1 := s32_iso_store.get_daily_ghost_for_date(d_id)
+		var df_persist_ok := (
+			started_df
+			and str(df_rec1.get("first_try_status", "")) == "in_progress"
+			and not (df_rec1.get("first_try_resume_snapshot", {}) as Dictionary).is_empty()
+		)
+		_pending_root.enter_main_menu(false)
+		var dup_begin_rejected := not s32_iso_store.begin_daily_first_attempt(d_id, {}, {})
+		_pending_root.apply_equipment_selection("club_casual", "maple_classic", "tip_soft", false)
+		var resumed_ok: bool = _pending_root.resume_daily_first_ghost(d_id)
+		var res_eq: Dictionary = _pending_root.get_active_equipment()
+		var resume_lossless_ok := (
+			resumed_ok
+			and _balls_state_close(_pending_root.current_state, df_saved_state, 1e-5)
+			and str(res_eq.get("cue_id", "")) == "carbon_ld"
+			and str(res_eq.get("tip_id", "")) == "tip_hard"
+		)
+		_pending_root.enter_main_menu(false)
+		var abandon_ok := s32_iso_store.abandon_daily_first_attempt(d_id)
+		var df_after_ab := s32_iso_store.get_daily_ghost_for_date(d_id)
+		var abandon_locked_ok := (
+			abandon_ok
+			and str(df_after_ab.get("first_try_status", "")) == "abandoned"
+			and bool(df_after_ab.get("first_try_done", false))
+			and not s32_iso_store.begin_daily_first_attempt(d_id, {}, {})
+		)
+
+		# Verify daily_best never mutates settled first-try fields / streak_days / completed_days.
+		var s32_iso_daily2 := ProgressStore.new("user://test_v13b2_s32_daily2.json")
+		s32_iso_daily2.clear_all(true)
+		var d_id2 := "2026-12-27"
+		s32_iso_daily2.begin_daily_first_attempt(d_id2, {}, {})
+		var comp_ok := s32_iso_daily2.complete_daily_first_attempt("df2|end", d_id2, true, 5, 3, 1, 14)
+		var before_best := s32_iso_daily2.get_daily_ghost_for_date(d_id2)
+		s32_iso_daily2.record_daily_best_attempt(d_id2, false, 2, 0, 3, 9)
+		s32_iso_daily2.record_daily_best_attempt(d_id2, true, 5, 3, 0, 11)
+		var after_best := s32_iso_daily2.get_daily_ghost_for_date(d_id2)
+		var dual_track_ok := (
+			comp_ok
+			and str(after_best["first_try_status"]) == str(before_best["first_try_status"])
+			and bool(after_best["first_try_won"]) == bool(before_best["first_try_won"])
+			and int(after_best["streak_days"]) == int(before_best["streak_days"])
+			and int(after_best["completed_days"]) == int(before_best["completed_days"])
+			and int(after_best["best_attempts"]) == int(before_best["best_attempts"]) + 2
+			and int(after_best["best_frames_lost"]) == 0
+			and int(after_best["best_shots"]) == 11
+		)
+		s32_iso_daily2.clear_all(true)
+		_pending_root.progress_store = s32_orig_store
+		s32_iso_store.clear_all(true)
+
+		_assert_true(
+			df_persist_ok and dup_begin_rejected and resume_lossless_ok and abandon_locked_ok and dual_track_ok,
+			"32c Daily Ghost dual-track anti-scum & resume (persist=%s, dup_rej=%s, resume=%s, abandon=%s, dual=%s)" % [
+				str(df_persist_ok), str(dup_begin_rejected), str(resume_lossless_ok), str(abandon_locked_ok), str(dual_track_ok)
+			]
+		)
+
+		# 32d. RankSystem Ghost alternate promotion ladder (L2 wide cap, L3/L4/L5) & 8/10-ball honors.
+		var ps_g_rk := ProgressStore.new("user://test_v13b2_ghost_rank.json")
+		ps_g_rk.clear_all(true)
+		ps_g_rk.record_ghost_certified("gr|c3", "3", "club_casual", 3, 0, false, false)
+		ps_g_rk.record_ghost_certified("gr|c4", "4", "club_casual", 3, 0, false, false)
+		ps_g_rk.record_ghost_certified("gr|c5", "5", "club_casual", 3, 0, false, false)
+		ps_g_rk.record_ghost_certified("gr|c6", "6", "club_casual", 3, 0, true, true)
+		var gr_l2_cap := int(RankSystem.compute_rank_summary(ps_g_rk)["tier"])
+		ps_g_rk.record_ghost_certified("gr|x4", "4", "xingpai_pro", 3, 1, false, false)
+		var gr_l3 := int(RankSystem.compute_rank_summary(ps_g_rk)["tier"])
+		ps_g_rk.record_ghost_certified("gr|j5", "5", "joy_fast", 3, 1, false, false)
+		var gr_l4 := int(RankSystem.compute_rank_summary(ps_g_rk)["tier"])
+		ps_g_rk.record_ghost_certified("gr|v6", "6", "vintage_nap", 3, 2, false, true)
+		var gr_l5 := int(RankSystem.compute_rank_summary(ps_g_rk)["tier"])
+		ps_g_rk.record_ghost_certified("gr|g8", "8", "xingpai_pro", 3, 1, false, false)
+		ps_g_rk.record_ghost_certified("gr|g10", "10", "joy_fast", 3, 2, false, false)
+		var gr_titles: Array = RankSystem.compute_rank_summary(ps_g_rk).get("unlocked_titles", [])
+		var gr_honors_ok := (gr_titles.has("幽灵终结者") and gr_titles.has("十球清台大师"))
+		ps_g_rk.clear_all(true)
+		_assert_true(
+			gr_l2_cap == 2 and gr_l3 == 3 and gr_l4 == 4 and gr_l5 == 5 and gr_honors_ok,
+			"32d RankSystem Ghost alt ladder & honors (tiers=%d/%d/%d/%d, honors=%s)" % [
+				gr_l2_cap, gr_l3, gr_l4, gr_l5, str(gr_honors_ok)
+			]
+		)
+
+		# ------------------------------------------------------------------
+		# 33. v1.3b-2 Best-Shot Zero-Pollution Replay, Weakness Drills,
+		#     LAN v3 Title Compat & Compliance Audit
+		# ------------------------------------------------------------------
+		print("--- Section 33: v1.3b-2 Best-Shot Replay, Weakness Drills, LAN Title & Audit ---")
+
+		# 33a. Cross-table Best-Shot standalone replay (zero pollution + LAN guard + invalid rejections).
+		var s33_orig_store: ProgressStore = _pending_root.progress_store
+		var s33_iso_store := ProgressStore.new("user://test_v13b2_s33_progress.json")
+		s33_iso_store.clear_all(true)
+		_pending_root.progress_store = s33_iso_store
+
+		v13_gfx.apply_preset("ultra")
+		var joy_prof := MatchPhysicsProfile.build("joy_fast", "carbon_ld", "tip_hard", base_spec_32, base_cfg_32)
+		sb.apply_physics_profile(joy_prof)
+		var bs_state := {"balls": [
+			{"id": 0, "state": "stationary", "pos": [-0.30, s32_r, 0.0], "vel": [0.0, 0.0, 0.0], "omega": [0.0, 0.0, 0.0], "quat": [0.0, 0.0, 0.0, 1.0]},
+			{"id": 1, "state": "stationary", "pos": [0.25, s32_r, 0.0], "vel": [0.0, 0.0, 0.0], "omega": [0.0, 0.0, 0.0], "quat": [0.0, 0.0, 0.0, 1.0]},
+		]}
+		var bs_shot := {"cue_ball_id": 0, "aim_yaw": 0.0, "speed": 3.0, "tip_x": 0.0, "tip_y": 0.0, "elevation_deg": 3.0}
+		var bs_base_cand := {
+			"match_id": "m_bs_33", "frame_index": 1, "shot_index": 2,
+			"pre_shot_state": bs_state, "executed_shot": bs_shot,
+			"physics_profile": joy_prof, "physics_revision": MatchPhysicsProfile.PHYSICS_REVISION,
+			"callout_type": "bank", "callout_label": "第1局 · 一库翻袋",
+			"score": 300.0, "table_id": "joy_fast", "cue_id": "carbon_ld", "tip_id": "tip_hard",
+			"is_legal_pot": true, "pots_count": 1,
+		}
+		var rej_foul := bs_base_cand.duplicate(true)
+		rej_foul["is_foul"] = true
+		var rej_sb := bs_base_cand.duplicate(true)
+		rej_sb["is_sandbox"] = true
+		var rej_rep := bs_base_cand.duplicate(true)
+		rej_rep["is_replay"] = true
+		var rej_ai := bs_base_cand.duplicate(true)
+		rej_ai["is_ai_shot"] = true
+		var tracker_t := BestShotTracker.new()
+		var bs_reject_ok := (
+			not tracker_t.consider_shot(rej_foul)
+			and not tracker_t.consider_shot(rej_sb)
+			and not tracker_t.consider_shot(rej_rep)
+			and not tracker_t.consider_shot(rej_ai)
+			and tracker_t.consider_shot(bs_base_cand)
+		)
+
+		# Switch active session to vintage_nap Ghost Practice and record baseline before replay.
+		_pending_root.start_ghost_run({
+			"sub_mode": GhostChallengeMode.GhostSubMode.PRACTICE,
+			"ball_count": 4,
+			"table_id": "vintage_nap",
+			"cue_id": "maple_classic",
+			"tip_id": "tip_soft",
+		})
+		_pending_root.best_shot_tracker.reset()
+		var bs_accepted: bool = _pending_root.best_shot_tracker.consider_shot(bs_base_cand)
+		var pre_eq: Dictionary = _pending_root.get_active_equipment()
+		var pre_prof: Dictionary = sb.get_active_physics_profile()
+		var pre_state: Dictionary = _pending_root.current_state.duplicate(true)
+		var pre_ghost_snap: Dictionary = _pending_root.get_ghost_snapshot()
+		var pre_career: Dictionary = s33_iso_store.get_career_stats()
+		var pre_bs_rec: Dictionary = _pending_root.get_best_shot_record()
+
+		var entered_bs: bool = _pending_root.play_best_shot_replay()
+		var active_during_bs: bool = _pending_root.is_best_shot_replay_active() and _pending_root.hud.is_best_shot_replay_banner_visible()
+		var stopped_bs: bool = _pending_root.stop_best_shot_replay()
+		var inactive_after_bs: bool = not _pending_root.is_best_shot_replay_active() and not _pending_root.hud.is_best_shot_replay_banner_visible()
+
+		var post_eq: Dictionary = _pending_root.get_active_equipment()
+		var post_prof: Dictionary = sb.get_active_physics_profile()
+		var post_ghost_snap: Dictionary = _pending_root.get_ghost_snapshot()
+		var post_career: Dictionary = s33_iso_store.get_career_stats()
+		var post_bs_rec: Dictionary = _pending_root.get_best_shot_record()
+		var zero_poll_ok := (
+			str(post_eq.get("table_id", "")) == str(pre_eq.get("table_id", ""))
+			and str(post_eq.get("table_id", "")) == "vintage_nap"
+			and str(post_prof.get("profile_hash", "")) == str(pre_prof.get("profile_hash", ""))
+			and _balls_state_close(_pending_root.current_state, pre_state, 1e-5)
+			and int(post_ghost_snap.get("player_frames", -1)) == int(pre_ghost_snap.get("player_frames", -2))
+			and int(post_ghost_snap.get("ghost_frames", -1)) == int(pre_ghost_snap.get("ghost_frames", -2))
+			and int(post_career.get("total_shots", -1)) == int(pre_career.get("total_shots", -2))
+			and str(post_bs_rec.get("match_id", "")) == str(pre_bs_rec.get("match_id", ""))
+			and v13_gfx.preset == "ultra"
+		)
+
+		# LAN active match guard rejects play_best_shot_replay().
+		var saved_app_mode: int = _pending_root.app_mode
+		var saved_match_over: bool = _pending_root.match_mode.match_over
+		_pending_root.app_mode = _pending_root.AppMode.LAN_PVP
+		_pending_root.match_mode.match_over = false
+		var lan_guard_ok: bool = not _pending_root.play_best_shot_replay()
+		_pending_root.app_mode = saved_app_mode
+		_pending_root.match_mode.match_over = saved_match_over
+
+		_assert_true(
+			bs_reject_ok and bs_accepted and entered_bs and active_during_bs and stopped_bs and inactive_after_bs and zero_poll_ok and lan_guard_ok,
+			"33a Best-Shot cross-table replay zero pollution & LAN guard (rej=%s, play=%s/%s, stop=%s/%s, zp=%s, lan=%s)" % [
+				str(bs_reject_ok), str(entered_bs), str(active_during_bs),
+				str(stopped_bs), str(inactive_after_bs), str(zero_poll_ok), str(lan_guard_ok)
+			]
+		)
+
+		# 33b. WeaknessDrillCatalog (7 archetypes x 2 tables), start_weakness_drill & 3-tab ProfileModal.
+		var drills_valid_ok := true
+		var drill_fail_notes: Array[String] = []
+		for tid_d in ["xingpai_pro", "vintage_nap"]:
+			var d_prof := MatchPhysicsProfile.build(tid_d, EquipmentCatalog.DEFAULT_CUE_ID, EquipmentCatalog.DEFAULT_TIP_ID, base_spec_32, base_cfg_32)
+			sb.apply_physics_profile(d_prof)
+			var d_geom := sb.get_table_geometry()
+			for aid in WeaknessDrillCatalog.ARCHETYPE_ORDER:
+				var dr := WeaknessDrillCatalog.build_drill_state(aid, d_geom)
+				var dr_state := {"balls": dr.get("balls", [])}
+				for b_v in (dr.get("balls", []) as Array):
+					var bd := b_v as Dictionary
+					var bp: Array = bd.get("pos", [0.0, s32_r, 0.0])
+					if not sb.is_valid_ball_placement(dr_state, int(bd.get("id", -1)), float(bp[0]), float(bp[2])):
+						drills_valid_ok = false
+						if drill_fail_notes.size() < 4:
+							drill_fail_notes.append("%s:%s:b%d" % [tid_d, aid, int(bd.get("id", -1))])
+		sb.apply_physics_profile(MatchPhysicsProfile.build_standard(base_spec_32, base_cfg_32))
+
+		var expected_thin := WeaknessDrillCatalog.build_drill_state("thin_cut", sb.get_table_geometry())
+		var drill_launched: bool = _pending_root.start_weakness_drill("thin_cut")
+		var drill_state_ok: bool = (
+			drill_launched
+			and _pending_root.app_mode == _pending_root.AppMode.FREE_PLAY
+			and absf(_pending_root.aim_yaw - float(expected_thin.get("recommended_aim_yaw", 0.0))) < 1e-4
+			and _balls_state_close(_pending_root.current_state, {"balls": expected_thin.get("balls", [])}, 1e-4)
+		)
+
+		# ProfileModal 3-tab switch with empty and non-empty weakness_items.
+		var pm: ProfileModal = _pending_root.profile_modal
+		var pm_ok := (pm != null)
+		if pm != null:
+			_pending_root.open_profile_modal(0)
+			for tab_i in [0, 1, 2]:
+				pm.select_tab(tab_i)
+			pm_ok = pm_ok and pm.is_open()
+			s33_iso_store.record_miss_archetype("thin_cut")
+			s33_iso_store.record_miss_archetype("thin_cut")
+			s33_iso_store.record_miss_archetype("bank_shot")
+			_pending_root.open_profile_modal(2)
+			for tab_j in [2, 1, 0, 2]:
+				pm.select_tab(tab_j)
+			pm_ok = pm_ok and pm.is_open()
+			pm.close_modal()
+		_pending_root.enter_main_menu(false)
+		_pending_root.progress_store = s33_orig_store
+		s33_iso_store.clear_all(true)
+
+		_assert_true(
+			drills_valid_ok and drill_state_ok and pm_ok,
+			"33b WeaknessDrillCatalog 7x2 valid, start_weakness_drill & 3-tab ProfileModal (valid=%s, launch=%s, pm=%s, notes=%s)" % [
+				str(drills_valid_ok), str(drill_state_ok), str(pm_ok), ";".join(drill_fail_notes)
+			]
+		)
+
+		# 33c. LAN v3 player_title backward compatibility.
+		var hello_with_title := LanProtocol.make_hello("玩家A", "炸清猎手")
+		var hello_legacy := hello_with_title.duplicate(true)
+		hello_legacy.erase("player_title")
+		var badge_with := LanLobbyModal.format_player_badge("玩家A", "炸清猎手")
+		var badge_no := LanLobbyModal.format_player_badge("玩家A", "")
+		var lan_title_ok := (
+			LanProtocol.RULES_SCHEMA_VERSION == 3
+			and LanProtocol.PHYSICS_REVISION == "c8b-phys-2"
+			and str(hello_with_title.get("player_title", "")) == "炸清猎手"
+			and LanProtocol.sanitize_player_title(hello_legacy.get("player_title", "")) == ""
+			and badge_with == "玩家A · 「炸清猎手」"
+			and badge_no == "玩家A"
+		)
+		_assert_true(
+			lan_title_ok,
+			"33c LAN v3 player_title handshake & legacy compatibility verified (badge='%s' / '%s')" % [badge_with, badge_no]
+		)
+
+		# 33d. Full v1.3b-2 Zero-Tofu / Zero-Emoji compliance & GPUParticles3D == 0.
+		var b2_strings: Array[String] = []
+		b2_strings.append_array(GhostSelectModal.get_all_static_ui_strings())
+		b2_strings.append_array(WeaknessDrillCatalog.get_all_ui_strings())
+		b2_strings.append_array(ProfileModal.get_all_static_ui_strings())
+		b2_strings.append_array(PreMatchModal.get_all_static_ui_strings())
+		b2_strings.append_array(MenuController.get_all_static_ui_strings())
+		var b2_missing := 0
+		var b2_emojis := 0
+		var b2_samples: Array[String] = []
+		for s2 in b2_strings:
+			for mc2 in UiFont.find_missing_chars(s2):
+				b2_missing += 1
+				if b2_samples.size() < 6:
+					b2_samples.append(str(mc2))
+			b2_emojis += _count_disallowed_emojis(s2)
+
+		var b2_file_missing := 0
+		var b2_files := [
+			"res://scripts/presentation/ghost_select_modal.gd",
+			"res://scripts/rules/weakness_drill_catalog.gd",
+			"res://scripts/presentation/profile_modal.gd",
+			"res://scripts/presentation/pre_match_modal.gd",
+			"res://scripts/presentation/menu_controller.gd",
+			"res://scripts/presentation/hud_controller.gd",
+			"res://scripts/rules/ghost_challenge_mode.gd",
+		]
+		for fp2 in b2_files:
+			var ftxt2 := FileAccess.get_file_as_string(fp2)
+			for mc3 in UiFont.find_missing_chars(ftxt2):
+				b2_file_missing += 1
+				if b2_samples.size() < 8:
+					b2_samples.append(str(mc3))
+
+		var s33_gpu_count := 0
+		var s33_stack: Array[Node] = [_pending_root]
+		while not s33_stack.is_empty():
+			var n33: Node = s33_stack.pop_back()
+			if n33 is GPUParticles3D:
+				s33_gpu_count += 1
+			for ch33 in n33.get_children():
+				s33_stack.append(ch33)
+
+		_assert_true(
+			b2_missing == 0 and b2_file_missing == 0 and b2_emojis == 0 and s33_gpu_count == 0,
+			"33d v1.3b-2 Compliance audit (ui_miss=%d, file_miss=%d, emojis=%d, gpu_p=%d, samples=%s)" % [
+				b2_missing, b2_file_missing, b2_emojis, s33_gpu_count, ",".join(b2_samples)
+			]
+		)
+
 		# Clean up isolated test settings file.
 		if _test_gset != null:
 			_test_gset.delete_file()

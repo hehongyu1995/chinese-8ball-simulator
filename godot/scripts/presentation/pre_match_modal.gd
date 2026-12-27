@@ -101,6 +101,75 @@ func open_modal(context: Dictionary) -> void:
 	_root.visible = true
 
 
+func open_for_ghost(cfg: Dictionary) -> void:
+	var sub_mode := GhostChallengeMode.parse_sub_mode(cfg.get("sub_mode", GhostChallengeMode.GhostSubMode.CERTIFIED))
+	var req_table := str(cfg.get("table_id", EquipmentCatalog.DEFAULT_TABLE_ID))
+	var table_id := req_table if EquipmentCatalog.is_valid_table_id(req_table) else EquipmentCatalog.DEFAULT_TABLE_ID
+	var t_data := EquipmentCatalog.get_table(table_id)
+	var t_name := str(t_data.get("name", "星牌标准赛台"))
+	var ball_count := clampi(int(cfg.get("ball_count", 5)), GhostLayoutGenerator.MIN_BALL_COUNT, GhostLayoutGenerator.MAX_BALL_COUNT)
+	var race_to := clampi(int(cfg.get("race_to", 3)), 1, 5)
+	var daily_id := str(cfg.get("daily_id", "")).strip_edges()
+
+	var title_txt := str(cfg.get("title", "")).strip_edges()
+	var sub_txt := str(cfg.get("subtitle", "")).strip_edges()
+	var rule_txt := str(cfg.get("rule_summary", "")).strip_edges()
+	var ai_txt := str(cfg.get("ai_summary", "")).strip_edges()
+	var cue_adv := str(cfg.get("cue_advice", "")).strip_edges()
+
+	if title_txt.is_empty():
+		match sub_mode:
+			GhostChallengeMode.GhostSubMode.DAILY_FIRST:
+				title_txt = "◆ 每日幽灵首战 · 战前选杆"
+			GhostChallengeMode.GhostSubMode.DAILY_BEST:
+				title_txt = "◆ 每日幽灵刷分 · 战前选杆"
+			_:
+				title_txt = "◆ 幽灵认证挑战 · 战前选杆"
+
+	if sub_txt.is_empty():
+		if not daily_id.is_empty():
+			sub_txt = "%s · %s · %d 球幽灵 · 抢 %d 局" % [daily_id, t_name, ball_count, race_to]
+		else:
+			sub_txt = "%s · %d 球幽灵 · 抢 %d 局" % [t_name, ball_count, race_to]
+
+	if rule_txt.is_empty():
+		var max_aim := str(cfg.get("max_aim_mode", ""))
+		var aim_note := "禁用物理透视"
+		if max_aim == "pro_none":
+			aim_note = "全程职业盲打（冲无辅荣誉）"
+		elif max_aim == "sight_line":
+			aim_note = "仅限老炮准星 / 职业盲打"
+		rule_txt = "抢 %d 局 · 仅首杆自由球 · 断杆幽灵得 1 局 · %s · 本场锁定所选球杆与皮头" % [race_to, aim_note]
+
+	if ai_txt.is_empty():
+		match sub_mode:
+			GhostChallengeMode.GhostSubMode.DAILY_FIRST:
+				ai_txt = "今日唯一正式首战，进局即锁死球杆与皮头并计入连胜天数"
+			GhostChallengeMode.GhostSubMode.DAILY_BEST:
+				ai_txt = "自由刷分冲击今日最佳比分与最少杆数，不覆盖首战记录"
+			_:
+				ai_txt = "一杆清台胜幽灵 · 连续走位与低失误率是通关关键"
+
+	if cue_adv.is_empty():
+		cue_adv = "紧袋或快呢台推荐低碳低让点前节配中/软皮头以稳控走位。"
+
+	var ctx := cfg.duplicate(true)
+	ctx["mode_kind"] = "ghost"
+	ctx["sub_mode"] = sub_mode
+	ctx["table_id"] = table_id
+	ctx["ball_count"] = ball_count
+	ctx["race_to"] = race_to
+	ctx["lock_table"] = true
+	ctx["allow_warmup_trial"] = false
+	ctx["title"] = title_txt
+	ctx["subtitle"] = sub_txt
+	ctx["diff_summary"] = str(cfg.get("diff_summary", t_data.get("feel_summary", "")))
+	ctx["rule_summary"] = rule_txt
+	ctx["ai_summary"] = ai_txt
+	ctx["cue_advice"] = cue_adv
+	open_modal(ctx)
+
+
 func close_modal() -> void:
 	if _root == null or not _root.visible:
 		return
@@ -129,6 +198,9 @@ func get_current_loadout() -> Dictionary:
 static func get_all_static_ui_strings() -> Array[String]:
 	var strings: Array[String] = [
 		"◆ 战前简报与选杆",
+		"◆ 幽灵认证挑战 · 战前选杆",
+		"◆ 每日幽灵首战 · 战前选杆",
+		"◆ 每日幽灵刷分 · 战前选杆",
 		"返回 (Esc)",
 		"◆ 本站锁定球台",
 		"本台特点：",
