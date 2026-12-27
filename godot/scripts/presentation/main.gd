@@ -172,9 +172,8 @@ func _ready() -> void:
 		hud.show_banner("GDExtension 初始化失败: " + sim_bridge.last_error, Color(1.0, 0.35, 0.35), 10.0)
 		return
 
-	var crashed_last := false
 	if DisplayServer.get_name() != "headless":
-		crashed_last = CrashDiag.begin_session(sim_bridge)
+		CrashDiag.begin_session(sim_bridge)
 
 	_stages = ChallengeCatalog.get_all_stages()
 	challenge_mode = ChallengeMode.new(progress_store)
@@ -267,8 +266,6 @@ func _ready() -> void:
 	else:
 		enter_main_menu()
 		set_mobile_mode(want_mobile)
-		if crashed_last and DisplayServer.get_name() != "headless":
-			open_crash_diag_modal(true)
 
 
 func _notification(what: int) -> void:

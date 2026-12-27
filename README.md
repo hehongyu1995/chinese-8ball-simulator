@@ -15,6 +15,22 @@
   <img src="https://img.shields.io/badge/Version-v1.1.3_%7C_1.0.0--vr-f59e0b" alt="Version v1.1.3 | 1.0.0-vr" />
 </p>
 
+<p align="center">
+  <img src="docs/screenshots/05_orbit_emerald_cloth.jpg" width="100%" alt="中式八球模拟器 · PVE AI 对战翠绿台呢环绕视角" />
+</p>
+
+---
+
+## 实机截图预览
+
+> 以下截图均在 **macOS（Apple M4 · Metal 4.0）** 实机渲染采集（手机端界面使用 `--rendering-method mobile -- --mobile-preview` 预览）。
+
+| 场景 | 预览 | 场景 | 预览 |
+| :---: | :---: | :---: | :---: |
+| **主菜单（三大模式）** | ![主菜单](docs/screenshots/01_main_menu.jpg) | **湖蓝台呢 · 自由开球** | ![自由练球瞄准](docs/screenshots/02_aiming_blue_cloth.jpg) |
+| **手感火热 · 连杆飘带与火焰母球** | ![火球连杆](docs/screenshots/03_fireball_streak.jpg) | **PVE AI 对战（大师难度）** | ![PVE AI 对战](docs/screenshots/04_pve_match_green.jpg) |
+| **15 关教学学院 · 俯视沙盘与黑话** | ![教学学院沙盘](docs/screenshots/06_academy_sandtable.jpg) | **Android 手机端 · 横屏触控 UI** | ![手机端触控界面](docs/screenshots/07_mobile_touch_ui.jpg) |
+
 ---
 
 ## 核心特色一览
