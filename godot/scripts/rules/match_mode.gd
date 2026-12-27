@@ -58,9 +58,54 @@ var player_fouls: int = 0
 var ai_fouls: int = 0
 var last_foul_reason: String = ""
 
+# Multi-frame series state & unified rule policy (v1.3b).
+var series: SeriesState = SeriesState.new()
+var stage: int = SeriesState.MatchStage.PLAYING
+var race_to: int = 1
+var alternate_break: bool = true
+var frame_index: int = 1
+var player_frames: int = 0
+var ai_frames: int = 0
+var last_frame_winner_side: int = -1
+var last_frame_win_reason: String = ""
+var tour_station_id: String = ""
+var tour_station_name: String = ""
+var tour_rules_revision: int = 1
+var ai_style_profile: Dictionary = {}
+var rule_policy: Dictionary = {}
+var used_no_top_down_all_match: bool = true
+var used_pro_none_all_match: bool = true
+
+# Per-frame visit & run-out tracking (reset on each frame start).
+var player_visits: int = 0
+var ai_visits: int = 0
+var player_frame_shots: int = 0
+var ai_frame_shots: int = 0
+var player_frame_fouls: int = 0
+var ai_frame_fouls: int = 0
+var player_first_visit_balls: Array[int] = []
+var ai_first_visit_balls: Array[int] = []
+var last_frame_break_and_run: bool = false
+var last_frame_run_out: bool = false
+var last_frame_full_run_out: bool = false
+var frame_shot_index: int = 0
+var _last_shooter_side: int = -1
+
+# Full-match cumulative stats (reset on start_match / start_pvp_match only).
+var player_pot_shots: int = 0
+var ai_pot_shots: int = 0
+var player_total_pots: int = 0
+var ai_total_pots: int = 0
+var player_best_streak: int = 0
+var ai_best_streak: int = 0
+var player_break_and_runs: int = 0
+var player_run_outs: int = 0
+var player_full_run_outs: int = 0
+
 
 func _init() -> void:
 	mode_name = "AI 对战"
+	rule_policy = SessionRulePolicy.for_custom_pve("", true)
 
 
 static func get_difficulty_display_name(diff: String) -> String:
@@ -100,40 +145,87 @@ func get_mode_id() -> String:
 func get_status_label() -> String:
 	if is_pvp:
 		return "局域网对战 · %s vs %s" % [host_name, guest_name]
+	if not tour_station_id.is_empty():
+		if race_to > 1:
+			return "巡回赛 · %s (抢%d · %d:%d)" % [tour_station_name, race_to, player_frames, ai_frames]
+		return "巡回赛 · %s" % tour_station_name
+	if race_to > 1:
+		return "%s · %s (抢%d · %d:%d)" % [mode_name, get_difficulty_display_name(difficulty), race_to, player_frames, ai_frames]
 	return "%s · %s" % [mode_name, get_difficulty_display_name(difficulty)]
 
 
 func get_hud_capabilities() -> Dictionary:
+	var allowed_modes: Array = rule_policy.get("allowed_aim_modes", [])
+	var allow_cycle := (not is_pvp) and (allowed_modes.is_empty() or allowed_modes.size() > 1)
+	var allow_td := bool(rule_policy.get("allow_top_down", true if not is_pvp else pvp_allow_top_down))
+	var allow_cue := bool(rule_policy.get("allow_cue_tip_change", true if not is_pvp else pvp_allow_custom_cue))
 	return {
 		"allow_rack_presets": false,
 		"allow_ball_in_hand": false,
-		"allow_undo": false,
+		"allow_undo": bool(rule_policy.get("allow_undo", false)),
 		"allow_replay": not is_pvp,
+		"allow_retry_sandbox": bool(rule_policy.get("allow_retry_sandbox", not is_pvp)),
 		"allow_coach_demo": false,
 		"allow_stage_select": false,
 		"show_task_card": false,
-		"allow_aim_assist_cycle": not is_pvp,
-		"allow_top_down": (true if not is_pvp else pvp_allow_top_down),
-		"allow_custom_cue": (true if not is_pvp else pvp_allow_custom_cue),
+		"allow_aim_assist_cycle": allow_cycle,
+		"allow_top_down": allow_td,
+		"allow_custom_cue": allow_cue,
 		"is_pve_match": not is_pvp,
 		"is_lan_pvp": is_pvp,
+		"is_tour_match": (not is_pvp and not tour_station_id.is_empty()),
+		"rule_policy": rule_policy.duplicate(true),
 	}
 
 
-func start_match(diff: String = "medium", starter: int = Side.PLAYER) -> Dictionary:
+func start_match(
+	diff: String = "medium",
+	starter: int = Side.PLAYER,
+	p_race_to: int = 1,
+	p_alternate_break: bool = true,
+	p_tour_station: Dictionary = {},
+	p_custom_policy: Dictionary = {}
+) -> Dictionary:
 	is_pvp = false
 	pvp_aim_assist_mode = "geometric_pro"
 	pvp_aim_assist_level = 0
 	pvp_allow_top_down = true
 	pvp_table_model_id = "xingpai_pro"
 	pvp_allow_custom_cue = true
-	mode_name = "AI 对战"
 	host_name = "你"
 	guest_name = "小妹"
 	local_side = Side.PLAYER
-	difficulty = diff if DIFFICULTIES.has(diff) else "medium"
+
+	var eff_race := p_race_to
+	var eff_alt := p_alternate_break
+	if not p_tour_station.is_empty():
+		tour_station_id = str(p_tour_station.get("id", ""))
+		tour_station_name = str(p_tour_station.get("name", ""))
+		tour_rules_revision = int(p_tour_station.get("station_rules_revision", 1))
+		var st_diff := str(p_tour_station.get("difficulty", diff))
+		difficulty = st_diff if DIFFICULTIES.has(st_diff) else (diff if DIFFICULTIES.has(diff) else "medium")
+		if p_tour_station.has("race_to"):
+			eff_race = int(p_tour_station.get("race_to", p_race_to))
+		if p_tour_station.has("alternate_break"):
+			eff_alt = bool(p_tour_station.get("alternate_break", p_alternate_break))
+		var st_style: Variant = p_tour_station.get("ai_style_profile", {})
+		ai_style_profile = (st_style as Dictionary).duplicate(true) if st_style is Dictionary else {}
+		rule_policy = p_custom_policy.duplicate(true) if not p_custom_policy.is_empty() else SessionRulePolicy.for_tour_station(p_tour_station)
+		mode_name = "中八巡回赛"
+	else:
+		tour_station_id = ""
+		tour_station_name = ""
+		tour_rules_revision = 1
+		difficulty = diff if DIFFICULTIES.has(diff) else "medium"
+		ai_style_profile = {}
+		rule_policy = p_custom_policy.duplicate(true) if not p_custom_policy.is_empty() else SessionRulePolicy.for_custom_pve("", true)
+		mode_name = "AI 对战"
+
 	var start_side := Side.AI if starter == Side.AI else Side.PLAYER
-	_reset_match_state(start_side)
+	series.reset_series(eff_race, start_side, eff_alt)
+	_sync_from_series()
+	_reset_match_cumulative_stats()
+	_reset_frame_state(series.compute_breaker_for_frame(series.frame_index))
 
 	if sim_bridge != null:
 		current_state = sim_bridge.get_rack_state("chinese_8ball")
@@ -160,6 +252,16 @@ func start_pvp_match(
 	pvp_allow_top_down = p_allow_top_down
 	pvp_table_model_id = _resolve_pvp_table_model(p_table_model_id)
 	pvp_allow_custom_cue = p_allow_custom_cue
+	tour_station_id = ""
+	tour_station_name = ""
+	tour_rules_revision = 1
+	ai_style_profile = {}
+	rule_policy = SessionRulePolicy.for_lan_pvp(
+		pvp_aim_assist_mode,
+		pvp_allow_top_down,
+		pvp_table_model_id,
+		pvp_allow_custom_cue
+	)
 	mode_name = "局域网对战"
 	var clean_host := p_host_name.strip_edges()
 	var clean_guest := p_guest_name.strip_edges()
@@ -167,7 +269,11 @@ func start_pvp_match(
 	guest_name = clean_guest if not clean_guest.is_empty() else "客队"
 	local_side = Side.AI if p_local_side == Side.AI else Side.PLAYER
 	var start_side := Side.AI if starter == Side.AI else Side.PLAYER
-	_reset_match_state(start_side)
+
+	series.reset_series(1, start_side, true)
+	_sync_from_series()
+	_reset_match_cumulative_stats()
+	_reset_frame_state(start_side)
 
 	if not initial_state.is_empty() and initial_state.has("balls"):
 		current_state = initial_state.duplicate(true)
@@ -179,7 +285,71 @@ func start_pvp_match(
 	return current_state.duplicate(true)
 
 
-func _reset_match_state(start_side: int) -> void:
+func advance_frame() -> Dictionary:
+	if series.stage != SeriesState.MatchStage.FRAME_RESULT:
+		return {}
+	if not series.advance_frame():
+		return {}
+	_sync_from_series()
+	var next_breaker := series.compute_breaker_for_frame(series.frame_index)
+	_reset_frame_state(next_breaker)
+
+	if sim_bridge != null:
+		current_state = sim_bridge.get_rack_state("chinese_8ball")
+	else:
+		current_state = {}
+	_sync_potted_ids(current_state)
+	return current_state.duplicate(true)
+
+
+func abort_match(reason: String = "") -> void:
+	series.abort(reason)
+	_sync_from_series()
+
+
+func record_session_assist_used(mode_id: String) -> void:
+	if mode_id != "pro_none":
+		used_pro_none_all_match = false
+
+
+func record_top_down_used() -> void:
+	used_no_top_down_all_match = false
+
+
+func _sync_from_series() -> void:
+	stage = series.stage
+	race_to = series.race_to
+	alternate_break = series.alternate_break
+	frame_index = series.frame_index
+	player_frames = series.player_frames
+	ai_frames = series.ai_frames
+	last_frame_winner_side = series.last_frame_winner_side
+	last_frame_win_reason = series.last_frame_win_reason
+	match_over = series.is_match_result()
+	winner_side = series.match_winner_side
+	win_reason = series.match_win_reason
+
+
+func _reset_match_cumulative_stats() -> void:
+	player_shots = 0
+	ai_shots = 0
+	player_fouls = 0
+	ai_fouls = 0
+	shot_count = 0
+	player_pot_shots = 0
+	ai_pot_shots = 0
+	player_total_pots = 0
+	ai_total_pots = 0
+	player_best_streak = 0
+	ai_best_streak = 0
+	player_break_and_runs = 0
+	player_run_outs = 0
+	player_full_run_outs = 0
+	used_no_top_down_all_match = true
+	used_pro_none_all_match = true
+
+
+func _reset_frame_state(start_side: int) -> void:
 	current_turn = start_side
 	breaker_side = start_side
 	is_break_shot = true
@@ -187,21 +357,33 @@ func _reset_match_state(start_side: int) -> void:
 	player_group = Group.OPEN
 	ai_group = Group.OPEN
 	ball_in_hand_required = false
-	match_over = false
-	winner_side = -1
-	win_reason = ""
 	last_turn_result = {}
 	turn_index = 1
 	player_streak = 0
 	ai_streak = 0
-	player_shots = 0
-	ai_shots = 0
-	player_fouls = 0
-	ai_fouls = 0
 	last_foul_reason = ""
-	shot_count = 0
 	last_scratched = false
 	last_summary = {}
+	player_visits = 0
+	ai_visits = 0
+	player_frame_shots = 0
+	ai_frame_shots = 0
+	player_frame_fouls = 0
+	ai_frame_fouls = 0
+	player_first_visit_balls.clear()
+	ai_first_visit_balls.clear()
+	last_frame_break_and_run = false
+	last_frame_run_out = false
+	last_frame_full_run_out = false
+	frame_shot_index = 0
+	_last_shooter_side = -1
+
+
+func _reset_match_state(start_side: int) -> void:
+	series.reset_series(1, start_side, true)
+	_sync_from_series()
+	_reset_match_cumulative_stats()
+	_reset_frame_state(start_side)
 
 
 func load_preset(_preset_name: String) -> Dictionary:
@@ -217,7 +399,8 @@ func load_preset(_preset_name: String) -> Dictionary:
 			pvp_table_model_id,
 			pvp_allow_custom_cue
 		)
-	return start_match(difficulty, breaker_side)
+	var st := TourCatalog.get_station(tour_station_id) if not tour_station_id.is_empty() else {}
+	return start_match(difficulty, series.first_breaker_side, race_to, alternate_break, st, rule_policy)
 
 
 func get_group_remaining_ids(grp: int) -> Array[int]:
@@ -334,7 +517,45 @@ func get_match_snapshot() -> Dictionary:
 		"remote_group_label": get_group_display_name(remote_grp),
 		"local_remaining_ids": get_remaining_balls(local_side),
 		"remote_remaining_ids": get_remaining_balls(remote_side),
-		"is_local_turn": (not match_over and current_turn == local_side),
+		"is_local_turn": (not match_over and stage == SeriesState.MatchStage.PLAYING and current_turn == local_side),
+		"match_id": series.match_id,
+		"stage": stage,
+		"match_stage": stage,
+		"race_to": race_to,
+		"alternate_break": alternate_break,
+		"frame_index": frame_index,
+		"breaker_side": breaker_side,
+		"player_frames": player_frames,
+		"ai_frames": ai_frames,
+		"last_frame_winner_side": last_frame_winner_side,
+		"last_frame_win_reason": last_frame_win_reason,
+		"tour_station_id": tour_station_id,
+		"tour_station_name": tour_station_name,
+		"tour_rules_revision": tour_rules_revision,
+		"ai_style_profile": ai_style_profile.duplicate(true),
+		"rule_policy": rule_policy.duplicate(true),
+		"used_no_top_down_all_match": used_no_top_down_all_match,
+		"used_pro_none_all_match": used_pro_none_all_match,
+		"player_visits": player_visits,
+		"ai_visits": ai_visits,
+		"player_frame_shots": player_frame_shots,
+		"ai_frame_shots": ai_frame_shots,
+		"player_frame_fouls": player_frame_fouls,
+		"ai_frame_fouls": ai_frame_fouls,
+		"player_pot_shots": player_pot_shots,
+		"ai_pot_shots": ai_pot_shots,
+		"player_total_pots": player_total_pots,
+		"ai_total_pots": ai_total_pots,
+		"player_best_streak": player_best_streak,
+		"ai_best_streak": ai_best_streak,
+		"player_break_and_runs": player_break_and_runs,
+		"player_run_outs": player_run_outs,
+		"player_full_run_outs": player_full_run_outs,
+		"last_frame_break_and_run": last_frame_break_and_run,
+		"last_frame_run_out": last_frame_run_out,
+		"last_frame_full_run_out": last_frame_full_run_out,
+		"frame_shot_index": frame_shot_index,
+		"frame_history": series.to_dict().get("frame_history", []),
 	}
 
 
@@ -401,6 +622,9 @@ func import_authoritative_state(auth: Dictionary, state: Dictionary, turn_res: D
 		pvp_table_model_id = _resolve_pvp_table_model(auth["pvp_table_model_id"])
 	if auth.has("pvp_allow_custom_cue"):
 		pvp_allow_custom_cue = bool(auth.get("pvp_allow_custom_cue", pvp_allow_custom_cue))
+	if match_over and series.stage == SeriesState.MatchStage.PLAYING:
+		series.record_frame_finish(winner_side, win_reason, {})
+		_sync_from_series()
 
 	if not state.is_empty():
 		current_state = state.duplicate(true)
@@ -441,15 +665,21 @@ func on_shot_completed(summary: Dictionary, final_state: Dictionary) -> Dictiona
 
 
 func evaluate_turn(summary: Dictionary, final_state: Dictionary) -> Dictionary:
+	if series.stage != SeriesState.MatchStage.PLAYING:
+		return last_turn_result.duplicate(true)
+
 	last_summary = summary
 	shot_count += 1
+	frame_shot_index += 1
 
 	var shooter := current_turn
 	var opponent := Side.AI if shooter == Side.PLAYER else Side.PLAYER
 	if shooter == Side.PLAYER:
 		player_shots += 1
+		player_frame_shots += 1
 	else:
 		ai_shots += 1
+		ai_frame_shots += 1
 
 	var shooter_group_before := player_group if shooter == Side.PLAYER else ai_group
 
@@ -473,6 +703,19 @@ func evaluate_turn(summary: Dictionary, final_state: Dictionary) -> Dictionary:
 			eight_potted = true
 		elif bid > 0 and not obj_potted.has(bid):
 			obj_potted.append(bid)
+
+	# Reconstruct exact pre-shot object balls on table for visit & run-out accounting.
+	var pre_shot_obj_balls: Array[int] = _collect_pre_shot_object_balls(final_state, obj_potted)
+	if _last_shooter_side != shooter:
+		if shooter == Side.PLAYER:
+			player_visits += 1
+			if player_visits == 1:
+				player_first_visit_balls = pre_shot_obj_balls.duplicate()
+		else:
+			ai_visits += 1
+			if ai_visits == 1:
+				ai_first_visit_balls = pre_shot_obj_balls.duplicate()
+	_last_shooter_side = shooter
 
 	# Inspect raw events for exact cushion-after-first-hit and break-cushion counts.
 	var events: Array = summary.get("events", [])
@@ -512,17 +755,7 @@ func evaluate_turn(summary: Dictionary, final_state: Dictionary) -> Dictionary:
 	var shooter_was_on_eight := false
 	if not table_open and shooter_group_before != Group.OPEN:
 		var pre_shot_group_count := 0
-		var final_balls: Array = final_state.get("balls", [])
-		for b_var in final_balls:
-			if not (b_var is Dictionary):
-				continue
-			var b := b_var as Dictionary
-			if str(b.get("state", "")) == "pocketed":
-				continue
-			var bid := int(b.get("id", -1))
-			if _ball_belongs_to_group(bid, shooter_group_before):
-				pre_shot_group_count += 1
-		for pid in obj_potted:
+		for pid in pre_shot_obj_balls:
 			if _ball_belongs_to_group(pid, shooter_group_before):
 				pre_shot_group_count += 1
 		shooter_was_on_eight = (pre_shot_group_count == 0)
@@ -540,6 +773,9 @@ func evaluate_turn(summary: Dictionary, final_state: Dictionary) -> Dictionary:
 	var banner_text := ""
 	var banner_color := COL_TURN
 	var break_eight_respotted := false
+	var frame_over := false
+	var frame_winner_this_shot := -1
+	var frame_reason_this_shot := ""
 
 	if is_break_shot:
 		# Count non-cue object balls that hit a cushion OR were pocketed on the break.
@@ -627,49 +863,53 @@ func evaluate_turn(summary: Dictionary, final_state: Dictionary) -> Dictionary:
 			if foul_reason.is_empty():
 				foul_reason = "母球摔袋犯规"
 
-		# 8-ball pocketed takes highest priority (decides match immediately).
+		# 8-ball pocketed takes highest priority (decides current frame immediately).
 		if eight_potted:
-			match_over = true
+			frame_over = true
 			ball_in_hand_required = false
 			kept_turn = false
+			var is_opponent_forfeit := false
 			if not shooter_was_on_eight:
 				foul = true
+				is_opponent_forfeit = true
 				if foul_reason.is_empty():
 					foul_reason = "未清台误进黑八"
 				last_foul_reason = foul_reason
 				_record_foul(shooter)
 				_reset_streak(shooter)
-				winner_side = opponent
+				frame_winner_this_shot = opponent
 				if is_pvp:
-					win_reason = "%s 误进黑八，%s 获胜" % [_side_label(shooter), _side_label(opponent)]
+					frame_reason_this_shot = "%s 误进黑八，%s 获胜" % [_side_label(shooter), _side_label(opponent)]
 				else:
-					win_reason = "误进黑八，小妹获胜" if shooter == Side.PLAYER else "小妹误进黑八，你获胜"
+					frame_reason_this_shot = "误进黑八，小妹获胜" if shooter == Side.PLAYER else "小妹误进黑八，你获胜"
 			elif foul:
+				is_opponent_forfeit = true
 				last_foul_reason = foul_reason
 				_record_foul(shooter)
 				_reset_streak(shooter)
-				winner_side = opponent
+				frame_winner_this_shot = opponent
 				if is_pvp:
-					win_reason = "%s 打进黑八同时犯规，%s 获胜" % [_side_label(shooter), _side_label(opponent)]
+					frame_reason_this_shot = "%s 打进黑八同时犯规，%s 获胜" % [_side_label(shooter), _side_label(opponent)]
 				else:
-					win_reason = "打进黑八同时犯规，小妹获胜" if shooter == Side.PLAYER else "小妹打进黑八同时犯规，你获胜"
+					frame_reason_this_shot = "打进黑八同时犯规，小妹获胜" if shooter == Side.PLAYER else "小妹打进黑八同时犯规，你获胜"
 			else:
 				last_foul_reason = ""
 				legal_pots.append(8)
 				_increment_streak(shooter)
-				winner_side = shooter
+				frame_winner_this_shot = shooter
 				if is_pvp:
-					win_reason = "黑八精准落袋，%s 赢得本局！" % _side_label(shooter)
+					frame_reason_this_shot = "黑八精准落袋，%s 赢得本局！" % _side_label(shooter)
 				else:
-					win_reason = "黑八精准落袋，你赢得本局！" if shooter == Side.PLAYER else "小妹稳稳收掉黑八，拿下本局！"
+					frame_reason_this_shot = "黑八精准落袋，你赢得本局！" if shooter == Side.PLAYER else "小妹稳稳收掉黑八，拿下本局！"
 
 			if scratched:
 				_respot_cue_ball()
 
-			next_turn = winner_side
-			banner_text = win_reason
+			_finish_frame(frame_winner_this_shot, frame_reason_this_shot, shooter, is_opponent_forfeit)
+			next_turn = frame_winner_this_shot
+			banner_text = frame_reason_this_shot
 			var win_ref_side := local_side if is_pvp else Side.PLAYER
-			banner_color = COL_WIN if winner_side == win_ref_side else COL_LOSS
+			banner_color = COL_WIN if frame_winner_this_shot == win_ref_side else COL_LOSS
 		else:
 			# Open-table group claiming on legal object-ball pot.
 			if table_open and not foul and not obj_potted.is_empty():
@@ -723,13 +963,24 @@ func evaluate_turn(summary: Dictionary, final_state: Dictionary) -> Dictionary:
 				banner_text = "未进目标球 · 轮到%s击球" % _side_label(opponent)
 				banner_color = COL_TURN
 
-	if not match_over:
+	var pot_happened := (not foul and not legal_pots.is_empty())
+	if pot_happened:
+		if shooter == Side.PLAYER:
+			player_pot_shots += 1
+			player_total_pots += legal_pots.size()
+		else:
+			ai_pot_shots += 1
+			ai_total_pots += legal_pots.size()
+
+	if not frame_over and not match_over:
 		current_turn = next_turn
 	turn_index += 1
 	_sync_potted_ids(current_state)
 
 	last_turn_result = {
+		"match_id": series.match_id,
 		"shooter": shooter,
+		"shooter_side": shooter,
 		"next_turn": next_turn,
 		"kept_turn": kept_turn,
 		"foul": foul,
@@ -737,9 +988,23 @@ func evaluate_turn(summary: Dictionary, final_state: Dictionary) -> Dictionary:
 		"ball_in_hand_required": ball_in_hand_required,
 		"just_claimed_group": just_claimed_group,
 		"claimed_group": claimed_group,
+		"match_stage": stage,
+		"frame_over": frame_over,
+		"frame_winner_side": frame_winner_this_shot,
+		"frame_win_reason": frame_reason_this_shot,
 		"match_over": match_over,
 		"winner_side": winner_side,
+		"match_winner_side": winner_side,
 		"win_reason": win_reason,
+		"player_frames": player_frames,
+		"ai_frames": ai_frames,
+		"race_to": race_to,
+		"frame_index": frame_index,
+		"shot_index": frame_shot_index,
+		"is_break_and_run": last_frame_break_and_run if frame_over else false,
+		"is_run_out": last_frame_run_out if frame_over else false,
+		"is_full_run_out": last_frame_full_run_out if frame_over else false,
+		"pot_happened": pot_happened,
 		"legal_pots": legal_pots,
 		"obj_potted": obj_potted,
 		"eight_potted": eight_potted,
@@ -749,6 +1014,85 @@ func evaluate_turn(summary: Dictionary, final_state: Dictionary) -> Dictionary:
 		"state": current_state.duplicate(true),
 	}
 	return last_turn_result
+
+
+func _collect_pre_shot_object_balls(final_state: Dictionary, obj_potted: Array[int]) -> Array[int]:
+	var ids: Array[int] = []
+	var src_balls: Array = final_state.get("balls", [])
+	if src_balls.is_empty():
+		src_balls = current_state.get("balls", [])
+	for b_var in src_balls:
+		if not (b_var is Dictionary):
+			continue
+		var b := b_var as Dictionary
+		if str(b.get("state", "")) == "pocketed":
+			continue
+		var bid := int(b.get("id", -1))
+		if (is_solid(bid) or is_stripe(bid)) and not ids.has(bid):
+			ids.append(bid)
+	for pid in obj_potted:
+		if (is_solid(pid) or is_stripe(pid)) and not ids.has(pid):
+			ids.append(pid)
+	ids.sort()
+	return ids
+
+
+func _finish_frame(
+	win_side: int,
+	reason: String,
+	shooter_side: int,
+	is_opponent_forfeit: bool
+) -> void:
+	last_frame_break_and_run = false
+	last_frame_run_out = false
+	last_frame_full_run_out = false
+
+	if not is_opponent_forfeit and win_side == shooter_side:
+		var win_visits := player_visits if win_side == Side.PLAYER else ai_visits
+		var opp_visits := ai_visits if win_side == Side.PLAYER else player_visits
+		var win_fouls := player_frame_fouls if win_side == Side.PLAYER else ai_frame_fouls
+		var win_group := player_group if win_side == Side.PLAYER else ai_group
+		var first_balls: Array[int] = player_first_visit_balls if win_side == Side.PLAYER else ai_first_visit_balls
+
+		if win_side == breaker_side:
+			if opp_visits == 0 and win_visits == 1 and win_fouls == 0:
+				last_frame_break_and_run = true
+		else:
+			if win_visits == 1 and win_fouls == 0:
+				last_frame_run_out = true
+				if win_group == Group.SOLIDS or win_group == Group.STRIPES:
+					var all_seven_present := true
+					var start_id := 1 if win_group == Group.SOLIDS else 9
+					for bid in range(start_id, start_id + 7):
+						if not first_balls.has(bid):
+							all_seven_present = false
+							break
+					if all_seven_present:
+						last_frame_full_run_out = true
+
+	if win_side == Side.PLAYER:
+		if last_frame_break_and_run:
+			player_break_and_runs += 1
+		if last_frame_run_out:
+			player_run_outs += 1
+		if last_frame_full_run_out:
+			player_full_run_outs += 1
+
+	var frame_meta := {
+		"shooter_side": shooter_side,
+		"is_opponent_forfeit": is_opponent_forfeit,
+		"is_break_and_run": last_frame_break_and_run,
+		"is_run_out": last_frame_run_out,
+		"is_full_run_out": last_frame_full_run_out,
+		"player_visits": player_visits,
+		"ai_visits": ai_visits,
+		"player_frame_shots": player_frame_shots,
+		"ai_frame_shots": ai_frame_shots,
+		"player_frame_fouls": player_frame_fouls,
+		"ai_frame_fouls": ai_frame_fouls,
+	}
+	series.record_frame_finish(win_side, reason, frame_meta)
+	_sync_from_series()
 
 
 func _ball_belongs_to_group(ball_id: int, grp: int) -> bool:
@@ -762,15 +1106,19 @@ func _ball_belongs_to_group(ball_id: int, grp: int) -> bool:
 func _record_foul(side: int) -> void:
 	if side == Side.PLAYER:
 		player_fouls += 1
+		player_frame_fouls += 1
 	else:
 		ai_fouls += 1
+		ai_frame_fouls += 1
 
 
 func _increment_streak(side: int) -> void:
 	if side == Side.PLAYER:
 		player_streak += 1
+		player_best_streak = maxi(player_best_streak, player_streak)
 	else:
 		ai_streak += 1
+		ai_best_streak = maxi(ai_best_streak, ai_streak)
 
 
 func _reset_streak(side: int) -> void:
@@ -901,6 +1249,36 @@ func export_full_snapshot() -> Dictionary:
 		"shot_count": shot_count,
 		"last_scratched": last_scratched,
 		"last_summary": last_summary.duplicate(true),
+		"series": series.to_dict(),
+		"tour_station_id": tour_station_id,
+		"tour_station_name": tour_station_name,
+		"tour_rules_revision": tour_rules_revision,
+		"ai_style_profile": ai_style_profile.duplicate(true),
+		"rule_policy": rule_policy.duplicate(true),
+		"used_no_top_down_all_match": used_no_top_down_all_match,
+		"used_pro_none_all_match": used_pro_none_all_match,
+		"player_visits": player_visits,
+		"ai_visits": ai_visits,
+		"player_frame_shots": player_frame_shots,
+		"ai_frame_shots": ai_frame_shots,
+		"player_frame_fouls": player_frame_fouls,
+		"ai_frame_fouls": ai_frame_fouls,
+		"player_first_visit_balls": player_first_visit_balls.duplicate(),
+		"ai_first_visit_balls": ai_first_visit_balls.duplicate(),
+		"last_frame_break_and_run": last_frame_break_and_run,
+		"last_frame_run_out": last_frame_run_out,
+		"last_frame_full_run_out": last_frame_full_run_out,
+		"frame_shot_index": frame_shot_index,
+		"_last_shooter_side": _last_shooter_side,
+		"player_pot_shots": player_pot_shots,
+		"ai_pot_shots": ai_pot_shots,
+		"player_total_pots": player_total_pots,
+		"ai_total_pots": ai_total_pots,
+		"player_best_streak": player_best_streak,
+		"ai_best_streak": ai_best_streak,
+		"player_break_and_runs": player_break_and_runs,
+		"player_run_outs": player_run_outs,
+		"player_full_run_outs": player_full_run_outs,
 	}
 
 
@@ -955,6 +1333,50 @@ func restore_full_snapshot(snap: Dictionary) -> void:
 	last_scratched = bool(snap.get("last_scratched", last_scratched))
 	var ls_var: Variant = snap.get("last_summary", {})
 	last_summary = (ls_var as Dictionary).duplicate(true) if ls_var is Dictionary else {}
+
+	var ser_var: Variant = snap.get("series", {})
+	if ser_var is Dictionary and not (ser_var as Dictionary).is_empty():
+		series.from_dict(ser_var as Dictionary)
+		_sync_from_series()
+	tour_station_id = str(snap.get("tour_station_id", tour_station_id))
+	tour_station_name = str(snap.get("tour_station_name", tour_station_name))
+	tour_rules_revision = int(snap.get("tour_rules_revision", tour_rules_revision))
+	var asp_var: Variant = snap.get("ai_style_profile", {})
+	ai_style_profile = (asp_var as Dictionary).duplicate(true) if asp_var is Dictionary else {}
+	var rp_var: Variant = snap.get("rule_policy", {})
+	rule_policy = (rp_var as Dictionary).duplicate(true) if rp_var is Dictionary else {}
+	used_no_top_down_all_match = bool(snap.get("used_no_top_down_all_match", used_no_top_down_all_match))
+	used_pro_none_all_match = bool(snap.get("used_pro_none_all_match", used_pro_none_all_match))
+	player_visits = int(snap.get("player_visits", player_visits))
+	ai_visits = int(snap.get("ai_visits", ai_visits))
+	player_frame_shots = int(snap.get("player_frame_shots", player_frame_shots))
+	ai_frame_shots = int(snap.get("ai_frame_shots", ai_frame_shots))
+	player_frame_fouls = int(snap.get("player_frame_fouls", player_frame_fouls))
+	ai_frame_fouls = int(snap.get("ai_frame_fouls", ai_frame_fouls))
+	player_first_visit_balls.clear()
+	var pfvb_var: Variant = snap.get("player_first_visit_balls", [])
+	if pfvb_var is Array:
+		for bid in (pfvb_var as Array):
+			player_first_visit_balls.append(int(bid))
+	ai_first_visit_balls.clear()
+	var afvb_var: Variant = snap.get("ai_first_visit_balls", [])
+	if afvb_var is Array:
+		for bid in (afvb_var as Array):
+			ai_first_visit_balls.append(int(bid))
+	last_frame_break_and_run = bool(snap.get("last_frame_break_and_run", last_frame_break_and_run))
+	last_frame_run_out = bool(snap.get("last_frame_run_out", last_frame_run_out))
+	last_frame_full_run_out = bool(snap.get("last_frame_full_run_out", last_frame_full_run_out))
+	frame_shot_index = int(snap.get("frame_shot_index", frame_shot_index))
+	_last_shooter_side = int(snap.get("_last_shooter_side", _last_shooter_side))
+	player_pot_shots = int(snap.get("player_pot_shots", player_pot_shots))
+	ai_pot_shots = int(snap.get("ai_pot_shots", ai_pot_shots))
+	player_total_pots = int(snap.get("player_total_pots", player_total_pots))
+	ai_total_pots = int(snap.get("ai_total_pots", ai_total_pots))
+	player_best_streak = int(snap.get("player_best_streak", player_best_streak))
+	ai_best_streak = int(snap.get("ai_best_streak", ai_best_streak))
+	player_break_and_runs = int(snap.get("player_break_and_runs", player_break_and_runs))
+	player_run_outs = int(snap.get("player_run_outs", player_run_outs))
+	player_full_run_outs = int(snap.get("player_full_run_outs", player_full_run_outs))
 
 
 static func _resolve_pvp_aim_mode(raw: Variant) -> String:

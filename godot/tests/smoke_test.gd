@@ -5334,6 +5334,575 @@ func _process(_delta: float) -> bool:
 		_pending_root.progress_store = v13_orig_store
 		v13_iso_store.clear_all(true)
 
+		# ------------------------------------------------------------------
+		# 30. v1.3b-1 Tour, Series Lifecycle, SessionRulePolicy & AI Styles
+		# ------------------------------------------------------------------
+		print("--- Section 30: v1.3b-1 Tour, Series Lifecycle, SessionRulePolicy & AI Styles ---")
+
+		# 30a. Multi-frame race_to=2 (2:0, 2:1, 0:2, 1:2) & race_to=3 (3:2 deciding 5th frame)
+		#      plus strict alternating break formula (first_breaker + (frame_index - 1)) % 2.
+		var s30a_ok := true
+		var r2_paths := [
+			{"seq": [0, 0], "win": 0, "pf": 2, "af": 0},
+			{"seq": [0, 1, 0], "win": 0, "pf": 2, "af": 1},
+			{"seq": [1, 1], "win": 1, "pf": 0, "af": 2},
+			{"seq": [1, 0, 1], "win": 1, "pf": 1, "af": 2},
+		]
+		for p_def in r2_paths:
+			var ser := SeriesState.new()
+			ser.reset_series(2, 0, true)
+			var seq: Array = p_def["seq"]
+			for i in range(seq.size()):
+				var st_after := ser.record_frame_finish(int(seq[i]), "test")
+				var is_last := (i == seq.size() - 1)
+				if is_last:
+					if st_after != SeriesState.MatchStage.MATCH_RESULT:
+						s30a_ok = false
+				else:
+					if st_after != SeriesState.MatchStage.FRAME_RESULT:
+						s30a_ok = false
+					if not ser.advance_frame():
+						s30a_ok = false
+			if ser.match_winner_side != int(p_def["win"]) or ser.player_frames != int(p_def["pf"]) or ser.ai_frames != int(p_def["af"]):
+				s30a_ok = false
+
+		# race_to = 3 deciding 5th frame (2:2 -> FRAME_RESULT -> 3:2 -> MATCH_RESULT)
+		var ser3 := SeriesState.new()
+		ser3.reset_series(3, 1, true)
+		var r3_seq := [1, 0, 1, 0, 0]
+		for i in range(r3_seq.size()):
+			var exp_breaker := (1 + i) % 2
+			if ser3.compute_breaker_for_frame(ser3.frame_index) != exp_breaker:
+				s30a_ok = false
+			var st3 := ser3.record_frame_finish(int(r3_seq[i]), "decider")
+			if i < r3_seq.size() - 1:
+				if st3 != SeriesState.MatchStage.FRAME_RESULT:
+					s30a_ok = false
+				if not ser3.advance_frame():
+					s30a_ok = false
+			else:
+				if st3 != SeriesState.MatchStage.MATCH_RESULT or ser3.match_winner_side != 0 or ser3.player_frames != 3 or ser3.ai_frames != 2 or ser3.frame_index != 5:
+					s30a_ok = false
+
+		# Verify strict alternating break in both SeriesState and MatchMode for first_breaker=PLAYER and AI.
+		var alt_ok := true
+		for fb_v in [MatchMode.Side.PLAYER, MatchMode.Side.AI]:
+			var fb: int = int(fb_v)
+			var mm_alt := MatchMode.new()
+			mm_alt.sim_bridge = sb
+			mm_alt.start_match("medium", fb, 3, true)
+			for f_i in range(1, 6):
+				var exp_b: int = (fb + (f_i - 1)) % 2
+				if mm_alt.frame_index != f_i or mm_alt.breaker_side != exp_b or mm_alt.current_turn != exp_b:
+					alt_ok = false
+				if mm_alt.series.compute_breaker_for_frame(f_i) != exp_b:
+					alt_ok = false
+				# Alternate frame winners so race_to=3 reaches frame 5.
+				if f_i < 5:
+					var w := 0 if (f_i % 2 == 1) else 1
+					mm_alt.series.record_frame_finish(w, "alt_test")
+					mm_alt._sync_from_series()
+					if mm_alt.stage != SeriesState.MatchStage.FRAME_RESULT:
+						alt_ok = false
+					if mm_alt.advance_frame().is_empty():
+						alt_ok = false
+		_assert_true(
+			s30a_ok and alt_ok,
+			"30a Multi-frame race_to=2 (2:0/2:1/0:2/1:2), race_to=3 (3:2) & strict alternating break verified"
+		)
+
+		# 30b. CBSA break-and-run (both paths), run-out / full run-out, and negative boundaries.
+		# Path 1: Break pots solid 1, single visit clears 2..7 + 8-ball -> break_and_run == true.
+		var mm_bnr1 := MatchMode.new()
+		mm_bnr1.sim_bridge = sb
+		mm_bnr1.start_match("medium", MatchMode.Side.PLAYER, 1, true)
+		mm_bnr1.evaluate_turn(_mk_summary(1, [1], [1, 2, 3, 4]), _mk_rack_state([1]))
+		mm_bnr1.evaluate_turn(_mk_summary(2, [2, 3, 4, 5, 6, 7], [2]), _mk_rack_state([1, 2, 3, 4, 5, 6, 7]))
+		var bnr1_res := mm_bnr1.evaluate_turn(_mk_summary(8, [8], [8]), _mk_rack_state([1, 2, 3, 4, 5, 6, 7, 8]))
+		var bnr1_ok := (bool(bnr1_res.get("is_break_and_run", false)) and mm_bnr1.last_frame_break_and_run and not mm_bnr1.last_frame_run_out)
+
+		# Path 2: Break pots ONLY 8-ball (respotted, no foul, keeps turn), then single visit clears 1..7 + 8 -> break_and_run == true.
+		var mm_bnr2 := MatchMode.new()
+		mm_bnr2.sim_bridge = sb
+		mm_bnr2.start_match("medium", MatchMode.Side.PLAYER, 1, true)
+		var brk8_res := mm_bnr2.evaluate_turn(_mk_summary(1, [8], [1, 2, 3, 4]), _mk_rack_state([8]))
+		var brk8_kept := (not bool(brk8_res.get("foul", true)) and bool(brk8_res.get("kept_turn", false)) and mm_bnr2.is_eight_on_table())
+		mm_bnr2.evaluate_turn(_mk_summary(1, [1, 2, 3, 4, 5, 6, 7], [1]), _mk_rack_state([1, 2, 3, 4, 5, 6, 7]))
+		var bnr2_res := mm_bnr2.evaluate_turn(_mk_summary(8, [8], [8]), _mk_rack_state([1, 2, 3, 4, 5, 6, 7, 8]))
+		var bnr2_ok := (brk8_kept and bool(bnr2_res.get("is_break_and_run", false)) and mm_bnr2.last_frame_break_and_run)
+
+		# Path 3: AI breaks dry (1 visit), player first visit clears all 7 solids + 8 -> full_run_out == true, run_out == true, break_and_run == false.
+		var mm_ro := MatchMode.new()
+		mm_ro.sim_bridge = sb
+		mm_ro.start_match("medium", MatchMode.Side.AI, 1, true)
+		mm_ro.evaluate_turn(_mk_summary(1, [], [1, 2, 3, 4]), _mk_rack_state([]))
+		mm_ro.evaluate_turn(_mk_summary(1, [1, 2, 3, 4, 5, 6, 7], [1]), _mk_rack_state([1, 2, 3, 4, 5, 6, 7]))
+		var ro_res := mm_ro.evaluate_turn(_mk_summary(8, [8], [8]), _mk_rack_state([1, 2, 3, 4, 5, 6, 7, 8]))
+		var ro_ok := (
+			bool(ro_res.get("is_run_out", false))
+			and bool(ro_res.get("is_full_run_out", false))
+			and not bool(ro_res.get("is_break_and_run", true))
+			and mm_ro.player_run_outs == 1
+			and mm_ro.player_full_run_outs == 1
+		)
+
+		# Negative 1: AI pots 8-ball early (forfeit win for player) -> neither break_and_run nor run_out.
+		var mm_neg1 := MatchMode.new()
+		mm_neg1.sim_bridge = sb
+		mm_neg1.start_match("medium", MatchMode.Side.AI, 1, true)
+		mm_neg1.evaluate_turn(_mk_summary(1, [], [1, 2, 3, 4]), _mk_rack_state([]))
+		mm_neg1.evaluate_turn(_mk_summary(1, [1], [1]), _mk_rack_state([1])) # Player claims solids
+		mm_neg1.evaluate_turn(_mk_summary(2, [], [2]), _mk_rack_state([1])) # Player misses -> AI turn
+		var neg1_res := mm_neg1.evaluate_turn(_mk_summary(9, [8], [9]), _mk_rack_state([1, 8])) # AI illegally pots 8
+		var neg1_ok := (
+			int(neg1_res.get("frame_winner_side", -1)) == MatchMode.Side.PLAYER
+			and not bool(neg1_res.get("is_break_and_run", true))
+			and not bool(neg1_res.get("is_run_out", true))
+		)
+
+		# Negative 2: Player commits a foul before clearing -> neither break_and_run nor run_out.
+		var mm_neg2 := MatchMode.new()
+		mm_neg2.sim_bridge = sb
+		mm_neg2.start_match("medium", MatchMode.Side.PLAYER, 1, true)
+		mm_neg2.evaluate_turn(_mk_summary(1, [], [1, 2, 3, 4], true), _mk_rack_state([])) # Break scratch foul
+		mm_neg2.evaluate_turn(_mk_summary(9, [], [9]), _mk_rack_state([])) # AI dry legal shot -> player turn
+		mm_neg2.evaluate_turn(_mk_summary(1, [1, 2, 3, 4, 5, 6, 7], [1]), _mk_rack_state([1, 2, 3, 4, 5, 6, 7]))
+		var neg2_res := mm_neg2.evaluate_turn(_mk_summary(8, [8], [8]), _mk_rack_state([1, 2, 3, 4, 5, 6, 7, 8]))
+		var neg2_ok := (
+			not bool(neg2_res.get("is_break_and_run", true))
+			and not bool(neg2_res.get("is_run_out", true))
+		)
+
+		# Negative 3: Player clears across 2 separate visits -> neither break_and_run nor run_out.
+		var mm_neg3 := MatchMode.new()
+		mm_neg3.sim_bridge = sb
+		mm_neg3.start_match("medium", MatchMode.Side.PLAYER, 1, true)
+		mm_neg3.evaluate_turn(_mk_summary(1, [1], [1, 2, 3, 4]), _mk_rack_state([1])) # Player visit 1
+		mm_neg3.evaluate_turn(_mk_summary(2, [], [2]), _mk_rack_state([1])) # Player misses
+		mm_neg3.evaluate_turn(_mk_summary(9, [], [9]), _mk_rack_state([1])) # AI misses
+		mm_neg3.evaluate_turn(_mk_summary(2, [2, 3, 4, 5, 6, 7], [2]), _mk_rack_state([1, 2, 3, 4, 5, 6, 7])) # Player visit 2
+		var neg3_res := mm_neg3.evaluate_turn(_mk_summary(8, [8], [8]), _mk_rack_state([1, 2, 3, 4, 5, 6, 7, 8]))
+		var neg3_ok := (
+			not bool(neg3_res.get("is_break_and_run", true))
+			and not bool(neg3_res.get("is_run_out", true))
+		)
+
+		_assert_true(
+			bnr1_ok and bnr2_ok and ro_ok and neg1_ok and neg2_ok and neg3_ok,
+			"30b CBSA break-and-run (2 paths), full run-out & negative boundaries (bnr1=%s, bnr2=%s, ro=%s, n1=%s, n2=%s, n3=%s)" % [
+				str(bnr1_ok), str(bnr2_ok), str(ro_ok), str(neg1_ok), str(neg2_ok), str(neg3_ok)
+			]
+		)
+
+		# 30c. SessionRulePolicy zero-bypass (stations 4 & 5) & lossless exit restore.
+		var s30_iso_path := "user://test_v13b1_s30_progress.json"
+		var s30_orig_store: ProgressStore = _pending_root.progress_store
+		var s30_iso_store := ProgressStore.new(s30_iso_path)
+		s30_iso_store.clear_all(true)
+		_pending_root.progress_store = s30_iso_store
+
+		v13_gfx.apply_preset("ultra")
+		_pending_root.enter_free_play()
+		_pending_root.aim_assist.set_mode_id("geometric_pro")
+		_pending_root.apply_equipment_selection("joy_fast", "carbon_ld", "tip_hard", false)
+		_pending_root.camera_rig.post_shot_policy = CameraRig.PostShotPolicy.TOP_DOWN
+		_pending_root.camera_rig.set_mode(CameraRig.Mode.TOP_DOWN)
+
+		# Station 4: whitelist ["sight_line", "pro_none"], geometric_pro & physics_lab blocked.
+		var st4_started: bool = _pending_root.start_tour_station("tour_4_vintage_nap")
+		var st4_pol: Dictionary = _pending_root.get_active_rule_policy()
+		var st4_wl_ok := (
+			st4_started
+			and SessionRulePolicy.is_aim_mode_allowed(st4_pol, "sight_line")
+			and SessionRulePolicy.is_aim_mode_allowed(st4_pol, "pro_none")
+			and not SessionRulePolicy.is_aim_mode_allowed(st4_pol, "geometric_pro")
+			and not SessionRulePolicy.is_aim_mode_allowed(st4_pol, "physics_lab")
+			and SessionRulePolicy.normalize_aim_mode(st4_pol, "geometric_pro") == "sight_line"
+			and SessionRulePolicy.normalize_aim_mode(st4_pol, "physics_lab") == "sight_line"
+		)
+		var st4_cycle_ok := true
+		for _ci in range(5):
+			_pending_root.cycle_aim_assist()
+			var cur_m: String = _pending_root.aim_assist.get_mode_id()
+			if cur_m != "sight_line" and cur_m != "pro_none":
+				st4_cycle_ok = false
+
+		# Station 5: no top-down + hardcore whitelist + BIH falls back to ORBIT.
+		var st5_started: bool = _pending_root.start_tour_station("tour_5_masters_final")
+		var st5_pol: Dictionary = _pending_root.get_active_rule_policy()
+		var st5_init_no_td: bool = (
+			st5_started
+			and not bool(st5_pol.get("allow_top_down", true))
+			and _pending_root.camera_rig.mode != CameraRig.Mode.TOP_DOWN
+			and _pending_root.camera_rig.post_shot_policy != CameraRig.PostShotPolicy.TOP_DOWN
+		)
+		_pending_root._on_hud_action("cam_top_down")
+		var st5_block_td1: bool = (_pending_root.camera_rig.mode != CameraRig.Mode.TOP_DOWN)
+		_pending_root._on_hud_action("toggle_camera")
+		var st5_block_td2: bool = (_pending_root.camera_rig.mode != CameraRig.Mode.TOP_DOWN)
+		# Trigger BIH handoff on AI foul in Station 5 -> camera must fall back to ORBIT (never TOP_DOWN).
+		_pending_root.match_mode.current_turn = MatchMode.Side.AI
+		_pending_root.match_mode.is_break_shot = true
+		var ai_foul_sum := _mk_summary(1, [], [1, 2, 3, 4], true)
+		var ai_foul_state := _mk_rack_state([])
+		ai_foul_sum["final_state"] = ai_foul_state
+		_pending_root.current_state = ai_foul_state.duplicate(true)
+		_pending_root._playback_token = {}
+		_pending_root._pending_shot_summary = ai_foul_sum
+		_pending_root._ai_shot_in_flight = true
+		_pending_root._on_playback_finished(false)
+		var st5_bih_orbit_ok: bool = (
+			_pending_root.phase == _pending_root.PlayPhase.BALL_IN_HAND
+			and _pending_root.camera_rig.mode == CameraRig.Mode.ORBIT
+		)
+
+		# Exit to main menu and verify full lossless restore of aim, equipment, post_shot_policy, and ultra preset.
+		_pending_root.enter_main_menu(false)
+		var restored_eq30: Dictionary = _pending_root.get_active_equipment()
+		var restore30_ok: bool = (
+			_pending_root.aim_assist.get_mode_id() == "geometric_pro"
+			and str(restored_eq30.get("table_id", "")) == "joy_fast"
+			and str(restored_eq30.get("cue_id", "")) == "carbon_ld"
+			and str(restored_eq30.get("tip_id", "")) == "tip_hard"
+			and _pending_root.camera_rig.post_shot_policy == CameraRig.PostShotPolicy.TOP_DOWN
+			and v13_gfx.preset == "ultra"
+		)
+		_assert_true(
+			st4_wl_ok and st4_cycle_ok and st5_init_no_td and st5_block_td1 and st5_block_td2 and st5_bih_orbit_ok and restore30_ok,
+			"30c SessionRulePolicy blocks bypass & restores prefs (st4=%s/%s, st5=%s/%s/%s/bih=%s, rest=%s)" % [
+				str(st4_wl_ok), str(st4_cycle_ok), str(st5_init_no_td), str(st5_block_td1),
+				str(st5_block_td2), str(st5_bih_orbit_ok), str(restore30_ok)
+			]
+		)
+
+		# 30d. FRAME_RESULT sandbox isolation (2x enter/exit) & idempotent advance_match_frame().
+		_pending_root.start_tour_station("tour_2_xingpai") # race_to = 2
+		var pre_miss_state := _mk_rack_state([])
+		_pending_root._critical_miss_record = {
+			"pre_shot_state": pre_miss_state,
+			"intended_shot": {"cue_ball_id": 0, "aim_yaw": 0.0, "speed": 2.5, "tip_x": 0.0, "tip_y": 0.0, "elevation_deg": 3.0},
+			"executed_shot": {"cue_ball_id": 0, "aim_yaw": 0.0, "speed": 2.5, "tip_x": 0.0, "tip_y": 0.0, "elevation_deg": 3.0},
+			"miss_archetype": "thin_cut",
+		}
+		_pending_root.match_mode.evaluate_turn(_mk_summary(1, [1], [1, 2, 3, 4]), _mk_rack_state([1])) # Break pots 1 (table still open)
+		_pending_root.match_mode.evaluate_turn(_mk_summary(2, [2, 3, 4, 5, 6, 7], [2]), _mk_rack_state([1, 2, 3, 4, 5, 6, 7])) # Claim & clear solids
+		_pending_root.match_mode.evaluate_turn(_mk_summary(8, [8], [8]), _mk_rack_state([1, 2, 3, 4, 5, 6, 7, 8])) # Legally win frame 1 (1:0)
+		_pending_root._pending_frame_result_info = {
+			"player_won": true, "winner_side": 0, "win_reason": "测试单局胜利",
+			"player_frames": 1, "ai_frames": 0, "race_to": 2,
+			"next_frame": 2, "next_breaker_side": 1, "next_breaker_name": "攻守均衡派",
+			"opponent_name": "攻守均衡派", "has_critical_miss": true,
+		}
+		_pending_root.phase = _pending_root.PlayPhase.RESULT
+		_pending_root.hud.set_match_hud_visible(false)
+		_pending_root.menu_ctrl.show_frame_result_modal(_pending_root._pending_frame_result_info)
+
+		var pve_before_sb := s30_iso_store.get_pve_stats()
+		var sb_cycles_ok := true
+		for _cyc in range(2):
+			var entered_sb: bool = _pending_root.enter_critical_miss_sandbox()
+			if not entered_sb or not _pending_root.is_in_retry_sandbox():
+				sb_cycles_ok = false
+			if _pending_root.match_mode.player_frames != 1 or _pending_root.match_mode.ai_frames != 0:
+				sb_cycles_ok = false
+			if _pending_root._is_ai_turn_phase():
+				sb_cycles_ok = false
+			if not _pending_root.exit_retry_sandbox():
+				sb_cycles_ok = false
+			if _pending_root.is_in_retry_sandbox():
+				sb_cycles_ok = false
+			if _pending_root.match_mode.stage != SeriesState.MatchStage.FRAME_RESULT:
+				sb_cycles_ok = false
+			if not _pending_root.menu_ctrl.is_frame_result_visible():
+				sb_cycles_ok = false
+		var pve_after_sb := s30_iso_store.get_pve_stats()
+		var no_stat_dup: bool = (int(pve_after_sb["wins"]) == int(pve_before_sb["wins"]) and int(pve_after_sb["losses"]) == int(pve_before_sb["losses"]))
+
+		var adv1_ok: bool = _pending_root.advance_match_frame()
+		var adv2_blocked: bool = not _pending_root.advance_match_frame()
+		var adv_state_ok: bool = (
+			_pending_root.match_mode.frame_index == 2
+			and _pending_root.match_mode.stage == SeriesState.MatchStage.PLAYING
+			and _pending_root.match_mode.breaker_side == MatchMode.Side.AI
+		)
+		_pending_root.enter_main_menu(false)
+		_assert_true(
+			sb_cycles_ok and no_stat_dup and adv1_ok and adv2_blocked and adv_state_ok,
+			"30d FRAME_RESULT sandbox 2x enter/exit isolated & advance_match_frame idempotent (sb=%s, stats=%s, adv=%s/%s/%s)" % [
+				str(sb_cycles_ok), str(no_stat_dup), str(adv1_ok), str(adv2_blocked), str(adv_state_ok)
+			]
+		)
+
+		# 30e. AiPlayer style profile weighting (defensive Station 4 vs aggressive Station 1/2) & latency.
+		var eq_base_spec30 := sb.get_default_table_spec()
+		var eq_base_cfg30 := sb.get_default_config()
+		sb.apply_physics_profile(MatchPhysicsProfile.build_standard(eq_base_spec30, eq_base_cfg30))
+		var style_state := {
+			"balls": [
+				{"id": 0, "state": "stationary", "pos": [-0.80, v13_r, 0.35], "vel": [0.0, 0.0, 0.0], "omega": [0.0, 0.0, 0.0], "quat": [0.0, 0.0, 0.0, 1.0]},
+				{"id": 1, "state": "stationary", "pos": [0.60, v13_r, -0.35], "vel": [0.0, 0.0, 0.0], "omega": [0.0, 0.0, 0.0], "quat": [0.0, 0.0, 0.0, 1.0]},
+				{"id": 9, "state": "stationary", "pos": [0.25, v13_r, -0.10], "vel": [0.0, 0.0, 0.0], "omega": [0.0, 0.0, 0.0], "quat": [0.0, 0.0, 0.0, 1.0]},
+				{"id": 8, "state": "stationary", "pos": [0.05, v13_r, 0.20], "vel": [0.0, 0.0, 0.0], "omega": [0.0, 0.0, 0.0], "quat": [0.0, 0.0, 0.0, 1.0]},
+			]
+		}
+		var style_snap := {
+			"current_turn": MatchMode.Side.AI,
+			"table_open": false,
+			"is_break_shot": false,
+			"player_group": MatchMode.Group.SOLIDS,
+			"ai_group": MatchMode.Group.STRIPES,
+			"ball_in_hand_required": false,
+		}
+		var st4_style: Dictionary = TourCatalog.get_station("tour_4_vintage_nap").get("ai_style_profile", {})
+		var st1_style: Dictionary = TourCatalog.get_station("tour_1_casual").get("ai_style_profile", {})
+		var ai_def := AiPlayer.new()
+		ai_def.set_seed(1337)
+		var ai_agg := AiPlayer.new()
+		ai_agg.set_seed(1337)
+		var t_def0 := Time.get_ticks_msec()
+		var res_def := ai_def.solve_immediately(sb, style_state, style_snap, "hard", st4_style)
+		var dt_def := Time.get_ticks_msec() - t_def0
+		var t_agg0 := Time.get_ticks_msec()
+		var res_agg := ai_agg.solve_immediately(sb, style_state, style_snap, "hard", st1_style)
+		var dt_agg := Time.get_ticks_msec() - t_agg0
+
+		# Directly compare safety scoring output on identical state under defensive vs aggressive profiles.
+		var safe_cand := {"shot_kind": "safety", "cut_angle": 0.0}
+		var safe_sum := _mk_summary(9, [], [9])
+		var safe_an := ShotEvaluator.analyze(safe_sum, style_state)
+		var sc_safe_def := float(ai_def._score_simulation(safe_cand, safe_sum, style_state, safe_an)["score"])
+		var sc_safe_agg := float(ai_agg._score_simulation(safe_cand, safe_sum, style_state, safe_an)["score"])
+		var style_ok := (
+			not (res_def.get("shot_input", {}) as Dictionary).is_empty()
+			and not (res_agg.get("shot_input", {}) as Dictionary).is_empty()
+			and sc_safe_def > sc_safe_agg + 100.0
+			and dt_def < 5000
+			and dt_agg < 5000
+		)
+		_assert_true(
+			style_ok,
+			"30e AiPlayer defensive style boosts safety score (def=%.1f > agg=%.1f, dt=%d/%dms)" % [
+				sc_safe_def, sc_safe_agg, dt_def, dt_agg
+			]
+		)
+
+		_pending_root.progress_store = s30_orig_store
+		s30_iso_store.clear_all(true)
+
+		# ------------------------------------------------------------------
+		# 31. v1.3b-1 ProgressStore v3, RankSystem & Compliance Audit
+		# ------------------------------------------------------------------
+		print("--- Section 31: v1.3b-1 ProgressStore v3, RankSystem & Compliance Audit ---")
+
+		# 31a. v1 & v2 -> v3 lossless migration, atomic write (no .tmp left), event idempotency & 512 ledger cap.
+		var p_v1 := "user://test_v13b1_mig_v1.json"
+		var fv1 := FileAccess.open(p_v1, FileAccess.WRITE)
+		if fv1 != null:
+			fv1.store_string(JSON.stringify({"version": 1, "stars": {"L1": 3, "L3": 2}}))
+			fv1.close()
+		var ps_m1 := ProgressStore.new(p_v1)
+		var mig_v1_ok := (ps_m1.get_stage_stars("L1") == 3 and ps_m1.get_stage_stars("L3") == 2 and ps_m1.get_peak_rank_tier() == 1)
+		ps_m1.clear_all(true)
+
+		var p_v2 := "user://test_v13b1_mig_v2.json"
+		var fv2 := FileAccess.open(p_v2, FileAccess.WRITE)
+		if fv2 != null:
+			fv2.store_string(JSON.stringify({
+				"version": 2,
+				"stars": {"L1": 3, "L2": 3, "L5": 2},
+				"pve_stats": {"easy": {"wins": 2, "losses": 1}, "medium": {"wins": 4, "losses": 0}, "hard": {"wins": 1, "losses": 2}},
+				"pvp_stats": {"wins": 3, "losses": 1},
+				"player_name": "测试球手",
+				"master_cleared_stages": {"L1": true, "L2": true},
+				"miss_stats": {"thin_cut": 5, "english_spin": 2},
+				"sandbox_mastered_count": 7,
+			}))
+			fv2.close()
+		var ps_m2 := ProgressStore.new(p_v2)
+		var v2_saved := ps_m2.save_progress()
+		var no_tmp_left := not FileAccess.file_exists(p_v2 + ".tmp")
+		var ps_m2_re := ProgressStore.new(p_v2)
+		var mig_v2_ok := (
+			v2_saved
+			and no_tmp_left
+			and ps_m2_re.get_stage_stars("L1") == 3
+			and ps_m2_re.get_stage_stars("L5") == 2
+			and int(ps_m2_re.get_pve_stats("medium")["wins"]) == 4
+			and int(ps_m2_re.get_pvp_stats()["wins"]) == 3
+			and ps_m2_re.get_player_name() == "测试球手"
+			and ps_m2_re.get_master_clear_count() == 2
+			and ps_m2_re.get_sandbox_mastered_count() == 7
+			and str(ps_m2_re.get_top_miss_archetypes(1)[0]["id"]) == "thin_cut"
+		)
+
+		# Event idempotency (duplicate submission rejected, counters untouched).
+		var ev_shot_1 := ps_m2_re.record_formal_shot_event("m_dup|1|1|0", {
+			"count_career": true, "pot_happened": true, "pots_in_shot": 2,
+			"is_break": false, "is_foul": false, "streak": 3, "callouts": ["bank"],
+		})
+		var ev_shot_2 := ps_m2_re.record_formal_shot_event("m_dup|1|1|0", {
+			"count_career": true, "pot_happened": true, "pots_in_shot": 2,
+			"is_break": false, "is_foul": false, "streak": 3, "callouts": ["bank"],
+		})
+		var ev_hon_1 := ps_m2_re.record_frame_honors("m_dup|1|honors", true, false, false)
+		var ev_hon_2 := ps_m2_re.record_frame_honors("m_dup|1|honors", true, false, false)
+		var ev_tour_1 := ps_m2_re.record_tour_match_result("m_dup|tour_end", "tour_1_casual", true, 1, true, true, 1)
+		var ev_tour_2 := ps_m2_re.record_tour_match_result("m_dup|tour_end", "tour_1_casual", true, 1, true, true, 1)
+		var career_dup := ps_m2_re.get_career_stats()
+		var t1_rec := ps_m2_re.get_tour_station_record("tour_1_casual")
+		var idemp_ok := (
+			ev_shot_1 and not ev_shot_2
+			and ev_hon_1 and not ev_hon_2
+			and ev_tour_1 and not ev_tour_2
+			and int(career_dup["total_shots"]) == 1
+			and int(career_dup["total_pots"]) == 2
+			and int(career_dup["break_and_runs"]) == 1
+			and int(t1_rec["wins"]) == 1
+			and int(t1_rec["attempts"]) == 1
+			and int(ps_m2_re.get_callout_codex()["bank"]["formal_count"]) == 1
+		)
+		# Verify 512 ledger cap evicts oldest while preserving newest.
+		for k_idx in range(520):
+			ps_m2_re.mark_settled_event("cap_evt_%d" % k_idx)
+		var cap_ok := (not ps_m2_re.has_settled_event("cap_evt_0") and ps_m2_re.has_settled_event("cap_evt_519"))
+		ps_m2_re.clear_all(true)
+		_assert_true(
+			mig_v1_ok and mig_v2_ok and idemp_ok and cap_ok,
+			"31a ProgressStore v1/v2->v3 migration, atomic write, idempotency & 512 cap (v1=%s, v2=%s, idemp=%s, cap=%s)" % [
+				str(mig_v1_ok), str(mig_v2_ok), str(idemp_ok), str(cap_ok)
+			]
+		)
+
+		# 31b. 9-kind callout codex: discovered (practice) vs formal_count bronze/silver/gold seals.
+		var p_cdx := "user://test_v13b1_codex.json"
+		var ps_cdx := ProgressStore.new(p_cdx)
+		ps_cdx.clear_all(true)
+		ps_cdx.record_callout("masse", false)
+		var cdx_prac: Dictionary = ps_cdx.get_callout_codex()["masse"]
+		var prac_sep_ok := (bool(cdx_prac["discovered"]) and int(cdx_prac["formal_count"]) == 0 and ps_cdx.get_callout_medal_tier("masse") == 0)
+		ps_cdx.record_callout("masse", true)
+		var bronze_ok := (ps_cdx.get_callout_medal_tier("masse") == 1)
+		for _mi in range(4):
+			ps_cdx.record_callout("masse", true)
+		var silver_ok := (ps_cdx.get_callout_medal_tier("masse") == 2)
+		for _gi in range(15):
+			ps_cdx.record_callout("masse", true)
+		var gold_ok := (ps_cdx.get_callout_medal_tier("masse") == 3 and int(ps_cdx.get_callout_codex()["masse"]["formal_count"]) == 20)
+		var nine_kinds_ok := (ProgressStore.CALLOUT_KINDS.size() == 9 and ps_cdx.get_callout_codex().size() == 9)
+		ps_cdx.clear_all(true)
+		_assert_true(
+			prac_sep_ok and bronze_ok and silver_ok and gold_ok and nine_kinds_ok,
+			"31b 9-kind codex separates discovered vs formal bronze/silver/gold seals"
+		)
+
+		# 31c. RankSystem L1->L6 anti-shortcut (wide club_casual cannot jump past L2), monotonic peak_rank_tier, 6 honors.
+		var p_rk := "user://test_v13b1_rank.json"
+		var ps_rk := ProgressStore.new(p_rk)
+		ps_rk.clear_all(true)
+		var t_l1 := int(RankSystem.compute_rank_summary(ps_rk)["tier"])
+		# Grinding only wide club_casual (station 1 + ghosts 3/4/5/6 on club_casual) must stay capped at L2!
+		ps_rk.record_tour_match_result("rk|t1", "tour_1_casual", true, 1, false, false, 1)
+		ps_rk.record_ghost_certified("rk|g3", "3", "club_casual", 3, 0, false, false)
+		ps_rk.record_ghost_certified("rk|g4", "4", "club_casual", 4, 0, false, false)
+		ps_rk.record_ghost_certified("rk|g5", "5", "club_casual", 5, 0, false, false)
+		ps_rk.record_ghost_certified("rk|g6", "6", "club_casual", 6, 0, true, true)
+		var t_wide_cap := int(RankSystem.compute_rank_summary(ps_rk)["tier"])
+		# Step-by-step legal progression L2 -> L3 -> L4 -> L5 -> L6.
+		ps_rk.record_tour_match_result("rk|t2", "tour_2_xingpai", true, 2, false, false, 1)
+		var t_l3 := int(RankSystem.compute_rank_summary(ps_rk)["tier"])
+		ps_rk.record_tour_match_result("rk|t3", "tour_3_joy_fast", true, 2, false, false, 1)
+		var t_l4 := int(RankSystem.compute_rank_summary(ps_rk)["tier"])
+		ps_rk.record_tour_match_result("rk|t4", "tour_4_vintage_nap", true, 3, true, true, 1)
+		var t_l5 := int(RankSystem.compute_rank_summary(ps_rk)["tier"])
+		ps_rk.record_tour_match_result("rk|t5", "tour_5_masters_final", true, 3, true, true, 1)
+		var t_l6 := int(RankSystem.compute_rank_summary(ps_rk)["tier"])
+		# Peak rank monotonic non-decreasing check.
+		var downgrade_rejected := not ps_rk.update_peak_rank_tier(2)
+		var peak_kept := (ps_rk.get_peak_rank_tier() == 6 and int(RankSystem.compute_rank_summary(ps_rk)["peak_tier"]) == 6)
+
+		# Verify all 6 independent honor badges unlock + equipped title switching.
+		ps_rk.record_frame_honors("rk|bnr", true, false, false)
+		ps_rk.record_ghost_certified("rk|g8", "8", "vintage_nap", 8, 0, false, true)
+		ps_rk.record_ghost_certified("rk|g10", "10", "vintage_nap", 10, 0, false, true)
+		for st_i in range(1, 16):
+			ps_rk.record_stage_master_clear("L%d" % st_i)
+		var honors_list: Array = RankSystem.compute_rank_summary(ps_rk).get("honors", [])
+		var all_6_honors := (honors_list.size() == 6)
+		for h_item in honors_list:
+			if not bool((h_item as Dictionary).get("unlocked", false)):
+				all_6_honors = false
+		ps_rk.set_equipped_title("无辅清台大师")
+		var title_ok := (ProgressStore.new(p_rk).get_equipped_title() == "无辅清台大师")
+		ps_rk.clear_all(true)
+		_assert_true(
+			t_l1 == 1 and t_wide_cap == 2 and t_l3 == 3 and t_l4 == 4 and t_l5 == 5 and t_l6 == 6
+			and downgrade_rejected and peak_kept and all_6_honors and title_ok,
+			"31c RankSystem L1->L6 anti-shortcut, monotonic peak & 6 honors (tiers=%d/%d/%d/%d/%d/%d, honors=%s, title=%s)" % [
+				t_l1, t_wide_cap, t_l3, t_l4, t_l5, t_l6, str(all_6_honors), str(title_ok)
+			]
+		)
+
+		# 31d. Zero-Tofu / Zero-Emoji audit on v1.3b-1 scripts, zero GPUParticles3D, & LAN schema 3 zero-regression.
+		var b1_ui_strings: Array[String] = []
+		b1_ui_strings.append_array(TourCatalog.get_all_ui_strings())
+		b1_ui_strings.append_array(RankSystem.get_all_ui_strings())
+		b1_ui_strings.append_array(TourSelectModal.get_all_static_ui_strings())
+		b1_ui_strings.append_array(PreMatchModal.get_all_static_ui_strings())
+		b1_ui_strings.append_array(ProfileModal.get_all_static_ui_strings())
+		var b1_missing := 0
+		var b1_emojis := 0
+		var b1_missing_samples: Array[String] = []
+		for s in b1_ui_strings:
+			var m_arr := UiFont.find_missing_chars(s)
+			if not m_arr.is_empty():
+				b1_missing += m_arr.size()
+				for mc in m_arr:
+					if b1_missing_samples.size() < 6:
+						b1_missing_samples.append(str(mc))
+			b1_emojis += _count_disallowed_emojis(s)
+
+		# Also scan all non-comment string literals inside menu_controller.gd & hud_controller.gd for Zero-Tofu.
+		var mh_missing := 0
+		var mh_files := [
+			"res://scripts/presentation/menu_controller.gd",
+			"res://scripts/presentation/hud_controller.gd",
+			"res://scripts/presentation/tour_select_modal.gd",
+			"res://scripts/presentation/pre_match_modal.gd",
+			"res://scripts/presentation/profile_modal.gd",
+		]
+		for mp in mh_files:
+			var mtxt := FileAccess.get_file_as_string(mp)
+			for mc in UiFont.find_missing_chars(mtxt):
+				mh_missing += 1
+				if b1_missing_samples.size() < 8:
+					b1_missing_samples.append(str(mc))
+
+		var s31_gpu_count := 0
+		var s31_stack: Array[Node] = [_pending_root]
+		while not s31_stack.is_empty():
+			var n31: Node = s31_stack.pop_back()
+			if n31 is GPUParticles3D:
+				s31_gpu_count += 1
+			for ch31 in n31.get_children():
+				s31_stack.append(ch31)
+
+		var lan_mm := MatchMode.new()
+		lan_mm.sim_bridge = sb
+		lan_mm.start_pvp_match("房主", "客队", MatchMode.Side.PLAYER, MatchMode.Side.PLAYER, {}, "geometric_pro", true, "xingpai_pro", true)
+		var lan_v3_ok := (
+			LanProtocol.RULES_SCHEMA_VERSION == 3
+			and LanProtocol.PHYSICS_REVISION == "c8b-phys-2"
+			and lan_mm.race_to == 1
+			and lan_mm.is_pvp
+		)
+
+		_assert_true(
+			b1_missing == 0 and mh_missing == 0 and b1_emojis == 0 and s31_gpu_count == 0 and lan_v3_ok,
+			"31d Compliance & LAN v3 zero-regression (ui_miss=%d, file_miss=%d, emojis=%d, gpu_p=%d, lan_v3=%s, samples=%s)" % [
+				b1_missing, mh_missing, b1_emojis, s31_gpu_count, str(lan_v3_ok), ",".join(b1_missing_samples)
+			]
+		)
+
 		# Clean up isolated test settings file.
 		if _test_gset != null:
 			_test_gset.delete_file()
@@ -5414,3 +5983,44 @@ func _raw_tcp_hello_rejected(host: LanSession, port: int, hello_payload: Diction
 		OS.delay_msec(10)
 	cli.disconnect_from_host()
 	return rejected and host.state == LanSession.State.HOSTING_WAITING
+
+
+func _mk_rack_state(potted_ids: Array) -> Dictionary:
+	var r := 0.028575
+	var balls: Array = []
+	for bid in range(16):
+		var is_pot := potted_ids.has(bid)
+		var px := -0.635 if bid == 0 else (-0.2 + float(bid % 5) * 0.14)
+		var pz := 0.0 if bid == 0 else (-0.30 + float(bid / 5) * 0.16)
+		balls.append({
+			"id": bid,
+			"state": "pocketed" if is_pot else "stationary",
+			"pos": [px, -0.05 if is_pot else r, pz],
+			"vel": [0.0, 0.0, 0.0],
+			"omega": [0.0, 0.0, 0.0],
+			"quat": [0.0, 0.0, 0.0, 1.0],
+		})
+	return {"balls": balls}
+
+
+func _mk_summary(
+	first_hit_id: int,
+	potted_ids: Array,
+	cushion_ball_ids: Array,
+	scratch: bool = false
+) -> Dictionary:
+	var events: Array = []
+	var t := 0.10
+	if first_hit_id > 0:
+		events.append({"type": "ball_ball", "time": t, "ball_a": 0, "ball_b": first_hit_id})
+		t += 0.08
+	for cid in cushion_ball_ids:
+		events.append({"type": "ball_cushion", "time": t, "ball_a": int(cid), "ball_b": -1})
+		t += 0.04
+	for pid in potted_ids:
+		events.append({"type": "ball_pocketed", "time": t, "ball_a": int(pid), "ball_b": -1, "pocket_index": 0})
+		t += 0.05
+	if scratch:
+		events.append({"type": "ball_pocketed", "time": t, "ball_a": 0, "ball_b": -1, "pocket_index": 3})
+		t += 0.05
+	return {"duration": t + 0.2, "events": events}

@@ -54,6 +54,13 @@ const POCKET_NAMES: Array[String] = [
 	"右下底袋",
 ]
 
+const DEFAULT_STYLE_PROFILE: Dictionary = {
+	"aggression": 1.0,
+	"safety_bias": 1.0,
+	"bank_bonus": 1.0,
+	"position_weight": 1.0,
+}
+
 var _rng := RandomNumberGenerator.new()
 
 # Incremental thinking session state.
@@ -63,6 +70,7 @@ var _eval_state: Dictionary = {}
 var _snapshot: Dictionary = {}
 var _difficulty: String = "medium"
 var _profile: Dictionary = {}
+var _style_profile: Dictionary = {}
 
 var _geom: Dictionary = {}
 var _physics_cfg: Dictionary = {}
@@ -131,11 +139,18 @@ func has_physics_revision_changed() -> bool:
 	return _get_bridge_physics_revision_seq() != _think_physics_revision_seq
 
 
-func begin_think(bridge: SimBridge, state: Dictionary, match_snapshot: Dictionary, difficulty: String) -> void:
+func begin_think(
+	bridge: SimBridge,
+	state: Dictionary,
+	match_snapshot: Dictionary,
+	difficulty: String,
+	style_profile: Dictionary = {}
+) -> void:
 	_bridge = bridge
 	_snapshot = match_snapshot.duplicate(true)
 	_difficulty = difficulty if DIFFICULTY_PROFILES.has(difficulty) else "medium"
 	_profile = (DIFFICULTY_PROFILES[_difficulty] as Dictionary).duplicate(true)
+	_style_profile = _normalize_style_profile(style_profile)
 
 	_eval_state = state.duplicate(true)
 	_candidates.clear()
@@ -204,11 +219,25 @@ func step_think(max_sims: int = 4) -> bool:
 	return false
 
 
-func solve_immediately(bridge: SimBridge, state: Dictionary, match_snapshot: Dictionary, difficulty: String) -> Dictionary:
-	begin_think(bridge, state, match_snapshot, difficulty)
+func solve_immediately(
+	bridge: SimBridge,
+	state: Dictionary,
+	match_snapshot: Dictionary,
+	difficulty: String,
+	style_profile: Dictionary = {}
+) -> Dictionary:
+	begin_think(bridge, state, match_snapshot, difficulty, style_profile)
 	while _thinking:
 		step_think(16)
 	return get_result()
+
+
+static func _normalize_style_profile(raw: Dictionary) -> Dictionary:
+	var out: Dictionary = {}
+	for k in DEFAULT_STYLE_PROFILE.keys():
+		var def_val := float(DEFAULT_STYLE_PROFILE[k])
+		out[k] = clampf(float(raw.get(k, def_val)), 0.1, 2.5)
+	return out
 
 
 # ---------------------------------------------------------------------------
@@ -1160,6 +1189,11 @@ func _score_simulation(cand: Dictionary, summary: Dictionary, final_state: Dicti
 
 	var lookahead := int(_profile.get("lookahead", 0))
 	var allow_safety := bool(_profile.get("allow_safety", false))
+	var aggression := float(_style_profile.get("aggression", 1.0))
+	var safety_bias := float(_style_profile.get("safety_bias", 1.0))
+	var bank_bonus := float(_style_profile.get("bank_bonus", 1.0))
+	var position_weight := float(_style_profile.get("position_weight", 1.0))
+	var shot_kind := str(cand.get("shot_kind", "direct"))
 
 	if not my_pots.is_empty():
 		var score := 1200.0 + float(my_pots.size() - 1) * 320.0 - float(opp_pots.size()) * 180.0
@@ -1168,18 +1202,50 @@ func _score_simulation(cand: Dictionary, summary: Dictionary, final_state: Dicti
 		for pid in my_pots:
 			if jaw_hits.has(pid):
 				jaw_penalty += 45.0
-		score -= jaw_penalty
+		var risk_factor := clampf(2.0 - aggression, 0.5, 1.8)
+		score -= jaw_penalty * risk_factor
 		var cut_rad := float(cand.get("cut_angle", 0.0))
-		score += (1.0 - clampf(cut_rad / (PI * 0.5), 0.0, 1.0)) * 120.0
+		var cut_ratio := clampf(cut_rad / (PI * 0.5), 0.0, 1.0)
+		score += (1.0 - cut_ratio) * 120.0
+
+		# Style modulation separated strictly from difficulty execution noise.
+		if shot_kind == "bank":
+			score += (bank_bonus - 1.0) * 320.0
+			if cut_ratio > 0.45:
+				score -= (1.0 - aggression) * (cut_ratio - 0.45) * 420.0
+		elif shot_kind == "combo":
+			score += (aggression - 1.0) * 400.0
+			if cut_ratio > 0.45:
+				score -= (1.0 - aggression) * (cut_ratio - 0.45) * 650.0
+		else:
+			score += (aggression - 1.0) * 260.0
+			if cut_ratio > 0.45:
+				score -= (1.0 - aggression) * (cut_ratio - 0.45) * 650.0
 
 		# Bonus for approaching run-out completion.
 		var next_my_targets := _extract_targets_from_state(final_state, effective_open, effective_group)
 		var remaining_bonus := float(maxi(0, 8 - next_my_targets.size())) * 22.0
 		score += remaining_bonus
 
-		# Position-play lookahead score (+0 .. +450).
+		# Position-play lookahead score (+0 .. +450), weighted by play style.
+		var pos_score := 0.0
 		if lookahead >= 1 and not next_my_targets.is_empty():
-			score += _evaluate_next_shot_position(final_state, next_my_targets, lookahead)
+			pos_score = _evaluate_next_shot_position(final_state, next_my_targets, lookahead)
+			score += pos_score * position_weight
+
+		# Defensive specialists raise the attack threshold on tough/low-margin pots so
+		# genuine snookers & tight rail safeties win over reckless low-percentage attacks.
+		if allow_safety and safety_bias >= 1.25:
+			var difficulty_risk := 0.0
+			if cut_ratio > 0.40:
+				difficulty_risk += (cut_ratio - 0.40) * 2500.0
+			if jaw_penalty > 0.0:
+				difficulty_risk += 420.0
+			if shot_kind == "bank" or shot_kind == "combo":
+				difficulty_risk += 420.0
+			if lookahead >= 1 and pos_score < 120.0:
+				difficulty_risk += (120.0 - pos_score) * 2.0
+			score -= difficulty_risk * (safety_bias - 1.0) * 1.6
 
 		var primary_pot := my_pots[0]
 		return {
@@ -1194,13 +1260,18 @@ func _score_simulation(cand: Dictionary, summary: Dictionary, final_state: Dicti
 	var safe_score := 100.0 - float(opp_pots.size()) * 260.0
 	if allow_safety:
 		var next_opp_targets := _extract_targets_from_state(final_state, _table_open, _opp_group)
-		safe_score += _evaluate_safety_score(final_state, next_opp_targets)
+		var raw_safety := _evaluate_safety_score(final_state, next_opp_targets)
+		safe_score += raw_safety * safety_bias
+		if safety_bias >= 1.25:
+			safe_score += (safety_bias - 1.0) * 520.0
+			if raw_safety >= 170.0:
+				safe_score += (safety_bias - 1.0) * 680.0
 	else:
 		# Mild preference for leaving cue ball away from pockets.
 		var final_map := _get_active_ball_map(final_state)
 		if final_map.has(0):
 			var cp: Vector2 = final_map[0]
-			safe_score += clampf((_hx - absf(cp.x)) * 20.0, 0.0, 25.0)
+			safe_score += clampf((_hx - absf(cp.x)) * 20.0, 0.0, 25.0) * safety_bias
 
 	return {
 		"score": safe_score,
@@ -1394,6 +1465,7 @@ func _finalize_result() -> void:
 		"evaluated_count": _evaluated_count,
 		"physics_revision_seq": _think_physics_revision_seq,
 		"invalidated_by_revision": _invalidated_by_revision,
+		"style_profile": _style_profile.duplicate(true),
 	}
 
 

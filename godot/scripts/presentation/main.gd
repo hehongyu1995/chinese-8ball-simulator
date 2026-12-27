@@ -194,9 +194,22 @@ var _remote_bih_pos: Vector3 = Vector3(-0.635, 0.028575, 0.0)
 var _remote_bih_valid: bool = true
 var _remote_aim_has_data: bool = false
 var _remote_hud_status: String = ""
-var _saved_personal_aim_mode: String = ""
-var _pvp_saved_aim_mode: String = ""
-var _saved_singleplayer_shot_cam_policy: int = -1
+
+# Unified SessionRulePolicy, progression modals & multi-frame series state (v1.3b).
+var tour_select_modal: TourSelectModal = null
+var pre_match_modal: PreMatchModal = null
+var profile_modal: ProfileModal = null
+var active_rule_policy: Dictionary = SessionRulePolicy.for_free_play()
+var _saved_session_prefs: Dictionary = {}
+var _is_warmup_free_play: bool = false
+var _last_pve_launch_config: Dictionary = {}
+var _critical_miss_record: Dictionary = {}
+var _pending_frame_over: bool = false
+var _pending_frame_result_info: Dictionary = {}
+var _pending_rank_up_text: String = ""
+var _last_match_result_snapshot: Dictionary = {}
+var _non_formal_shot_seq: int = 0
+var _session_run_id: String = ""
 
 # Equipment workshop & mode isolation state.
 var equipment_modal: EquipmentModal = null
@@ -204,8 +217,6 @@ var _active_table_id: String = EquipmentCatalog.DEFAULT_TABLE_ID
 var _active_cue_id: String = EquipmentCatalog.DEFAULT_CUE_ID
 var _active_tip_id: String = EquipmentCatalog.DEFAULT_TIP_ID
 var _active_profile_hash: String = ""
-var _saved_personal_equipment: Dictionary = {}
-var _pvp_saved_equipment: Dictionary = {}
 var _pvp_local_cue_id: String = EquipmentCatalog.DEFAULT_CUE_ID
 var _pvp_local_tip_id: String = EquipmentCatalog.DEFAULT_TIP_ID
 var _last_applied_cloth_theme: String = "green"
@@ -229,6 +240,8 @@ func _ready() -> void:
 	if not sim_bridge.initialize():
 		hud.show_banner("GDExtension 初始化失败: " + sim_bridge.last_error, Color(1.0, 0.35, 0.35), 10.0)
 		return
+
+	_session_run_id = "%x_%x" % [Time.get_ticks_usec(), randi()]
 
 	if DisplayServer.get_name() != "headless":
 		CrashDiag.begin_session(sim_bridge)
@@ -273,6 +286,27 @@ func _ready() -> void:
 	add_child(equipment_modal)
 	equipment_modal.equipment_applied.connect(_on_equipment_applied)
 	equipment_modal.closed.connect(_on_equipment_closed)
+
+	tour_select_modal = TourSelectModal.new()
+	tour_select_modal.name = "TourSelectModal"
+	add_child(tour_select_modal)
+	tour_select_modal.tour_station_selected.connect(open_pre_match_for_tour)
+	tour_select_modal.custom_pve_selected.connect(open_pre_match_for_custom_pve)
+	tour_select_modal.closed.connect(_sync_mobile_and_input_state)
+
+	pre_match_modal = PreMatchModal.new()
+	pre_match_modal.name = "PreMatchModal"
+	add_child(pre_match_modal)
+	pre_match_modal.match_confirmed.connect(_launch_from_pre_match)
+	pre_match_modal.practice_table_requested.connect(_start_warmup_free_play)
+	pre_match_modal.closed.connect(_sync_mobile_and_input_state)
+
+	profile_modal = ProfileModal.new()
+	profile_modal.name = "ProfileModal"
+	add_child(profile_modal)
+	profile_modal.title_selected.connect(_on_title_selected)
+	profile_modal.closed.connect(_sync_mobile_and_input_state)
+
 	_apply_equipment_internal(
 		graphics_settings.table_model_id,
 		graphics_settings.cue_model_id,
@@ -296,7 +330,11 @@ func _ready() -> void:
 
 	menu_ctrl.enter_free_play_requested.connect(enter_free_play)
 	menu_ctrl.enter_pve_match_requested.connect(enter_pve_match)
-	menu_ctrl.pve_rematch_requested.connect(enter_pve_match)
+	menu_ctrl.pve_rematch_requested.connect(_on_pve_rematch_requested)
+	menu_ctrl.open_tour_select_requested.connect(open_tour_select_modal)
+	menu_ctrl.open_profile_requested.connect(open_profile_modal)
+	menu_ctrl.next_frame_requested.connect(advance_match_frame)
+	menu_ctrl.retry_critical_miss_requested.connect(enter_critical_miss_sandbox)
 	menu_ctrl.open_lan_lobby_requested.connect(open_lan_lobby)
 	menu_ctrl.pvp_rematch_requested.connect(_on_pvp_rematch_requested)
 	menu_ctrl.open_stage_select_requested.connect(open_stage_select)
@@ -397,7 +435,7 @@ func set_mobile_mode(enabled: bool) -> void:
 	if mobile_ctrl != null:
 		mobile_ctrl.set_active(enabled)
 		if active_mode != null:
-			mobile_ctrl.apply_capabilities(active_mode.get_hud_capabilities())
+			mobile_ctrl.apply_capabilities(_build_effective_hud_capabilities())
 	if hud != null:
 		hud.set_mobile_compact(enabled)
 	_hud_dirty = true
@@ -451,6 +489,10 @@ func _cleanup_pve_state() -> void:
 	_ai_end_shot_timer = -1.0
 	_ai_end_shot_pending = false
 	_pending_match_over = false
+	_pending_frame_over = false
+	_pending_frame_result_info = {}
+	_pending_rank_up_text = ""
+	_last_match_result_snapshot = {}
 	_ai_cue_power_ratio = 0.0
 	_ai_shot_in_flight = false
 
@@ -475,42 +517,108 @@ func _is_any_modal_open() -> bool:
 		or (crash_modal != null and crash_modal.is_open())
 		or (lan_lobby != null and lan_lobby.is_open())
 		or (equipment_modal != null and equipment_modal.is_open())
+		or (tour_select_modal != null and tour_select_modal.is_open())
+		or (pre_match_modal != null and pre_match_modal.is_open())
+		or (profile_modal != null and profile_modal.is_open())
 	)
 
 
+func _backup_session_prefs_if_needed() -> void:
+	if not _saved_session_prefs.is_empty():
+		return
+	_saved_session_prefs = {
+		"aim_assist_mode": aim_assist.get_mode_id() if aim_assist != null else graphics_settings.aim_assist_mode,
+		"table_id": _active_table_id,
+		"cue_id": _active_cue_id,
+		"tip_id": _active_tip_id,
+		"camera_mode": camera_rig.mode if camera_rig != null else CameraRig.Mode.AIM,
+		"post_shot_policy": camera_rig.post_shot_policy if camera_rig != null else CameraRig.PostShotPolicy.SMART_OVERVIEW,
+	}
+
+
+func _restore_session_prefs_if_saved(restore_camera_mode: bool = false) -> void:
+	if _saved_session_prefs.is_empty():
+		return
+	var saved := _saved_session_prefs.duplicate(true)
+	_saved_session_prefs = {}
+	var saved_aim := str(saved.get("aim_assist_mode", graphics_settings.aim_assist_mode))
+	if aim_assist != null and AimAssist.is_valid_mode_id(saved_aim):
+		aim_assist.set_mode_id(saved_aim)
+	if camera_rig != null:
+		camera_rig.post_shot_policy = clampi(int(saved.get("post_shot_policy", camera_rig.post_shot_policy)), 0, 2)
+		if restore_camera_mode:
+			camera_rig.set_mode(clampi(int(saved.get("camera_mode", CameraRig.Mode.AIM)), 0, 2))
+	var st_id := str(saved.get("table_id", graphics_settings.table_model_id))
+	var sc_id := str(saved.get("cue_id", graphics_settings.cue_model_id))
+	var stp_id := str(saved.get("tip_id", graphics_settings.tip_model_id))
+	if st_id != _active_table_id or sc_id != _active_cue_id or stp_id != _active_tip_id:
+		_apply_equipment_internal(st_id, sc_id, stp_id, false)
+
+
+func _get_personal_table_id() -> String:
+	var tid := str(_saved_session_prefs.get("table_id", _active_table_id))
+	return tid if EquipmentCatalog.is_valid_table_id(tid) else EquipmentCatalog.DEFAULT_TABLE_ID
+
+
+func _get_personal_cue_id() -> String:
+	var cid := str(_saved_session_prefs.get("cue_id", _active_cue_id))
+	return cid if EquipmentCatalog.is_valid_cue_id(cid) else EquipmentCatalog.DEFAULT_CUE_ID
+
+
+func _get_personal_tip_id() -> String:
+	var tpid := str(_saved_session_prefs.get("tip_id", _active_tip_id))
+	return tpid if EquipmentCatalog.is_valid_tip_id(tpid) else EquipmentCatalog.DEFAULT_TIP_ID
+
+
+func get_active_rule_policy() -> Dictionary:
+	return active_rule_policy.duplicate(true)
+
+
+func _apply_rule_policy(policy: Dictionary, preferred_aim: String = "") -> void:
+	active_rule_policy = policy.duplicate(true) if not policy.is_empty() else SessionRulePolicy.for_free_play()
+	if aim_assist != null:
+		var req_aim := preferred_aim if not preferred_aim.is_empty() else aim_assist.get_mode_id()
+		var norm_aim := SessionRulePolicy.normalize_aim_mode(active_rule_policy, req_aim)
+		aim_assist.set_mode_id(norm_aim)
+	if camera_rig != null and not bool(active_rule_policy.get("allow_top_down", true)):
+		camera_rig.enforce_no_top_down()
+
+
+func _is_top_down_allowed() -> bool:
+	if shot_sandbox.active:
+		return bool(active_rule_policy.get("allow_top_down", true))
+	var policy_ok := bool(active_rule_policy.get("allow_top_down", true))
+	var caps_ok := true
+	if active_mode != null:
+		caps_ok = bool(active_mode.get_hud_capabilities().get("allow_top_down", true))
+	return policy_ok and caps_ok
+
+
+func _record_top_down_if_playing() -> void:
+	if shot_sandbox.active:
+		return
+	if (app_mode == AppMode.PVE_MATCH or app_mode == AppMode.LAN_PVP) and match_mode != null and match_mode.stage == SeriesState.MatchStage.PLAYING:
+		match_mode.record_top_down_used()
+
+
+func _build_effective_hud_capabilities() -> Dictionary:
+	var caps := active_mode.get_hud_capabilities().duplicate(true) if active_mode != null else {}
+	var allowed_modes: Array = active_rule_policy.get("allowed_aim_modes", [])
+	if not allowed_modes.is_empty():
+		caps["allow_aim_assist_cycle"] = bool(caps.get("allow_aim_assist_cycle", true)) and (allowed_modes.size() > 1)
+	caps["allow_top_down"] = bool(caps.get("allow_top_down", true)) and bool(active_rule_policy.get("allow_top_down", true))
+	if not bool(active_rule_policy.get("allow_undo", true)):
+		caps["allow_undo"] = false
+	caps["rule_policy"] = active_rule_policy.duplicate(true)
+	return caps
+
+
 func _save_and_lock_challenge_equipment() -> void:
-	if _saved_personal_equipment.is_empty():
-		_saved_personal_equipment = get_active_equipment()
+	_backup_session_prefs_if_needed()
 	_apply_equipment_internal(
 		EquipmentCatalog.DEFAULT_TABLE_ID,
 		EquipmentCatalog.DEFAULT_CUE_ID,
 		EquipmentCatalog.DEFAULT_TIP_ID,
-		false
-	)
-
-
-func _restore_personal_equipment_from_challenge() -> void:
-	if _saved_personal_equipment.is_empty():
-		return
-	var saved := _saved_personal_equipment.duplicate(true)
-	_saved_personal_equipment = {}
-	_apply_equipment_internal(
-		str(saved.get("table_id", graphics_settings.table_model_id)),
-		str(saved.get("cue_id", graphics_settings.cue_model_id)),
-		str(saved.get("tip_id", graphics_settings.tip_model_id)),
-		false
-	)
-
-
-func _restore_personal_equipment_from_pvp() -> void:
-	if _pvp_saved_equipment.is_empty():
-		return
-	var saved := _pvp_saved_equipment.duplicate(true)
-	_pvp_saved_equipment = {}
-	_apply_equipment_internal(
-		str(saved.get("table_id", graphics_settings.table_model_id)),
-		str(saved.get("cue_id", graphics_settings.cue_model_id)),
-		str(saved.get("tip_id", graphics_settings.tip_model_id)),
 		false
 	)
 
@@ -671,19 +779,26 @@ func open_equipment_modal() -> void:
 	var show_cue_id := _active_cue_id
 	var show_tip_id := _active_tip_id
 
+	var pol_allow_eq := bool(active_rule_policy.get("allow_equipment_change", true))
+	var pol_allow_cue := bool(active_rule_policy.get("allow_cue_tip_change", true))
+	var pol_locked_table := str(active_rule_policy.get("locked_table_id", ""))
+
 	match app_mode:
 		AppMode.CHALLENGE:
 			lock_table = true
 			lock_cue_tip = true
 			lock_reason = "单球教学学院锁定标准赛台与标准赛杆以保证示范精度"
 		AppMode.PVE_MATCH:
-			lock_table = true
-			lock_cue_tip = false
-			lock_reason = "对局中已锁定当前球台，可自由更换球杆与皮头"
+			lock_table = (not pol_allow_eq) or (not pol_locked_table.is_empty()) or true
+			lock_cue_tip = not pol_allow_cue
+			if not match_mode.tour_station_id.is_empty():
+				lock_reason = "踢馆赛已锁定本站球台，可自由更换球杆与皮头"
+			else:
+				lock_reason = "对局中已锁定当前球台，可自由更换球杆与皮头"
 		AppMode.LAN_PVP:
 			lock_table = true
 			show_table_id = match_mode.pvp_table_model_id
-			if match_mode.pvp_allow_custom_cue:
+			if match_mode.pvp_allow_custom_cue and pol_allow_cue:
 				lock_cue_tip = false
 				show_cue_id = _pvp_local_cue_id
 				show_tip_id = _pvp_local_tip_id
@@ -694,7 +809,10 @@ func open_equipment_modal() -> void:
 				show_tip_id = EquipmentCatalog.DEFAULT_TIP_ID
 				lock_reason = "本局房主锁定统一标准赛台与统一标准杆"
 		_:
-			pass
+			if not pol_allow_eq or not pol_locked_table.is_empty():
+				lock_table = true
+				lock_cue_tip = not pol_allow_cue
+				lock_reason = "同规则试台已锁定本站球台，可自由更换球杆与皮头"
 
 	equipment_modal.open_modal(show_table_id, show_cue_id, show_tip_id, lock_table, lock_cue_tip, lock_reason)
 	_sync_mobile_and_input_state()
@@ -709,14 +827,21 @@ func _on_equipment_applied(table_id: String, cue_id: String, tip_id: String) -> 
 	if app_mode == AppMode.CHALLENGE:
 		hud.show_banner("单球教学学院锁定标准赛台与标准赛杆", Color(1.0, 0.78, 0.34), 1.8)
 		return
+	var pol_allow_eq := bool(active_rule_policy.get("allow_equipment_change", true))
+	var pol_allow_cue := bool(active_rule_policy.get("allow_cue_tip_change", true))
+	var pol_locked_table := str(active_rule_policy.get("locked_table_id", ""))
+	if not pol_allow_cue:
+		hud.show_banner("当前规则已锁定球杆与皮头，不可更换", Color(1.0, 0.78, 0.34), 1.8)
+		return
+
 	var target_table := table_id
 	var target_cue := cue_id
 	var target_tip := tip_id
-	var should_persist := true
+	var should_persist := (pol_allow_eq and pol_locked_table.is_empty() and not _is_warmup_free_play and app_mode != AppMode.PVE_MATCH and app_mode != AppMode.LAN_PVP)
 
-	if app_mode == AppMode.PVE_MATCH:
+	if not pol_allow_eq or not pol_locked_table.is_empty() or app_mode == AppMode.PVE_MATCH:
 		target_table = _active_table_id
-	elif app_mode == AppMode.LAN_PVP:
+	if app_mode == AppMode.LAN_PVP:
 		target_table = match_mode.pvp_table_model_id
 		should_persist = false
 		if not match_mode.pvp_allow_custom_cue:
@@ -734,6 +859,8 @@ func _on_equipment_applied(table_id: String, cue_id: String, tip_id: String) -> 
 
 	var res := apply_equipment_selection(target_table, target_cue, target_tip, should_persist)
 	if bool(res.get("ok", false)):
+		if app_mode == AppMode.PVE_MATCH and not match_mode.tour_station_id.is_empty():
+			progress_store.set_station_loadout(match_mode.tour_station_id, _active_cue_id, _active_tip_id)
 		var t_name := str(EquipmentCatalog.get_table(_active_table_id).get("name", ""))
 		var c_name := str(EquipmentCatalog.get_cue(_active_cue_id).get("name", ""))
 		var tp_name := str(EquipmentCatalog.get_tip(_active_tip_id).get("name", ""))
@@ -744,21 +871,6 @@ func _on_equipment_applied(table_id: String, cue_id: String, tip_id: String) -> 
 
 func _on_equipment_closed() -> void:
 	_sync_mobile_and_input_state()
-
-
-func _restore_personal_aim_mode_from_challenge() -> void:
-	if not _saved_personal_aim_mode.is_empty():
-		aim_assist.set_mode_id(_saved_personal_aim_mode)
-		_saved_personal_aim_mode = ""
-
-
-func _restore_singleplayer_pvp_overrides() -> void:
-	if not _pvp_saved_aim_mode.is_empty():
-		aim_assist.set_mode_id(_pvp_saved_aim_mode)
-		_pvp_saved_aim_mode = ""
-	if _saved_singleplayer_shot_cam_policy >= 0:
-		camera_rig.post_shot_policy = clampi(_saved_singleplayer_shot_cam_policy, 0, 2)
-		_saved_singleplayer_shot_cam_policy = -1
 
 
 func _abort_sandbox_if_active() -> void:
@@ -780,8 +892,6 @@ func _get_challenge_task_card_info() -> Dictionary:
 
 
 func _cleanup_pvp_runtime_state() -> void:
-	_restore_singleplayer_pvp_overrides()
-	_restore_personal_equipment_from_pvp()
 	_pvp_awaiting_shot_commit = false
 	_pvp_pending_commit = {}
 	_pvp_shot_by_local = true
@@ -813,13 +923,349 @@ func _get_coach_world_pos() -> Vector3:
 	return Vector3.ZERO
 
 
-func enter_main_menu(keep_lan: bool = false) -> void:
+func _close_progression_modals() -> void:
+	if pre_match_modal != null and pre_match_modal.is_open():
+		pre_match_modal.close_modal()
+	if tour_select_modal != null and tour_select_modal.is_open():
+		tour_select_modal.close_modal()
+	if profile_modal != null and profile_modal.is_open():
+		profile_modal.close_modal()
+
+
+func _refresh_menu_progression_ui() -> void:
+	if menu_ctrl == null or progress_store == null:
+		return
+	var rank := RankSystem.compute_rank_summary(progress_store)
+	menu_ctrl.set_rank_badge(
+		int(rank.get("tier", 1)),
+		str(rank.get("name", "初入球房")),
+		progress_store.get_tour_cleared_count()
+	)
+
+
+func get_rank_summary() -> Dictionary:
+	return RankSystem.compute_rank_summary(progress_store)
+
+
+func open_tour_select_modal(initial_tab: int = 0) -> void:
+	if tour_select_modal == null:
+		return
+	_set_peek_crouch(false)
+	_lmb_dragging = false
+	_rmb_dragging = false
+	if input_router != null:
+		input_router.reset_transient_state()
+	var rank := RankSystem.compute_rank_summary(progress_store)
+	var rank_tier := int(rank.get("tier", 1))
+	var clears := progress_store.get_all_tour_clears()
+	var stations_view: Array = []
+	for st in TourCatalog.get_all_stations():
+		var sid := str(st.get("id", ""))
+		var rec := progress_store.get_tour_station_record(sid)
+		var t_data := EquipmentCatalog.get_table(str(st.get("table_id", EquipmentCatalog.DEFAULT_TABLE_ID)))
+		var view := st.duplicate(true)
+		view["table_name"] = str(t_data.get("name", ""))
+		view["unlocked"] = TourCatalog.is_station_unlocked(sid, clears, rank_tier)
+		view["cleared"] = bool(rec.get("cleared", false))
+		view["wins"] = int(rec.get("wins", 0))
+		view["attempts"] = int(rec.get("attempts", 0))
+		view["best_margin"] = int(rec.get("best_margin", 0))
+		stations_view.append(view)
+	tour_select_modal.open_modal(stations_view, initial_tab, _get_personal_table_id())
+	_sync_mobile_and_input_state()
+
+
+func open_profile_modal(initial_tab: int = 0) -> void:
+	if profile_modal == null:
+		return
+	_set_peek_crouch(false)
+	_lmb_dragging = false
+	_rmb_dragging = false
+	if input_router != null:
+		input_router.reset_transient_state()
+
+	var raw_rank := RankSystem.compute_rank_summary(progress_store)
+	var rank_tier := int(raw_rank.get("tier", 1))
+	var ui_reqs: Array = []
+	for r_var in (raw_rank.get("requirements", []) as Array):
+		if r_var is Dictionary:
+			var rd := (r_var as Dictionary).duplicate(true)
+			rd["ok"] = bool(rd.get("done", false))
+			ui_reqs.append(rd)
+
+	var ui_badges: Array = []
+	for h_var in (raw_rank.get("honors", []) as Array):
+		if h_var is Dictionary:
+			var hd := h_var as Dictionary
+			ui_badges.append({
+				"id": str(hd.get("id", "")),
+				"name": str(hd.get("title", "")),
+				"hint": str(hd.get("desc", "")),
+				"unlocked": bool(hd.get("unlocked", false)),
+			})
+
+	var unlocked_titles: Array[String] = []
+	for t_i in range(1, rank_tier + 1):
+		var rn := RankSystem.get_rank_name(t_i)
+		if not rn.is_empty() and not unlocked_titles.has(rn):
+			unlocked_titles.append(rn)
+	for ut_var in (raw_rank.get("unlocked_titles", []) as Array):
+		var uts := str(ut_var).strip_edges()
+		if not uts.is_empty() and not unlocked_titles.has(uts):
+			unlocked_titles.append(uts)
+
+	var rank_view := raw_rank.duplicate(true)
+	rank_view["is_max_rank"] = (rank_tier >= 6)
+	rank_view["requirements"] = ui_reqs
+	rank_view["badges"] = ui_badges
+	rank_view["unlocked_titles"] = unlocked_titles
+
+	var raw_career := progress_store.get_career_stats()
+	var pve_s := progress_store.get_pve_stats()
+	var pvp_s := progress_store.get_pvp_stats()
+	var career_view := raw_career.duplicate(true)
+	career_view["pot_rate"] = float(raw_career.get("pot_shot_rate", 0.0))
+	career_view["max_run"] = int(raw_career.get("best_streak", 0))
+	career_view["break_and_run"] = int(raw_career.get("break_and_runs", 0))
+	career_view["run_out"] = int(raw_career.get("run_outs", 0))
+	career_view["wins"] = int(pve_s.get("wins", 0))
+	career_view["pvp_wins"] = int(pvp_s.get("wins", 0))
+
+	var raw_codex := progress_store.get_callout_codex()
+	var codex_view: Dictionary = {}
+	var callout_metas: Array = []
+	for kind in ProgressStore.CALLOUT_KINDS:
+		var meta := RankSystem.get_callout_meta(kind)
+		callout_metas.append({
+			"id": kind,
+			"name": str(meta.get("title", kind)),
+			"desc": str(meta.get("desc", "")),
+		})
+		var centry: Dictionary = raw_codex.get(kind, {"discovered": false, "formal_count": 0})
+		var m_tier := progress_store.get_callout_medal_tier(kind)
+		var tier_str := ""
+		match m_tier:
+			1:
+				tier_str = "bronze"
+			2:
+				tier_str = "silver"
+			3:
+				tier_str = "gold"
+		codex_view[kind] = {
+			"discovered": bool(centry.get("discovered", false)),
+			"count": int(centry.get("formal_count", 0)),
+			"formal_count": int(centry.get("formal_count", 0)),
+			"tier": tier_str,
+		}
+
+	var eq_title := progress_store.get_equipped_title()
+	if eq_title.is_empty():
+		eq_title = str(raw_rank.get("name", "初入球房"))
+
+	var profile_data := {
+		"rank_summary": rank_view,
+		"career_stats": career_view,
+		"callout_codex": codex_view,
+		"callout_metas": callout_metas,
+		"equipped_title": eq_title,
+		"tour_cleared_count": progress_store.get_tour_cleared_count(),
+		"master_clear_count": progress_store.get_master_clear_count(),
+		"sandbox_mastered_count": progress_store.get_sandbox_mastered_count(),
+	}
+	profile_modal.open_modal(profile_data)
+	profile_modal.select_tab(initial_tab)
+	_sync_mobile_and_input_state()
+
+
+func _on_title_selected(title_text: String) -> void:
+	progress_store.set_equipped_title(title_text)
+	_refresh_menu_progression_ui()
+
+
+func open_pre_match_for_tour(station_id: String) -> bool:
+	if pre_match_modal == null or not TourCatalog.is_valid_station_id(station_id):
+		return false
+	if tour_select_modal != null and tour_select_modal.is_open():
+		tour_select_modal.close_modal()
+	_set_peek_crouch(false)
+	_lmb_dragging = false
+	_rmb_dragging = false
+	if input_router != null:
+		input_router.reset_transient_state()
+
+	var st := TourCatalog.get_station(station_id)
+	var saved_lo := progress_store.get_station_loadout(station_id)
+	var cue_id := str(saved_lo.get("cue_id", ""))
+	if not EquipmentCatalog.is_valid_cue_id(cue_id):
+		cue_id = _get_personal_cue_id()
+	var tip_id := str(saved_lo.get("tip_id", ""))
+	if not EquipmentCatalog.is_valid_tip_id(tip_id):
+		tip_id = _get_personal_tip_id()
+
+	var is_repeat := progress_store.has_seen_station_briefing(station_id)
+	var is_station_5 := (station_id == "tour_5_masters_final" or int(st.get("index", 0)) == 5)
+	var context := {
+		"mode_kind": "tour",
+		"station_id": station_id,
+		"title": "◆ %s · %s" % [str(st.get("venue_tag", "")), str(st.get("name", ""))],
+		"subtitle": str(st.get("subtitle", "")),
+		"table_id": str(st.get("table_id", EquipmentCatalog.DEFAULT_TABLE_ID)),
+		"cue_id": cue_id,
+		"tip_id": tip_id,
+		"lock_table": true,
+		"is_repeat": is_repeat,
+		"diff_summary": str(st.get("diff_from_prev", "")),
+		"rule_summary": str(st.get("rule_highlight", "")),
+		"ai_summary": "%s — %s" % [str(st.get("ai_persona_name", "")), str(st.get("ai_persona_desc", ""))],
+		"cue_advice": str(st.get("cue_advice", "")),
+		"allow_warmup_trial": is_station_5,
+		"warmup_aim_mode": str(st.get("default_aim_mode", "sight_line")),
+		"warmup_allow_top_down": bool(st.get("allow_top_down", true)),
+	}
+	pre_match_modal.open_modal(context)
+	_sync_mobile_and_input_state()
+	return true
+
+
+func open_pre_match_for_custom_pve(config: Dictionary) -> bool:
+	if pre_match_modal == null:
+		return false
+	if tour_select_modal != null and tour_select_modal.is_open():
+		tour_select_modal.close_modal()
+	_set_peek_crouch(false)
+	_lmb_dragging = false
+	_rmb_dragging = false
+	if input_router != null:
+		input_router.reset_transient_state()
+
+	var req_table := str(config.get("table_id", _get_personal_table_id()))
+	var table_id := req_table if EquipmentCatalog.is_valid_table_id(req_table) else EquipmentCatalog.DEFAULT_TABLE_ID
+	var diff := str(config.get("difficulty", "medium"))
+	if not MatchMode.DIFFICULTIES.has(diff):
+		diff = "medium"
+	var race_to := clampi(int(config.get("race_to", 1)), 1, 5)
+	var allow_td := bool(config.get("allow_top_down", true))
+	var cue_id := _get_personal_cue_id()
+	var tip_id := _get_personal_tip_id()
+	var t_data := EquipmentCatalog.get_table(table_id)
+	var race_str := "单局定胜负" if race_to <= 1 else ("抢 %d 局 · 交替开球" % race_to)
+	var td_str := "允许俯视视角" if allow_td else "全程禁用俯视（拟真视角）"
+
+	var context := {
+		"mode_kind": "custom_pve",
+		"table_id": table_id,
+		"difficulty": diff,
+		"race_to": race_to,
+		"alternate_break": bool(config.get("alternate_break", true)),
+		"allow_top_down": allow_td,
+		"cue_id": cue_id,
+		"tip_id": tip_id,
+		"lock_table": true,
+		"is_repeat": false,
+		"title": "◆ 自由约战 · 战前选杆",
+		"subtitle": "%s · %s · %s" % [str(t_data.get("name", "")), MatchMode.get_difficulty_display_name(diff), race_str],
+		"diff_summary": str(t_data.get("feel_summary", "")),
+		"rule_summary": "竞技规则（关闭物理透视）· %s · %s" % [race_str, td_str],
+		"ai_summary": "对手强度：%s" % MatchMode.get_difficulty_display_name(diff),
+		"cue_advice": "根据台速与袋口尺寸自由搭配前节与皮头硬度。",
+		"allow_warmup_trial": false,
+	}
+	pre_match_modal.open_modal(context)
+	_sync_mobile_and_input_state()
+	return true
+
+
+func _launch_from_pre_match(launch_config: Dictionary) -> void:
+	if pre_match_modal != null and pre_match_modal.is_open():
+		pre_match_modal.close_modal()
+	var mode_kind := str(launch_config.get("mode_kind", "custom_pve"))
+	var cue_id := str(launch_config.get("cue_id", ""))
+	var tip_id := str(launch_config.get("tip_id", ""))
+	if mode_kind == "tour":
+		var sid := str(launch_config.get("station_id", ""))
+		if TourCatalog.is_valid_station_id(sid):
+			progress_store.mark_station_briefing_seen(sid)
+			progress_store.set_station_loadout(sid, cue_id, tip_id)
+			start_tour_station(sid, cue_id, tip_id)
+	else:
+		start_custom_pve_match(launch_config)
+
+
+func _start_warmup_free_play(table_id: String, aim_mode: String, allow_top_down: bool) -> void:
+	CrashDiag.mark("ENTER_WARMUP_FREE_PLAY", table_id, true)
+	var pre_loadout := pre_match_modal.get_current_loadout() if pre_match_modal != null else {}
+	_close_progression_modals()
 	_abort_sandbox_if_active()
 	_cancel_active_actions()
 	_cleanup_pve_state()
 	_cleanup_pvp_runtime_state()
-	_restore_personal_aim_mode_from_challenge()
-	_restore_personal_equipment_from_challenge()
+	_clear_post_shot_analysis_ui(true)
+	_leave_lan_if_active(true)
+	_backup_session_prefs_if_needed()
+	_reset_hot_hand_chain(true)
+	voice.stop_voice()
+	_reset_aim_idle_timer()
+	_critical_miss_record = {}
+
+	var clean_table := table_id if EquipmentCatalog.is_valid_table_id(table_id) else _get_personal_table_id()
+	var req_cue := str(pre_loadout.get("cue_id", _get_personal_cue_id()))
+	var req_tip := str(pre_loadout.get("tip_id", _get_personal_tip_id()))
+	var clean_cue := req_cue if EquipmentCatalog.is_valid_cue_id(req_cue) else _get_personal_cue_id()
+	var clean_tip := req_tip if EquipmentCatalog.is_valid_tip_id(req_tip) else _get_personal_tip_id()
+	_apply_equipment_internal(clean_table, clean_cue, clean_tip, false)
+
+	var hardcore_modes := (aim_mode == AimAssist.MODE_SIGHT_LINE or aim_mode == AimAssist.MODE_PRO_NONE)
+	var allowed_modes: Array[String] = SessionRulePolicy.HARDCORE_AIM_MODES.duplicate() if hardcore_modes else SessionRulePolicy.COMPETITIVE_AIM_MODES.duplicate()
+	var def_aim := aim_mode if allowed_modes.has(aim_mode) else allowed_modes[0]
+	var warmup_policy := {
+		"policy_id": "warmup_free_play:%s" % clean_table,
+		"allowed_aim_modes": allowed_modes,
+		"default_aim_mode": def_aim,
+		"allow_top_down": allow_top_down,
+		"allow_equipment_change": false,
+		"allow_cue_tip_change": true,
+		"allow_undo": true,
+		"allow_retry_sandbox": true,
+		"allow_physics_lab": false,
+		"persist_aim_changes": false,
+		"locked_table_id": clean_table,
+	}
+
+	_is_warmup_free_play = true
+	app_mode = AppMode.FREE_PLAY
+	active_mode = free_play_mode
+	game_mode = free_play_mode
+	_apply_rule_policy(warmup_policy, def_aim)
+
+	sand_table.clear_all()
+	menu_ctrl.hide_all()
+	var caps := _build_effective_hud_capabilities()
+	hud.set_coach_guide(false)
+	hud.apply_capabilities(caps)
+	hud.set_hud_visible(true)
+	if mobile_ctrl != null:
+		mobile_ctrl.set_coach_guide(false)
+		mobile_ctrl.apply_capabilities(caps)
+
+	camera_rig.set_mode(CameraRig.Mode.AIM)
+	load_rack_preset("chinese_8ball")
+	camera_rig.update_camera(_get_cue_pos(), aim_yaw, 0.016, true, effective_elevation_deg)
+	table_builder.set_canopy_visible(true if is_vr_mode else camera_rig.global_position.y < 1.20)
+	var t_name := str(EquipmentCatalog.get_table(clean_table).get("name", ""))
+	hud.show_banner("◆ 同规则试台：%s · 熟悉台速与视角后可随时开赛" % t_name, Color(0.38, 0.94, 0.86), 3.0)
+	_sync_mobile_and_input_state()
+
+
+func enter_main_menu(keep_lan: bool = false) -> void:
+	_close_progression_modals()
+	_abort_sandbox_if_active()
+	_cancel_active_actions()
+	_cleanup_pve_state()
+	_cleanup_pvp_runtime_state()
+	_restore_session_prefs_if_saved(false)
+	active_rule_policy = SessionRulePolicy.for_free_play()
+	_is_warmup_free_play = false
+	_critical_miss_record = {}
 	_clear_post_shot_analysis_ui(true)
 	if not keep_lan:
 		_leave_lan_if_active(true)
@@ -844,11 +1290,14 @@ func enter_main_menu(keep_lan: bool = false) -> void:
 	_sync_ball_contact_ao()
 	camera_rig.update_menu_orbit(0.016)
 	table_builder.set_canopy_visible(camera_rig.global_position.y < 1.20)
+	_refresh_menu_progression_ui()
 	var prog_summary := progress_store.get_summary(_stages.size())
 	prog_summary["master_count"] = progress_store.get_master_clear_count()
+	var pve_summary := progress_store.get_pve_stats()
+	pve_summary["tour_cleared_count"] = progress_store.get_tour_cleared_count()
 	menu_ctrl.show_main_menu(
 		prog_summary,
-		progress_store.get_pve_stats(),
+		pve_summary,
 		progress_store.get_pvp_stats()
 	)
 	_sync_mobile_and_input_state()
@@ -856,12 +1305,15 @@ func enter_main_menu(keep_lan: bool = false) -> void:
 
 func enter_free_play() -> void:
 	CrashDiag.mark("ENTER_FREE_PLAY", "", true)
+	_close_progression_modals()
 	_abort_sandbox_if_active()
 	_cancel_active_actions()
 	_cleanup_pve_state()
 	_cleanup_pvp_runtime_state()
-	_restore_personal_aim_mode_from_challenge()
-	_restore_personal_equipment_from_challenge()
+	_restore_session_prefs_if_saved(false)
+	active_rule_policy = SessionRulePolicy.for_free_play()
+	_is_warmup_free_play = false
+	_critical_miss_record = {}
 	_clear_post_shot_analysis_ui(true)
 	_leave_lan_if_active(true)
 	_reset_hot_hand_chain(true)
@@ -872,7 +1324,7 @@ func enter_free_play() -> void:
 	game_mode = free_play_mode
 	sand_table.clear_all()
 	menu_ctrl.hide_all()
-	var caps := free_play_mode.get_hud_capabilities()
+	var caps := _build_effective_hud_capabilities()
 	hud.set_coach_guide(false)
 	hud.apply_capabilities(caps)
 	hud.set_hud_visible(true)
@@ -894,18 +1346,146 @@ func enter_free_play() -> void:
 
 
 func enter_pve_match(difficulty: String = "medium") -> void:
-	CrashDiag.mark("ENTER_PVE_MATCH", difficulty, true)
+	start_custom_pve_match({
+		"difficulty": difficulty,
+		"race_to": 1,
+		"alternate_break": true,
+		"allow_top_down": true,
+		"table_id": _get_personal_table_id(),
+		"cue_id": _get_personal_cue_id(),
+		"tip_id": _get_personal_tip_id(),
+		"starter": MatchMode.Side.PLAYER,
+	})
+
+
+func start_tour_station(
+	station_id: String,
+	cue_id: String = "",
+	tip_id: String = "",
+	starter: int = MatchMode.Side.PLAYER
+) -> bool:
+	if not TourCatalog.is_valid_station_id(station_id):
+		return false
+	var st := TourCatalog.get_station(station_id)
+	var saved_lo := progress_store.get_station_loadout(station_id)
+	var eff_cue := cue_id
+	if not EquipmentCatalog.is_valid_cue_id(eff_cue):
+		eff_cue = str(saved_lo.get("cue_id", ""))
+	if not EquipmentCatalog.is_valid_cue_id(eff_cue):
+		eff_cue = _get_personal_cue_id()
+	var eff_tip := tip_id
+	if not EquipmentCatalog.is_valid_tip_id(eff_tip):
+		eff_tip = str(saved_lo.get("tip_id", ""))
+	if not EquipmentCatalog.is_valid_tip_id(eff_tip):
+		eff_tip = _get_personal_tip_id()
+	var table_id := str(st.get("table_id", EquipmentCatalog.DEFAULT_TABLE_ID))
+	var policy := SessionRulePolicy.for_tour_station(st)
+	_last_pve_launch_config = {
+		"mode_kind": "tour",
+		"station_id": station_id,
+		"table_id": table_id,
+		"cue_id": eff_cue,
+		"tip_id": eff_tip,
+		"starter": starter,
+	}
+	return _start_pve_match_internal(
+		str(st.get("difficulty", "medium")),
+		starter,
+		int(st.get("race_to", 1)),
+		bool(st.get("alternate_break", true)),
+		st,
+		policy,
+		table_id,
+		eff_cue,
+		eff_tip
+	)
+
+
+func start_custom_pve_match(cfg: Dictionary) -> bool:
+	var diff := str(cfg.get("difficulty", "medium"))
+	if not MatchMode.DIFFICULTIES.has(diff):
+		diff = "medium"
+	var race_to := clampi(int(cfg.get("race_to", 1)), 1, 5)
+	var alt_break := bool(cfg.get("alternate_break", true))
+	var allow_td := bool(cfg.get("allow_top_down", true))
+	var starter := MatchMode.Side.AI if int(cfg.get("starter", MatchMode.Side.PLAYER)) == MatchMode.Side.AI else MatchMode.Side.PLAYER
+	var req_table := str(cfg.get("table_id", ""))
+	var table_id := req_table if EquipmentCatalog.is_valid_table_id(req_table) else _get_personal_table_id()
+	var req_cue := str(cfg.get("cue_id", ""))
+	var cue_id := req_cue if EquipmentCatalog.is_valid_cue_id(req_cue) else _get_personal_cue_id()
+	var req_tip := str(cfg.get("tip_id", ""))
+	var tip_id := req_tip if EquipmentCatalog.is_valid_tip_id(req_tip) else _get_personal_tip_id()
+	var policy := SessionRulePolicy.for_custom_pve(table_id, allow_td)
+	_last_pve_launch_config = {
+		"mode_kind": "custom_pve",
+		"difficulty": diff,
+		"race_to": race_to,
+		"alternate_break": alt_break,
+		"allow_top_down": allow_td,
+		"table_id": table_id,
+		"cue_id": cue_id,
+		"tip_id": tip_id,
+		"starter": starter,
+	}
+	return _start_pve_match_internal(
+		diff,
+		starter,
+		race_to,
+		alt_break,
+		{},
+		policy,
+		table_id,
+		cue_id,
+		tip_id
+	)
+
+
+func _on_pve_rematch_requested(difficulty: String) -> void:
+	if not _last_pve_launch_config.is_empty() and difficulty == match_mode.difficulty:
+		var kind := str(_last_pve_launch_config.get("mode_kind", ""))
+		if kind == "tour":
+			var sid := str(_last_pve_launch_config.get("station_id", ""))
+			if TourCatalog.is_valid_station_id(sid):
+				start_tour_station(
+					sid,
+					str(_last_pve_launch_config.get("cue_id", "")),
+					str(_last_pve_launch_config.get("tip_id", "")),
+					int(_last_pve_launch_config.get("starter", MatchMode.Side.PLAYER))
+				)
+				return
+		elif kind == "custom_pve":
+			start_custom_pve_match(_last_pve_launch_config)
+			return
+	enter_pve_match(difficulty)
+
+
+func _start_pve_match_internal(
+	difficulty: String,
+	starter: int,
+	race_to: int,
+	alternate_break: bool,
+	tour_station: Dictionary,
+	policy: Dictionary,
+	table_id: String,
+	cue_id: String,
+	tip_id: String
+) -> bool:
+	CrashDiag.mark("ENTER_PVE_MATCH", "%s race=%d st=%s" % [difficulty, race_to, str(tour_station.get("id", ""))], true)
+	_close_progression_modals()
 	_abort_sandbox_if_active()
 	_cancel_active_actions()
 	_cleanup_pve_state()
 	_cleanup_pvp_runtime_state()
-	_restore_personal_aim_mode_from_challenge()
-	_restore_personal_equipment_from_challenge()
 	_clear_post_shot_analysis_ui(true)
 	_leave_lan_if_active(true)
-	if aim_assist.uses_physics_preview():
-		_saved_personal_aim_mode = aim_assist.get_mode_id()
-		aim_assist.set_mode_id(AimAssist.MODE_GEOMETRIC_PRO)
+	_backup_session_prefs_if_needed()
+	_is_warmup_free_play = false
+	_critical_miss_record = {}
+	shot_sandbox.invalidate_tokens()
+
+	if table_id != _active_table_id or cue_id != _active_cue_id or tip_id != _active_tip_id:
+		_apply_equipment_internal(table_id, cue_id, tip_id, false)
+
 	_reset_hot_hand_chain(true)
 	_reset_aim_idle_timer()
 	voice.stop_voice()
@@ -918,9 +1498,21 @@ func enter_pve_match(difficulty: String = "medium") -> void:
 	_saved_state_for_replay = {}
 	_pending_result_eval = {}
 	_pending_match_over = false
+	_pending_frame_over = false
+	_pending_frame_result_info = {}
+	_pending_rank_up_text = ""
+	_last_match_result_snapshot = {}
 	_bih_mandatory = false
 
-	current_state = match_mode.start_match(difficulty, MatchMode.Side.PLAYER)
+	current_state = match_mode.start_match(
+		difficulty,
+		starter,
+		race_to,
+		alternate_break,
+		tour_station,
+		policy
+	)
+	_apply_rule_policy(match_mode.rule_policy)
 	ball_manager.clear_drop_animations()
 	ball_manager.apply_state(current_state, false)
 	_sync_ball_contact_ao()
@@ -932,11 +1524,15 @@ func enter_pve_match(difficulty: String = "medium") -> void:
 	user_elevation_deg = 3.0
 	_update_cue_clearance()
 	_preview_dirty = true
-	_last_shot_summary_text = "陪练小妹对战 (%s) — 你先开球" % MatchMode.get_difficulty_display_name(match_mode.difficulty)
+	var station_name := match_mode.tour_station_name
+	if not station_name.is_empty():
+		_last_shot_summary_text = "球房踢馆 · %s（抢%d）— %s开球" % [station_name, match_mode.race_to, "你先" if match_mode.current_turn == MatchMode.Side.PLAYER else "对手先"]
+	else:
+		_last_shot_summary_text = "陪练小妹对战 (%s) — %s开球" % [MatchMode.get_difficulty_display_name(match_mode.difficulty), "你先" if match_mode.current_turn == MatchMode.Side.PLAYER else "对手先"]
 
 	menu_ctrl.hide_all()
 	sand_table.clear_all()
-	var caps := match_mode.get_hud_capabilities()
+	var caps := _build_effective_hud_capabilities()
 	hud.set_coach_guide(false)
 	hud.apply_capabilities(caps)
 	hud.set_hud_visible(true)
@@ -945,36 +1541,130 @@ func enter_pve_match(difficulty: String = "medium") -> void:
 	if mobile_ctrl != null:
 		mobile_ctrl.set_coach_guide(false)
 		mobile_ctrl.apply_capabilities(caps)
-		mobile_ctrl.set_ai_turn_locked(false)
+		mobile_ctrl.set_ai_turn_locked(match_mode.current_turn == MatchMode.Side.AI)
 		mobile_ctrl.set_bih_cancel_allowed(true)
 
-	phase = PlayPhase.AIMING
-	camera_rig.set_mode(CameraRig.Mode.AIM)
-	camera_rig.update_camera(_get_cue_pos(), aim_yaw, 0.016, true, effective_elevation_deg)
-	table_builder.set_canopy_visible(true if is_vr_mode else camera_rig.global_position.y < 1.20)
 	if coach_avatar != null:
 		coach_avatar.cancel_pve_action(true)
 		coach_avatar.set_app_context("aiming")
 		coach_avatar.trigger_reaction("talk")
 	voice.play_pve_start(match_mode.difficulty)
-	var pve_start_txt := "陪练小妹对战 (%s) · 你先开球！" % MatchMode.get_difficulty_display_name(match_mode.difficulty)
-	hud.show_banner(pve_start_txt, Color(0.98, 0.80, 0.28), 2.8)
-	_refresh_hud()
-	_sync_mobile_and_input_state()
+
+	var pve_start_txt := ""
+	if not station_name.is_empty():
+		var race_tag := "单局决胜" if match_mode.race_to <= 1 else ("抢 %d 局" % match_mode.race_to)
+		pve_start_txt = "◆ %s · %s · %s" % [station_name, race_tag, "你先开球！" if match_mode.current_turn == MatchMode.Side.PLAYER else "对手先开球"]
+	else:
+		pve_start_txt = "陪练小妹对战 (%s) · %s" % [MatchMode.get_difficulty_display_name(match_mode.difficulty), "你先开球！" if match_mode.current_turn == MatchMode.Side.PLAYER else "对手先开球"]
+
+	if match_mode.current_turn == MatchMode.Side.AI:
+		camera_rig.set_mode(CameraRig.Mode.ORBIT)
+		camera_rig.update_camera(_get_cue_pos(), aim_yaw, 0.016, true, effective_elevation_deg)
+		table_builder.set_canopy_visible(true if is_vr_mode else camera_rig.global_position.y < 1.20)
+		hud.show_banner(pve_start_txt, Color(0.98, 0.80, 0.28), 2.8)
+		_begin_ai_turn()
+	else:
+		phase = PlayPhase.AIMING
+		camera_rig.set_mode(CameraRig.Mode.AIM)
+		camera_rig.update_camera(_get_cue_pos(), aim_yaw, 0.016, true, effective_elevation_deg)
+		table_builder.set_canopy_visible(true if is_vr_mode else camera_rig.global_position.y < 1.20)
+		hud.show_banner(pve_start_txt, Color(0.98, 0.80, 0.28), 2.8)
+		_refresh_hud()
+		_sync_mobile_and_input_state()
+
 	if is_vr_mode:
 		_enforce_vr_2d_hidden()
 		if vr_session != null:
 			vr_session.snap_behind_cue_ball(_get_cue_pos(), aim_yaw)
 		_notify_vr_banner(pve_start_txt, Color(0.98, 0.80, 0.28), 3.2)
+	return true
+
+
+func advance_match_frame() -> bool:
+	if app_mode != AppMode.PVE_MATCH or match_mode.stage != SeriesState.MatchStage.FRAME_RESULT:
+		return false
+	if shot_sandbox.active:
+		return false
+	var next_state := match_mode.advance_frame()
+	if next_state.is_empty():
+		return false
+
+	_cancel_active_actions()
+	shot_sandbox.invalidate_tokens()
+	_ai_turn_token = {}
+	_ai_end_shot_token = {}
+	_ai_end_shot_pending = false
+	_ai_end_shot_timer = -1.0
+	_pending_frame_over = false
+	_pending_frame_result_info = {}
+	_pending_match_over = false
+	_critical_miss_record = {}
+	_clear_post_shot_analysis_ui(true)
+	_reset_hot_hand_chain(true)
+	_reset_aim_idle_timer()
+	voice.stop_voice()
+	shot_history.clear()
+	_pending_shot_summary = {}
+	_saved_state_for_replay = {}
+
+	current_state = next_state.duplicate(true)
+	ball_manager.clear_drop_animations()
+	ball_manager.apply_state(current_state, false)
+	_sync_ball_contact_ao()
+
+	_apply_rule_policy(active_rule_policy)
+
+	aim_yaw = _compute_default_aim_yaw(current_state)
+	preset_power = 7.8
+	tip_x = 0.0
+	tip_y = 0.0
+	user_elevation_deg = 3.0
+	_update_cue_clearance()
+	_preview_dirty = true
+
+	menu_ctrl.hide_all()
+	var caps := _build_effective_hud_capabilities()
+	hud.apply_capabilities(caps)
+	hud.set_hud_visible(true)
+	hud.set_match_hud_visible(true)
+	hud.update_match_hud(match_mode.get_match_snapshot())
+	if mobile_ctrl != null:
+		mobile_ctrl.apply_capabilities(caps)
+		mobile_ctrl.set_bih_cancel_allowed(true)
+
+	if coach_avatar != null:
+		coach_avatar.cancel_pve_action(true)
+		coach_avatar.set_app_context("aiming")
+
+	if match_mode.current_turn == MatchMode.Side.AI:
+		camera_rig.set_mode(CameraRig.Mode.ORBIT)
+		camera_rig.update_camera(_get_cue_pos(), aim_yaw, 0.016, true, effective_elevation_deg)
+		hud.show_banner("第 %d 局开始 · 对手开球" % match_mode.frame_index, Color(1.0, 0.82, 0.32), 2.4)
+		_begin_ai_turn()
+	else:
+		if mobile_ctrl != null:
+			mobile_ctrl.set_ai_turn_locked(false)
+		phase = PlayPhase.AIMING
+		camera_rig.set_mode(CameraRig.Mode.AIM)
+		camera_rig.update_camera(_get_cue_pos(), aim_yaw, 0.016, true, effective_elevation_deg)
+		hud.show_banner("第 %d 局开始 · 你来开球！" % match_mode.frame_index, Color(0.36, 0.96, 0.72), 2.4)
+
+	table_builder.set_canopy_visible(true if is_vr_mode else camera_rig.global_position.y < 1.20)
+	_refresh_hud()
+	_sync_mobile_and_input_state()
+	return true
 
 
 func open_stage_select() -> void:
+	_close_progression_modals()
 	_abort_sandbox_if_active()
 	_cancel_active_actions()
 	_cleanup_pve_state()
 	_cleanup_pvp_runtime_state()
-	_restore_personal_aim_mode_from_challenge()
-	_restore_personal_equipment_from_challenge()
+	_restore_session_prefs_if_saved(false)
+	active_rule_policy = SessionRulePolicy.for_free_play()
+	_is_warmup_free_play = false
+	_critical_miss_record = {}
 	_clear_post_shot_analysis_ui(true)
 	_leave_lan_if_active(true)
 	_reset_hot_hand_chain(true)
@@ -994,6 +1684,7 @@ func open_stage_select() -> void:
 func start_challenge_stage(stage_idx: int, show_sand_table: bool = true, mastery_trial: bool = false) -> void:
 	if _stages.is_empty():
 		return
+	_close_progression_modals()
 	_abort_sandbox_if_active()
 	_cancel_active_actions()
 	_cleanup_pve_state()
@@ -1002,22 +1693,21 @@ func start_challenge_stage(stage_idx: int, show_sand_table: bool = true, mastery
 	_leave_lan_if_active(true)
 	_reset_hot_hand_chain(true)
 	_reset_aim_idle_timer()
+	_is_warmup_free_play = false
+	_critical_miss_record = {}
 	_current_stage_idx = clampi(stage_idx, 0, _stages.size() - 1)
 	var stage: Dictionary = _stages[_current_stage_idx]
 	CrashDiag.mark("ENTER_STAGE", "%s brief=%s master=%s" % [str(stage.get("id", "")), str(show_sand_table), str(mastery_trial)], true)
 
-	if _saved_personal_aim_mode.is_empty():
-		_saved_personal_aim_mode = aim_assist.get_mode_id()
+	_backup_session_prefs_if_needed()
 	_save_and_lock_challenge_equipment()
 
 	app_mode = AppMode.CHALLENGE
 	active_mode = challenge_mode
 	game_mode = challenge_mode
 	challenge_mode.set_mastery_trial(mastery_trial)
-	if mastery_trial:
-		aim_assist.set_mode_id(AimAssist.MODE_GEOMETRIC_PRO)
-	else:
-		aim_assist.set_mode_id(AimAssist.MODE_PHYSICS_LAB)
+	var acad_policy := SessionRulePolicy.for_academy(mastery_trial)
+	_apply_rule_policy(acad_policy, AimAssist.MODE_GEOMETRIC_PRO if mastery_trial else AimAssist.MODE_PHYSICS_LAB)
 	shot_history.clear()
 	_pending_shot_summary = {}
 	_saved_state_for_replay = {}
@@ -1031,7 +1721,7 @@ func start_challenge_stage(stage_idx: int, show_sand_table: bool = true, mastery
 	_update_cue_clearance()
 	_preview_dirty = true
 
-	var ch_caps := challenge_mode.get_hud_capabilities()
+	var ch_caps := _build_effective_hud_capabilities()
 	hud.set_coach_guide(false)
 	hud.apply_capabilities(ch_caps)
 	hud.update_task_card(_get_challenge_task_card_info())
@@ -1096,7 +1786,7 @@ func start_coach_guided() -> void:
 
 	menu_ctrl.hide_all()
 	sand_table.configure_stage(challenge_mode.get_sand_table_markers(), false)
-	var ch_caps := challenge_mode.get_hud_capabilities()
+	var ch_caps := _build_effective_hud_capabilities()
 	hud.set_coach_guide(false)
 	hud.apply_capabilities(ch_caps)
 	hud.update_task_card(_get_challenge_task_card_info())
@@ -1132,7 +1822,7 @@ func start_challenge_solo() -> void:
 
 	menu_ctrl.hide_all()
 	sand_table.set_briefing_active(false)
-	var ch_caps := challenge_mode.get_hud_capabilities()
+	var ch_caps := _build_effective_hud_capabilities()
 	hud.set_coach_guide(false)
 	hud.apply_capabilities(ch_caps)
 	hud.update_task_card(_get_challenge_task_card_info())
@@ -1174,7 +1864,7 @@ func retry_challenge_stage() -> void:
 
 	menu_ctrl.hide_all()
 	sand_table.configure_stage(challenge_mode.get_sand_table_markers(), false)
-	var ch_caps := challenge_mode.get_hud_capabilities()
+	var ch_caps := _build_effective_hud_capabilities()
 	hud.apply_capabilities(ch_caps)
 	hud.update_task_card(_get_challenge_task_card_info())
 	hud.set_hud_visible(true)
@@ -1403,6 +2093,8 @@ func build_shot_input(speed_mps: float) -> Dictionary:
 
 
 func _begin_ai_turn() -> void:
+	if app_mode != AppMode.PVE_MATCH or match_mode.stage != SeriesState.MatchStage.PLAYING:
+		return
 	_set_peek_crouch(false)
 	if _error_review_active:
 		_error_review_active = false
@@ -1424,7 +2116,13 @@ func _begin_ai_turn() -> void:
 		mobile_ctrl.set_ai_turn_locked(true)
 	_refresh_post_shot_ui_state()
 	hud.update_match_hud(match_mode.get_match_snapshot(), "小妹思考中…")
-	ai_player.begin_think(sim_bridge, current_state, match_mode.get_match_snapshot(), match_mode.difficulty)
+	ai_player.begin_think(
+		sim_bridge,
+		current_state,
+		match_mode.get_match_snapshot(),
+		match_mode.difficulty,
+		match_mode.ai_style_profile
+	)
 	_refresh_hud()
 
 
@@ -1435,6 +2133,9 @@ func trigger_shot(custom_speed: float = -1.0, from_ai: bool = false) -> Dictiona
 		return {}
 	if _is_ai_turn_phase() and not from_ai:
 		return {}
+	if not shot_sandbox.active and (app_mode == AppMode.PVE_MATCH or app_mode == AppMode.LAN_PVP):
+		if match_mode.stage != SeriesState.MatchStage.PLAYING:
+			return {}
 	if app_mode == AppMode.LAN_PVP and not shot_sandbox.active:
 		return _trigger_lan_pvp_shot(custom_speed, from_ai)
 	if phase == PlayPhase.SETTLING:
@@ -1457,6 +2158,10 @@ func trigger_shot(custom_speed: float = -1.0, from_ai: bool = false) -> Dictiona
 		shot_history.push(current_state, hist_shot)
 		if app_mode == AppMode.CHALLENGE and challenge_mode != null:
 			challenge_mode.record_master_eligibility(aim_assist.uses_physics_preview())
+		if app_mode == AppMode.PVE_MATCH and match_mode != null:
+			match_mode.record_session_assist_used(aim_assist.get_mode_id())
+			if camera_rig != null and (camera_rig.mode == CameraRig.Mode.TOP_DOWN or camera_rig.post_shot_policy == CameraRig.PostShotPolicy.TOP_DOWN):
+				match_mode.record_top_down_used()
 		_last_pre_shot_state = current_state.duplicate(true)
 		_last_intended_shot = shot_input.duplicate(true)
 		_last_executed_shot = shot_input.duplicate(true)
@@ -1765,7 +2470,13 @@ func open_glossary_encyclopedia(focus_term_id: String = "") -> void:
 
 
 func toggle_settings_menu() -> void:
-	if (lan_lobby != null and lan_lobby.is_open()) or (equipment_modal != null and equipment_modal.is_open()):
+	if (
+		(lan_lobby != null and lan_lobby.is_open())
+		or (equipment_modal != null and equipment_modal.is_open())
+		or (tour_select_modal != null and tour_select_modal.is_open())
+		or (pre_match_modal != null and pre_match_modal.is_open())
+		or (profile_modal != null and profile_modal.is_open())
+	):
 		return
 	if settings_menu.is_open():
 		settings_menu.close(true)
@@ -2078,19 +2789,18 @@ func _on_lan_peer_disconnected(reason: String) -> void:
 
 func enter_lan_pvp_match(payload: Dictionary) -> void:
 	CrashDiag.mark("ENTER_LAN_PVP", "", true)
+	_close_progression_modals()
 	_abort_sandbox_if_active()
 	_cancel_active_actions()
 	_cleanup_pve_state()
 	_cleanup_pvp_runtime_state()
-	_restore_personal_aim_mode_from_challenge()
-	_restore_personal_equipment_from_challenge()
 	_clear_post_shot_analysis_ui(true)
+	_backup_session_prefs_if_needed()
+	_is_warmup_free_play = false
+	_critical_miss_record = {}
 	_reset_hot_hand_chain(true)
 	_reset_aim_idle_timer()
 	voice.stop_voice()
-
-	if _pvp_saved_equipment.is_empty():
-		_pvp_saved_equipment = get_active_equipment()
 
 	if lan_discovery != null:
 		lan_discovery.stop_browsing()
@@ -2105,6 +2815,7 @@ func enter_lan_pvp_match(payload: Dictionary) -> void:
 	_saved_state_for_replay = {}
 	_pending_result_eval = {}
 	_pending_match_over = false
+	_pending_frame_over = false
 	_bih_mandatory = false
 	_pvp_shot_seq = 0
 	_pvp_local_side = lan_session.get_local_side() if lan_session != null else MatchMode.SIDE_HOST
@@ -2128,10 +2839,6 @@ func enter_lan_pvp_match(payload: Dictionary) -> void:
 	var init_state: Dictionary = init_state_var if init_state_var is Dictionary else {}
 	if payload.has("match_seq"):
 		_pvp_match_seq = int(payload.get("match_seq", _pvp_match_seq))
-
-	if _pvp_saved_aim_mode.is_empty():
-		_pvp_saved_aim_mode = aim_assist.get_mode_id()
-		_saved_singleplayer_shot_cam_policy = camera_rig.post_shot_policy
 
 	var default_aim_mode := lan_session.aim_assist_mode if lan_session != null else AimAssist.MODE_GEOMETRIC_PRO
 	var default_allow_td := lan_session.allow_top_down if lan_session != null else true
@@ -2175,8 +2882,8 @@ func enter_lan_pvp_match(payload: Dictionary) -> void:
 		allow_custom_cue
 	)
 	if match_mode.pvp_allow_custom_cue:
-		_pvp_local_cue_id = str(_pvp_saved_equipment.get("cue_id", graphics_settings.cue_model_id))
-		_pvp_local_tip_id = str(_pvp_saved_equipment.get("tip_id", graphics_settings.tip_model_id))
+		_pvp_local_cue_id = _get_personal_cue_id()
+		_pvp_local_tip_id = _get_personal_tip_id()
 	else:
 		_pvp_local_cue_id = EquipmentCatalog.DEFAULT_CUE_ID
 		_pvp_local_tip_id = EquipmentCatalog.DEFAULT_TIP_ID
@@ -2186,9 +2893,7 @@ func enter_lan_pvp_match(payload: Dictionary) -> void:
 		_pvp_local_tip_id,
 		false
 	)
-	aim_assist.set_mode_id(match_mode.pvp_aim_assist_mode)
-	if not allow_td:
-		camera_rig.enforce_no_top_down()
+	_apply_rule_policy(match_mode.rule_policy, match_mode.pvp_aim_assist_mode)
 	ball_manager.clear_drop_animations()
 	ball_manager.apply_state(current_state, false)
 	_sync_ball_contact_ao()
@@ -2216,7 +2921,7 @@ func enter_lan_pvp_match(payload: Dictionary) -> void:
 
 	menu_ctrl.hide_all()
 	sand_table.clear_all()
-	var caps := match_mode.get_hud_capabilities()
+	var caps := _build_effective_hud_capabilities()
 	hud.set_coach_guide(false)
 	hud.apply_capabilities(caps)
 	hud.set_hud_visible(true)
@@ -2384,6 +3089,8 @@ func _evaluate_pvp_shot_authoritative(shot_input: Dictionary, pre_state: Diction
 func _trigger_lan_pvp_shot(custom_speed: float, from_ai: bool) -> Dictionary:
 	if from_ai or phase == PlayPhase.REMOTE_WAIT or _pvp_awaiting_shot_commit:
 		return {}
+	if match_mode.stage != SeriesState.MatchStage.PLAYING:
+		return {}
 	if match_mode.current_turn != _pvp_local_side:
 		return {}
 	if phase == PlayPhase.SETTLING:
@@ -2394,6 +3101,9 @@ func _trigger_lan_pvp_shot(custom_speed: float, from_ai: bool) -> Dictionary:
 	_update_cue_clearance()
 	var shot_input := build_shot_input(speed)
 	preset_power = speed
+	match_mode.record_session_assist_used(aim_assist.get_mode_id())
+	if camera_rig != null and (camera_rig.mode == CameraRig.Mode.TOP_DOWN or camera_rig.post_shot_policy == CameraRig.PostShotPolicy.TOP_DOWN):
+		match_mode.record_top_down_used()
 	if lan_session != null:
 		lan_session.send_aim_sync(_build_local_aim_sync_payload(), true)
 
@@ -2644,6 +3354,10 @@ func _apply_pvp_post_shot_commit(summary: Dictionary) -> void:
 	var b_text := str(turn_res.get("banner_text", ""))
 	var b_col: Color = turn_res.get("banner_color", Color(0.42, 0.90, 0.98))
 
+	_finalize_post_shot_analysis(summary)
+	if shooter == _pvp_local_side:
+		_settle_shot_progress_event(summary, true, turn_res, shooter)
+
 	if match_over:
 		var local_won := (int(turn_res.get("winner_side", match_mode.winner_side)) == _pvp_local_side)
 		progress_store.record_pvp_result(local_won)
@@ -2661,7 +3375,6 @@ func _apply_pvp_post_shot_commit(summary: Dictionary) -> void:
 		phase = PlayPhase.SETTLING
 		_settle_timer = 1.25
 		_settle_token = shot_sandbox.make_token()
-		_finalize_post_shot_analysis(summary)
 		_refresh_hud()
 		return
 
@@ -2696,9 +3409,10 @@ func _apply_pvp_post_shot_commit(summary: Dictionary) -> void:
 			replay_ctrl.stop()
 			phase = PlayPhase.AIMING
 			if not is_vr_mode:
-				if match_mode.pvp_allow_top_down:
+				if _is_top_down_allowed():
 					camera_rig.set_mode(CameraRig.Mode.TOP_DOWN)
 					table_builder.set_canopy_visible(false)
+					_record_top_down_if_playing()
 				else:
 					camera_rig.set_mode(CameraRig.Mode.ORBIT)
 					table_builder.set_canopy_visible(camera_rig.global_position.y < 1.20)
@@ -2717,7 +3431,6 @@ func _apply_pvp_post_shot_commit(summary: Dictionary) -> void:
 			if not turn_banner.is_empty():
 				hud.show_banner(turn_banner, Color(0.32, 0.98, 0.72), 3.0)
 			_refresh_hud()
-		_finalize_post_shot_analysis(summary)
 	else:
 		if not b_text.is_empty():
 			hud.show_banner(b_text, b_col, 2.8)
@@ -2745,7 +3458,6 @@ func _apply_pvp_post_shot_commit(summary: Dictionary) -> void:
 		if camera_rig.mode == CameraRig.Mode.AIM:
 			camera_rig.set_mode(CameraRig.Mode.ORBIT)
 		hud.update_match_hud(snap, _remote_hud_status, _format_pvp_rtt())
-		_finalize_post_shot_analysis(summary)
 		_refresh_hud()
 
 
@@ -2927,6 +3639,8 @@ func _process(delta: float) -> void:
 		return
 
 	if phase == PlayPhase.AI_THINKING:
+		if app_mode != AppMode.PVE_MATCH or match_mode.stage != SeriesState.MatchStage.PLAYING:
+			return
 		if not _ai_turn_token.is_empty() and not shot_sandbox.is_token_valid(_ai_turn_token):
 			return
 		audio.stop_rolling()
@@ -2975,6 +3689,8 @@ func _process(delta: float) -> void:
 		return
 
 	if phase == PlayPhase.AI_AIMING:
+		if app_mode != AppMode.PVE_MATCH or match_mode.stage != SeriesState.MatchStage.PLAYING:
+			return
 		if not _ai_turn_token.is_empty() and not shot_sandbox.is_token_valid(_ai_turn_token):
 			return
 		audio.stop_rolling()
@@ -3021,6 +3737,8 @@ func _process(delta: float) -> void:
 		return
 
 	if phase == PlayPhase.AI_STRIKING:
+		if app_mode != AppMode.PVE_MATCH or match_mode.stage != SeriesState.MatchStage.PLAYING:
+			return
 		if not _ai_turn_token.is_empty() and not shot_sandbox.is_token_valid(_ai_turn_token):
 			return
 		audio.stop_rolling()
@@ -3313,6 +4031,8 @@ func _sync_mobile_and_input_state() -> void:
 				and not _is_ai_turn_phase()
 				and not _is_remote_turn_locked()
 				and not _pending_match_over
+				and not _pending_frame_over
+				and not ((app_mode == AppMode.PVE_MATCH or app_mode == AppMode.LAN_PVP) and match_mode.stage != SeriesState.MatchStage.PLAYING)
 				and not (app_mode == AppMode.PVE_MATCH and match_mode.current_turn == MatchMode.Side.AI)
 			)
 		)
@@ -3783,8 +4503,16 @@ func _on_playback_finished(was_replay: bool) -> void:
 		var shooter := int(turn_res.get("shooter", MatchMode.Side.PLAYER))
 		var next_turn := int(turn_res.get("next_turn", MatchMode.Side.PLAYER))
 		var foul := bool(turn_res.get("foul", false))
+		var pot_happened := bool(turn_res.get("pot_happened", false))
+		var frame_over := bool(turn_res.get("frame_over", false))
 		var match_over := bool(turn_res.get("match_over", false))
 		var snap := match_mode.get_match_snapshot()
+
+		if shooter == MatchMode.Side.PLAYER:
+			_finalize_post_shot_analysis(summary)
+			_settle_shot_progress_event(summary, true, turn_res, shooter)
+			if (foul or not pot_happened) and not last_shot_analysis.is_empty():
+				_critical_miss_record = last_shot_analysis.duplicate(true)
 
 		hud.update_match_hud(snap)
 		var b_text := str(turn_res.get("banner_text", ""))
@@ -3793,21 +4521,106 @@ func _on_playback_finished(was_replay: bool) -> void:
 			hud.show_banner(b_text, b_col, 2.8)
 			_notify_vr_banner(b_text, b_col, 3.0)
 
-		if match_over:
-			var player_won := (int(turn_res.get("winner_side", -1)) == MatchMode.Side.PLAYER)
-			progress_store.record_pve_result(match_mode.difficulty, player_won)
+		if frame_over or match_over:
+			_ai_end_shot_pending = false
+			_ai_end_shot_timer = -1.0
+			_ai_turn_token = {}
+			_ai_end_shot_token = {}
+			shot_sandbox.invalidate_tokens()
+
+			var frame_win_side := int(turn_res.get("frame_winner_side", match_mode.last_frame_winner_side))
+			var is_bnr := bool(turn_res.get("is_break_and_run", false))
+			var is_ro := bool(turn_res.get("is_run_out", false))
+			var is_fro := bool(turn_res.get("is_full_run_out", false))
+			if frame_win_side == MatchMode.Side.PLAYER and (is_bnr or is_ro or is_fro):
+				progress_store.record_frame_honors(
+					"%s|%d|honors" % [match_mode.series.match_id, match_mode.frame_index],
+					is_bnr,
+					is_ro,
+					is_fro
+				)
+
 			if mobile_ctrl != null:
 				mobile_ctrl.set_ai_turn_locked(false)
 				mobile_ctrl.set_bih_cancel_allowed(true)
+
+			if match_mode.stage == SeriesState.MatchStage.FRAME_RESULT:
+				var frame_player_won := (frame_win_side == MatchMode.Side.PLAYER)
+				if coach_avatar != null:
+					coach_avatar.end_pve_shot()
+					coach_avatar.trigger_reaction("cheer" if frame_player_won else "celebrate")
+				voice.play_pve_result(frame_player_won)
+
+				var next_f := match_mode.frame_index + 1
+				var next_breaker := match_mode.series.compute_breaker_for_frame(next_f)
+				var opp_name := "小妹"
+				if not match_mode.tour_station_id.is_empty():
+					var st_info := TourCatalog.get_station(match_mode.tour_station_id)
+					var persona := str(st_info.get("ai_persona_name", "")).strip_edges()
+					if not persona.is_empty():
+						opp_name = persona
+				var clear_badge := ""
+				if frame_player_won:
+					if is_bnr:
+						clear_badge = "★ 炸清！"
+					elif is_fro:
+						clear_badge = "★ 全接清！"
+					elif is_ro:
+						clear_badge = "★ 接清！"
+				_pending_frame_result_info = {
+					"player_won": frame_player_won,
+					"winner_side": frame_win_side,
+					"win_reason": str(turn_res.get("frame_win_reason", match_mode.last_frame_win_reason)),
+					"player_frames": match_mode.player_frames,
+					"ai_frames": match_mode.ai_frames,
+					"race_to": match_mode.race_to,
+					"next_frame": next_f,
+					"next_breaker_side": next_breaker,
+					"next_breaker_name": "你" if next_breaker == MatchMode.Side.PLAYER else opp_name,
+					"opponent_name": opp_name,
+					"is_break_and_run": is_bnr and frame_player_won,
+					"is_run_out": is_ro and frame_player_won,
+					"clear_badge": clear_badge,
+					"has_critical_miss": not _critical_miss_record.is_empty(),
+				}
+				_pending_frame_over = true
+				_pending_match_over = false
+				phase = PlayPhase.SETTLING
+				_settle_timer = 1.05
+				_settle_token = shot_sandbox.make_token()
+				_refresh_hud()
+				return
+
+			var player_won := (int(turn_res.get("winner_side", match_mode.winner_side)) == MatchMode.Side.PLAYER)
+			var old_tier := int(RankSystem.compute_rank_summary(progress_store).get("tier", 1))
+			if not match_mode.tour_station_id.is_empty():
+				progress_store.record_tour_match_result(
+					"%s|tour_end" % match_mode.series.match_id,
+					match_mode.tour_station_id,
+					player_won,
+					abs(match_mode.player_frames - match_mode.ai_frames),
+					match_mode.used_no_top_down_all_match,
+					match_mode.used_pro_none_all_match,
+					match_mode.tour_rules_revision
+				)
+			progress_store.record_pve_result(match_mode.difficulty, player_won)
+			var new_rank := RankSystem.compute_rank_summary(progress_store)
+			var new_tier := int(new_rank.get("tier", 1))
+			if new_tier > old_tier:
+				_pending_rank_up_text = "★ 段位晋升：L%d %s！" % [new_tier, str(new_rank.get("name", ""))]
+				_refresh_menu_progression_ui()
+			else:
+				_pending_rank_up_text = ""
+
 			if coach_avatar != null:
 				coach_avatar.end_pve_shot()
 				coach_avatar.trigger_reaction("celebrate" if not player_won else "cheer")
 			voice.play_pve_result(player_won)
+			_pending_frame_over = false
 			_pending_match_over = true
 			phase = PlayPhase.SETTLING
 			_settle_timer = 1.25
 			_settle_token = shot_sandbox.make_token()
-			_finalize_post_shot_analysis(summary)
 			_refresh_hud()
 			return
 
@@ -3827,8 +4640,13 @@ func _on_playback_finished(was_replay: bool) -> void:
 				replay_ctrl.stop()
 				phase = PlayPhase.AIMING
 				if not is_vr_mode:
-					camera_rig.set_mode(CameraRig.Mode.TOP_DOWN)
-					table_builder.set_canopy_visible(false)
+					if _is_top_down_allowed():
+						camera_rig.set_mode(CameraRig.Mode.TOP_DOWN)
+						table_builder.set_canopy_visible(false)
+						_record_top_down_if_playing()
+					else:
+						camera_rig.set_mode(CameraRig.Mode.ORBIT)
+						table_builder.set_canopy_visible(camera_rig.global_position.y < 1.20)
 				_enter_ball_in_hand(true, true)
 				if is_vr_mode:
 					_notify_vr_banner("获得自由球！射线选位，按扳机确认摆放", Color(0.42, 0.96, 0.68), 4.0)
@@ -3841,9 +4659,7 @@ func _on_playback_finished(was_replay: bool) -> void:
 				_update_cue_clearance()
 				_preview_dirty = true
 				_refresh_hud()
-			if shooter == MatchMode.Side.PLAYER:
-				_finalize_post_shot_analysis(summary)
-			else:
+			if shooter != MatchMode.Side.PLAYER:
 				_refresh_post_shot_ui_state()
 		else:
 			if shooter == MatchMode.Side.PLAYER and foul:
@@ -3852,8 +4668,6 @@ func _on_playback_finished(was_replay: bool) -> void:
 				voice.play_pve_ai_turn()
 			else:
 				voice.queue_pve_ai_pot()
-			if shooter == MatchMode.Side.PLAYER:
-				_finalize_post_shot_analysis(summary)
 			camera_rig.end_shot()
 			_begin_ai_turn()
 		return
@@ -3877,6 +4691,7 @@ func _on_playback_finished(was_replay: bool) -> void:
 			_settle_timer = SETTLE_DURATION
 			_settle_token = shot_sandbox.make_token()
 			_finalize_post_shot_analysis(summary)
+			_settle_shot_progress_event(summary, false)
 			_refresh_hud()
 			return
 		elif outcome == "passed":
@@ -3914,6 +4729,7 @@ func _on_playback_finished(was_replay: bool) -> void:
 		_settle_timer = SETTLE_DURATION
 		_settle_token = shot_sandbox.make_token()
 		_finalize_post_shot_analysis(summary)
+		_settle_shot_progress_event(summary, false)
 		_refresh_hud()
 		return
 
@@ -3924,6 +4740,7 @@ func _on_playback_finished(was_replay: bool) -> void:
 	_settle_timer = SETTLE_DURATION
 	_settle_token = shot_sandbox.make_token()
 	_finalize_post_shot_analysis(summary)
+	_settle_shot_progress_event(summary, false)
 	if active_mode.last_scratched:
 		hud.show_banner("母球摔袋！已自动复位至开球线", Color(1.0, 0.45, 0.35), 2.5)
 	_refresh_hud()
@@ -3969,6 +4786,18 @@ func _finish_settling() -> void:
 		_sync_mobile_and_input_state()
 		return
 
+	if app_mode == AppMode.PVE_MATCH and _pending_frame_over:
+		_pending_frame_over = false
+		phase = PlayPhase.RESULT
+		if mobile_ctrl != null:
+			mobile_ctrl.set_ai_turn_locked(false)
+			mobile_ctrl.set_bih_cancel_allowed(true)
+		hud.set_match_hud_visible(false)
+		menu_ctrl.show_frame_result_modal(_pending_frame_result_info)
+		_refresh_post_shot_ui_state()
+		_sync_mobile_and_input_state()
+		return
+
 	if app_mode == AppMode.PVE_MATCH and _pending_match_over:
 		_pending_match_over = false
 		phase = PlayPhase.RESULT
@@ -3983,7 +4812,18 @@ func _finish_settling() -> void:
 			if vr_world_ui != null and vr_session != null:
 				vr_world_ui.open_menu(vr_session.get_head_world_transform())
 		else:
-			menu_ctrl.show_match_result(match_mode.get_match_snapshot(), progress_store.get_pve_stats())
+			var snap_res := match_mode.get_match_snapshot()
+			var p_shots_m := int(snap_res.get("player_shots", 0))
+			var p_pot_shots_m := int(snap_res.get("player_pot_shots", 0))
+			snap_res["pot_rate"] = (float(p_pot_shots_m) / float(p_shots_m)) if p_shots_m > 0 else 0.0
+			snap_res["max_run"] = int(snap_res.get("player_best_streak", 0))
+			snap_res["is_break_and_run"] = int(snap_res.get("player_break_and_runs", 0)) > 0
+			snap_res["is_run_out"] = int(snap_res.get("player_run_outs", 0)) > 0
+			snap_res["has_critical_miss"] = not _critical_miss_record.is_empty()
+			if not _pending_rank_up_text.is_empty():
+				snap_res["rank_up_text"] = _pending_rank_up_text
+			_last_match_result_snapshot = snap_res.duplicate(true)
+			menu_ctrl.show_match_result(snap_res, progress_store.get_pve_stats())
 		_refresh_post_shot_ui_state()
 		_sync_mobile_and_input_state()
 		return
@@ -4099,7 +4939,7 @@ func _on_hud_power_changed(speed_mps: float) -> void:
 
 
 func _on_hud_action(action: String) -> void:
-	var caps := active_mode.get_hud_capabilities() if active_mode != null else {}
+	var caps := _build_effective_hud_capabilities()
 	match action:
 		"toggle_settings":
 			toggle_settings_menu()
@@ -4108,7 +4948,13 @@ func _on_hud_action(action: String) -> void:
 		"open_glossary":
 			open_stage_glossary()
 		"close_settings":
-			if equipment_modal != null and equipment_modal.is_open():
+			if pre_match_modal != null and pre_match_modal.is_open():
+				pre_match_modal.close_modal()
+			elif profile_modal != null and profile_modal.is_open():
+				profile_modal.close_modal()
+			elif tour_select_modal != null and tour_select_modal.is_open():
+				tour_select_modal.close_modal()
+			elif equipment_modal != null and equipment_modal.is_open():
 				close_equipment_modal()
 			elif glossary_modal != null and glossary_modal.is_open():
 				glossary_modal.close()
@@ -4129,13 +4975,15 @@ func _on_hud_action(action: String) -> void:
 			if phase == PlayPhase.AIMING:
 				trigger_shot(preset_power)
 		"toggle_camera":
-			if not shot_sandbox.active and not bool(caps.get("allow_top_down", true)):
-				hud.show_banner("本房间已禁用俯视视角", Color(1.0, 0.72, 0.32), 1.6)
+			if not _is_top_down_allowed():
+				hud.show_banner("本场规则已禁用俯视视角", Color(1.0, 0.72, 0.32), 1.6)
 				return
 			_set_peek_crouch(false)
 			if phase == PlayPhase.SETTLING:
 				_finish_settling()
 			camera_rig.toggle_aim_topdown()
+			if camera_rig.mode == CameraRig.Mode.TOP_DOWN:
+				_record_top_down_if_playing()
 			table_builder.set_canopy_visible(camera_rig.mode != CameraRig.Mode.TOP_DOWN and camera_rig.global_position.y < 1.20)
 			hud.show_banner(camera_rig.get_mode_name(), Color(0.55, 0.88, 1.0), 1.1)
 			_hud_dirty = true
@@ -4149,13 +4997,14 @@ func _on_hud_action(action: String) -> void:
 			_hud_dirty = true
 			_sync_mobile_and_input_state()
 		"cam_top_down":
-			if not shot_sandbox.active and not bool(caps.get("allow_top_down", true)):
-				hud.show_banner("本房间已禁用俯视视角", Color(1.0, 0.72, 0.32), 1.6)
+			if not _is_top_down_allowed():
+				hud.show_banner("本场规则已禁用俯视视角", Color(1.0, 0.72, 0.32), 1.6)
 				return
 			_set_peek_crouch(false)
 			if phase == PlayPhase.SETTLING:
 				_finish_settling()
 			camera_rig.set_mode(CameraRig.Mode.TOP_DOWN)
+			_record_top_down_if_playing()
 			table_builder.set_canopy_visible(false)
 			hud.show_banner(camera_rig.get_mode_name(), Color(0.55, 0.88, 1.0), 1.1)
 			_hud_dirty = true
@@ -4171,7 +5020,9 @@ func _on_hud_action(action: String) -> void:
 		"cycle_shot_cam":
 			if phase == PlayPhase.SETTLING:
 				_finish_settling()
-			camera_rig.cycle_post_shot_policy(true if shot_sandbox.active else bool(caps.get("allow_top_down", true)))
+			camera_rig.cycle_post_shot_policy(_is_top_down_allowed())
+			if camera_rig.post_shot_policy == CameraRig.PostShotPolicy.TOP_DOWN:
+				_record_top_down_if_playing()
 			_hud_dirty = true
 			hud.show_banner("击球后镜头：" + camera_rig.get_post_shot_policy_name(), Color(0.55, 0.88, 1.0), 1.3)
 		"undo":
@@ -4248,19 +5099,18 @@ func cycle_aim_assist() -> String:
 		_sync_mobile_and_input_state()
 		return aim_assist.get_level_name()
 
-	var caps := active_mode.get_hud_capabilities() if active_mode != null else {}
-	if not bool(caps.get("allow_aim_assist_cycle", true)):
-		if app_mode == AppMode.LAN_PVP:
-			hud.show_banner("本局已锁定辅助线：%s" % aim_assist.get_level_name(), Color(1.0, 0.72, 0.32), 1.6)
+	var allowed_modes: Array = active_rule_policy.get("allowed_aim_modes", [])
+	var caps := _build_effective_hud_capabilities()
+	if allowed_modes.size() <= 1 or not bool(caps.get("allow_aim_assist_cycle", true)):
+		hud.show_banner("本场规则已锁定辅助线：%s" % aim_assist.get_level_name(), Color(1.0, 0.72, 0.32), 1.6)
 		return aim_assist.get_level_name()
 
 	if phase == PlayPhase.SETTLING:
 		_finish_settling()
 
-	var allow_physics_lab := (app_mode != AppMode.PVE_MATCH)
-	aim_assist.cycle_level(allow_physics_lab)
-	if app_mode == AppMode.FREE_PLAY or app_mode == AppMode.PVE_MATCH:
-		_saved_personal_aim_mode = ""
+	var next_mode := SessionRulePolicy.next_allowed_aim_mode(active_rule_policy, aim_assist.get_mode_id())
+	aim_assist.set_mode_id(next_mode)
+	if bool(active_rule_policy.get("persist_aim_changes", false)):
 		graphics_settings.set_value("aim_assist_mode", aim_assist.get_mode_id())
 		graphics_settings.save_settings()
 	_preview_dirty = true
@@ -4324,13 +5174,72 @@ func _is_settled_stable_for_sandbox() -> bool:
 		return false
 	if phase == PlayPhase.REMOTE_WAIT or _pvp_awaiting_shot_commit:
 		return false
-	if _pending_match_over or not _pending_result_eval.is_empty():
+	if _pending_match_over or _pending_frame_over or not _pending_result_eval.is_empty():
 		return false
 	return phase == PlayPhase.AIMING or phase == PlayPhase.BALL_IN_HAND or phase == PlayPhase.RESULT
 
 
 func _can_enter_retry_sandbox_now() -> bool:
 	return shot_sandbox.can_enter(_is_active_lan_match(), _is_settled_stable_for_sandbox(), last_shot_analysis)
+
+
+func _collect_valid_shot_callouts(summary: Dictionary) -> Array[String]:
+	var out: Array[String] = []
+	var callouts := _resolve_shot_callouts(summary)
+	for co in callouts:
+		var kind := str(co.get("kind", "")).strip_edges()
+		if kind == "scratch" or kind.is_empty():
+			continue
+		if ProgressStore.CALLOUT_KINDS.has(kind):
+			out.append(kind)
+	return out
+
+
+func _settle_shot_progress_event(
+	summary: Dictionary,
+	is_formal: bool,
+	turn_res: Dictionary = {},
+	shooter: int = 0
+) -> void:
+	if shot_sandbox.active or progress_store == null:
+		return
+	var callouts := _collect_valid_shot_callouts(summary)
+	var miss_arch := ""
+	if _last_shot_was_local_player and not last_shot_analysis.is_empty():
+		miss_arch = str(last_shot_analysis.get("miss_archetype", "")).strip_edges()
+	if is_formal:
+		var m_id := str(turn_res.get("match_id", match_mode.series.match_id))
+		var f_idx := int(turn_res.get("frame_index", match_mode.frame_index))
+		var s_idx := int(turn_res.get("shot_index", match_mode.frame_shot_index))
+		var event_key := "%s|%d|%d|%d" % [m_id, f_idx, s_idx, shooter]
+		var pot_happened := bool(turn_res.get("pot_happened", false))
+		var legal_pots: Array = turn_res.get("legal_pots", [])
+		var pots_in_shot := legal_pots.size() if pot_happened else 0
+		var is_foul := bool(turn_res.get("foul", false))
+		var streak := match_mode.player_streak if shooter == MatchMode.Side.PLAYER else match_mode.ai_streak
+		progress_store.record_formal_shot_event(event_key, {
+			"count_career": true,
+			"pot_happened": pot_happened,
+			"pots_in_shot": pots_in_shot,
+			"is_break": _shot_is_opening_break,
+			"is_foul": is_foul,
+			"streak": streak,
+			"callouts": callouts,
+			"callout_formal": true,
+			"miss_archetype": miss_arch,
+		})
+	else:
+		if callouts.is_empty() and miss_arch.is_empty():
+			return
+		_non_formal_shot_seq += 1
+		var mode_tag := active_mode.get_mode_id() if active_mode != null else "free_play"
+		var nf_key := "nf|%s|%s|%d" % [_session_run_id, mode_tag, _non_formal_shot_seq]
+		progress_store.record_formal_shot_event(nf_key, {
+			"count_career": false,
+			"callouts": callouts,
+			"callout_formal": false,
+			"miss_archetype": miss_arch,
+		})
 
 
 func _finalize_post_shot_analysis(summary: Dictionary) -> void:
@@ -4346,9 +5255,6 @@ func _finalize_post_shot_analysis(summary: Dictionary) -> void:
 		sim_bridge,
 		sim_bridge.get_table_geometry()
 	)
-	var miss_arch := str(last_shot_analysis.get("miss_archetype", "")).strip_edges()
-	if not miss_arch.is_empty():
-		progress_store.record_miss_archetype(miss_arch)
 	_error_review_active = false
 	if aim_assist != null:
 		aim_assist.clear_error_comparison()
@@ -4429,9 +5335,25 @@ func get_sandbox_token() -> Dictionary:
 	return shot_sandbox.make_token()
 
 
+func enter_critical_miss_sandbox() -> bool:
+	if app_mode != AppMode.PVE_MATCH or shot_sandbox.active:
+		return false
+	if match_mode.stage != SeriesState.MatchStage.FRAME_RESULT and match_mode.stage != SeriesState.MatchStage.MATCH_RESULT:
+		return false
+	if _critical_miss_record.is_empty():
+		return false
+	if not shot_sandbox.can_enter(false, _is_settled_stable_for_sandbox(), _critical_miss_record):
+		return false
+	return _enter_retry_sandbox_with_record(_critical_miss_record.duplicate(true))
+
+
 func enter_retry_sandbox() -> bool:
 	if not _can_enter_retry_sandbox_now():
 		return false
+	return _enter_retry_sandbox_with_record(last_shot_analysis.duplicate(true))
+
+
+func _enter_retry_sandbox_with_record(record: Dictionary) -> bool:
 	_set_peek_crouch(false)
 
 	var mode_snap: Dictionary = {}
@@ -4442,6 +5364,7 @@ func enter_retry_sandbox() -> bool:
 		"app_mode": app_mode,
 		"mode_id": active_mode.get_mode_id() if active_mode != null else "free_play",
 		"mode_snapshot": mode_snap,
+		"match_stage": match_mode.stage if match_mode != null else SeriesState.MatchStage.PLAYING,
 		"current_state": current_state.duplicate(true),
 		"phase": phase,
 		"aim_yaw": aim_yaw,
@@ -4451,19 +5374,24 @@ func enter_retry_sandbox() -> bool:
 		"user_elevation_deg": user_elevation_deg,
 		"elevation_deg": effective_elevation_deg,
 		"aim_assist_mode": aim_assist.get_mode_id(),
+		"rule_policy": active_rule_policy.duplicate(true),
 		"camera_mode": camera_rig.mode,
 		"streak_count": shot_callout_hud.get_streak_count() if shot_callout_hud != null else 0,
 		"chain_score": shot_callout_hud.get_chain_score() if shot_callout_hud != null else 0,
 		"hot_tier": shot_callout_hud.get_hot_tier() if shot_callout_hud != null else 0,
 		"announced_hot_tier": _announced_hot_tier,
 		"visual_hot_tier": _visual_hot_tier,
-		"ai_turn_pending": (app_mode == AppMode.PVE_MATCH and not match_mode.match_over and match_mode.current_turn == MatchMode.Side.AI),
+		"ai_turn_pending": (app_mode == AppMode.PVE_MATCH and match_mode.stage == SeriesState.MatchStage.PLAYING and match_mode.current_turn == MatchMode.Side.AI),
+		"frame_result_visible": menu_ctrl.is_frame_result_visible() if menu_ctrl != null else false,
+		"frame_result_info": _pending_frame_result_info.duplicate(true),
 		"match_result_visible": menu_ctrl.is_match_result_visible() if menu_ctrl != null else false,
+		"match_result_snapshot": _last_match_result_snapshot.duplicate(true),
 		"stage_result_visible": menu_ctrl.is_result_visible() if menu_ctrl != null else false,
 		"stage_eval_result": challenge_mode.last_eval_result.duplicate(true) if challenge_mode != null else {},
 		"match_hud_visible": hud.is_match_hud_visible() if hud != null else false,
 		"bih_mandatory": _bih_mandatory,
 		"last_shot_analysis": last_shot_analysis.duplicate(true),
+		"critical_miss_record": _critical_miss_record.duplicate(true),
 		"last_shot_summary_text": _last_shot_summary_text,
 		"last_pre_shot_state": _last_pre_shot_state.duplicate(true),
 		"last_intended_shot": _last_intended_shot.duplicate(true),
@@ -4471,10 +5399,11 @@ func enter_retry_sandbox() -> bool:
 		"equipment": get_active_equipment(),
 	}
 
-	var res := shot_sandbox.enter(last_shot_analysis, suspended_snapshot, aim_assist.get_mode_id())
+	var res := shot_sandbox.enter(record, suspended_snapshot, aim_assist.get_mode_id())
 	if not bool(res.get("ok", false)):
 		return false
 
+	active_rule_policy = SessionRulePolicy.for_sandbox(str(res.get("aim_mode", aim_assist.get_mode_id())))
 	_cancel_active_actions()
 	_error_review_active = false
 	if aim_assist != null:
@@ -4615,6 +5544,12 @@ func _restore_from_sandbox_snapshot(snap: Dictionary) -> void:
 	user_elevation_deg = clampf(float(snap.get("user_elevation_deg", snap.get("elevation_deg", 3.0))), 3.0, 65.0)
 	_update_cue_clearance()
 
+	var rp_var: Variant = snap.get("rule_policy", {})
+	if rp_var is Dictionary and not (rp_var as Dictionary).is_empty():
+		active_rule_policy = (rp_var as Dictionary).duplicate(true)
+	else:
+		active_rule_policy = SessionRulePolicy.for_free_play()
+
 	aim_assist.set_mode_id(str(snap.get("aim_assist_mode", AimAssist.MODE_GEOMETRIC_PRO)))
 	aim_assist.clear_error_comparison()
 
@@ -4641,6 +5576,12 @@ func _restore_from_sandbox_snapshot(snap: Dictionary) -> void:
 
 	var lsa_var: Variant = snap.get("last_shot_analysis", {})
 	last_shot_analysis = (lsa_var as Dictionary).duplicate(true) if lsa_var is Dictionary else {}
+	var cmr_var: Variant = snap.get("critical_miss_record", {})
+	_critical_miss_record = (cmr_var as Dictionary).duplicate(true) if cmr_var is Dictionary else {}
+	var fri_var: Variant = snap.get("frame_result_info", {})
+	_pending_frame_result_info = (fri_var as Dictionary).duplicate(true) if fri_var is Dictionary else {}
+	var mrs_var: Variant = snap.get("match_result_snapshot", {})
+	_last_match_result_snapshot = (mrs_var as Dictionary).duplicate(true) if mrs_var is Dictionary else {}
 	_last_shot_summary_text = str(snap.get("last_shot_summary_text", _last_shot_summary_text))
 	var lps_var: Variant = snap.get("last_pre_shot_state", {})
 	_last_pre_shot_state = (lps_var as Dictionary).duplicate(true) if lps_var is Dictionary else {}
@@ -4655,7 +5596,7 @@ func _restore_from_sandbox_snapshot(snap: Dictionary) -> void:
 	if mobile_ctrl != null:
 		mobile_ctrl.set_sandbox_hud_state(false, 0, false, false)
 
-	var caps := active_mode.get_hud_capabilities() if active_mode != null else {}
+	var caps := _build_effective_hud_capabilities()
 	if hud != null:
 		hud.apply_capabilities(caps)
 	if mobile_ctrl != null:
@@ -4674,15 +5615,25 @@ func _restore_from_sandbox_snapshot(snap: Dictionary) -> void:
 		else:
 			phase = PlayPhase.AIMING
 	elif app_mode == AppMode.PVE_MATCH:
-		if bool(snap.get("match_result_visible", false)) or match_mode.match_over:
+		if match_mode.stage == SeriesState.MatchStage.FRAME_RESULT or bool(snap.get("frame_result_visible", false)):
 			phase = PlayPhase.RESULT
 			hud.set_match_hud_visible(false)
-			menu_ctrl.show_match_result(match_mode.get_match_snapshot(), progress_store.get_pve_stats())
+			if mobile_ctrl != null:
+				mobile_ctrl.set_ai_turn_locked(false)
+			menu_ctrl.show_frame_result_modal(_pending_frame_result_info)
+			showed_modal = true
+		elif match_mode.stage == SeriesState.MatchStage.MATCH_RESULT or bool(snap.get("match_result_visible", false)) or match_mode.match_over:
+			phase = PlayPhase.RESULT
+			hud.set_match_hud_visible(false)
+			if mobile_ctrl != null:
+				mobile_ctrl.set_ai_turn_locked(false)
+			var m_snap := _last_match_result_snapshot if not _last_match_result_snapshot.is_empty() else match_mode.get_match_snapshot()
+			menu_ctrl.show_match_result(m_snap, progress_store.get_pve_stats())
 			showed_modal = true
 		else:
 			hud.set_match_hud_visible(true)
 			hud.update_match_hud(match_mode.get_match_snapshot())
-			if bool(snap.get("ai_turn_pending", false)):
+			if match_mode.stage == SeriesState.MatchStage.PLAYING and bool(snap.get("ai_turn_pending", false)):
 				_begin_ai_turn()
 			else:
 				var rest_p := int(snap.get("phase", PlayPhase.AIMING))
@@ -4709,6 +5660,8 @@ func _restore_from_sandbox_snapshot(snap: Dictionary) -> void:
 
 	camera_rig.end_shot()
 	camera_rig.set_mode(int(snap.get("camera_mode", CameraRig.Mode.AIM)))
+	if not _is_top_down_allowed():
+		camera_rig.enforce_no_top_down()
 	camera_rig.update_camera(_get_cue_pos(), aim_yaw, 0.016, true, effective_elevation_deg)
 	_preview_dirty = true
 	_refresh_post_shot_ui_state()
@@ -5146,6 +6099,12 @@ func _enforce_vr_2d_hidden() -> void:
 		settings_menu.visible = false
 	if equipment_modal != null:
 		equipment_modal.visible = false
+	if tour_select_modal != null:
+		tour_select_modal.visible = false
+	if pre_match_modal != null:
+		pre_match_modal.visible = false
+	if profile_modal != null:
+		profile_modal.visible = false
 	if glossary_modal != null:
 		glossary_modal.visible = false
 	if shot_callout_hud != null:
@@ -5293,9 +6252,9 @@ func _on_vr_menu_action(action_id: String) -> void:
 func vr_can_player_aim() -> bool:
 	if app_mode == AppMode.MENU:
 		return false
-	if _demo_active or _is_ai_turn_phase() or _pending_match_over:
+	if _demo_active or _is_ai_turn_phase() or _pending_match_over or _pending_frame_over:
 		return false
-	if app_mode == AppMode.PVE_MATCH and match_mode != null and match_mode.current_turn == MatchMode.Side.AI:
+	if app_mode == AppMode.PVE_MATCH and match_mode != null and (match_mode.stage != SeriesState.MatchStage.PLAYING or match_mode.current_turn == MatchMode.Side.AI):
 		return false
 	return phase == PlayPhase.AIMING or phase == PlayPhase.CHARGING or (phase == PlayPhase.SETTLING and _pending_result_eval.is_empty())
 

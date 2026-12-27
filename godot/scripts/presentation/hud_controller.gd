@@ -292,6 +292,7 @@ var _match_player_style: StyleBoxFlat = null
 var _match_player_title_lbl: Label = null
 var _match_player_balls: MatchBallsRow = null
 var _match_diff_lbl: Label = null
+var _match_series_lbl: Label = null
 var _match_status_lbl: Label = null
 var _match_ai_box: PanelContainer = null
 var _match_ai_style: StyleBoxFlat = null
@@ -822,14 +823,15 @@ func _refresh_sandbox_ui() -> void:
 
 func _update_banner_and_sandbox_offsets() -> void:
 	var desktop_sandbox := _sandbox_active and not _mobile_compact
+	var match_bottom := int(_match_hud_panel.offset_bottom) if _match_hud_panel != null else 72
 	if _sandbox_panel != null:
-		var s_top := 80 if _match_hud_visible else 14
+		var s_top := (match_bottom + 8) if _match_hud_visible else 14
 		_sandbox_panel.offset_top = s_top
 		_sandbox_panel.offset_bottom = s_top + 46
 	if _banner_panel != null:
 		var b_top := 16 if _mobile_compact else 20
 		if _match_hud_visible:
-			b_top = 134 if desktop_sandbox else 82
+			b_top = (match_bottom + 62) if desktop_sandbox else (match_bottom + 10)
 		elif desktop_sandbox:
 			b_top = 68
 		var b_h := 44 if _mobile_compact else 48
@@ -901,12 +903,22 @@ func is_match_hud_visible() -> bool:
 	return _match_hud_visible and _match_hud_panel != null and _match_hud_panel.visible
 
 
+func update_match_scoreboard(snapshot: Dictionary, ai_status_text: String = "", extra_badge: String = "") -> void:
+	update_match_hud(snapshot, ai_status_text, extra_badge)
+
+
 func update_match_hud(snapshot: Dictionary, ai_status_text: String = "", extra_badge: String = "") -> void:
 	if _match_hud_panel == null or snapshot.is_empty():
 		return
 
 	var is_pvp := bool(snapshot.get("is_pvp", false))
 	if is_pvp:
+		if _match_series_lbl != null:
+			_match_series_lbl.visible = false
+		_match_hud_panel.offset_left = -260
+		_match_hud_panel.offset_right = 260
+		_match_hud_panel.offset_bottom = 72
+		_update_banner_and_sandbox_offsets()
 		var local_side := int(snapshot.get("local_side", 0))
 		var current_turn := int(snapshot.get("current_turn", 0))
 		var match_over := bool(snapshot.get("match_over", false))
@@ -968,15 +980,31 @@ func update_match_hud(snapshot: Dictionary, ai_status_text: String = "", extra_b
 
 	var current_turn := int(snapshot.get("current_turn", MatchMode.Side.PLAYER))
 	var match_over := bool(snapshot.get("match_over", false))
+	var match_stage := int(snapshot.get("match_stage", snapshot.get("stage", SeriesState.MatchStage.PLAYING)))
 	var bih_req := bool(snapshot.get("ball_in_hand_required", false))
 	var diff := str(snapshot.get("difficulty", "medium"))
 	var p_grp := int(snapshot.get("player_group", MatchMode.Group.OPEN))
 	var a_grp := int(snapshot.get("ai_group", MatchMode.Group.OPEN))
 	var p_rem: Array = snapshot.get("player_remaining_ids", [])
 	var a_rem: Array = snapshot.get("ai_remaining_ids", [])
+	var race_to := maxi(1, int(snapshot.get("race_to", 1)))
+	var p_frames := maxi(0, int(snapshot.get("player_frames", 0)))
+	var a_frames := maxi(0, int(snapshot.get("ai_frames", 0)))
+	var frame_idx := maxi(1, int(snapshot.get("frame_index", 1)))
+	var station_name := str(snapshot.get("tour_station_name", "")).strip_edges()
 
-	var player_active := (not match_over and current_turn == MatchMode.Side.PLAYER)
-	var ai_active := (not match_over and current_turn == MatchMode.Side.AI)
+	var is_series := race_to > 1
+	var has_station := not station_name.is_empty()
+	var half_w := 304 if (is_series or has_station) else 260
+	var bar_bottom := 80 if is_series else 72
+	_match_hud_panel.offset_left = -half_w
+	_match_hud_panel.offset_right = half_w
+	_match_hud_panel.offset_bottom = bar_bottom
+	_update_banner_and_sandbox_offsets()
+
+	var is_playing := (not match_over and match_stage == SeriesState.MatchStage.PLAYING)
+	var player_active := (is_playing and current_turn == MatchMode.Side.PLAYER)
+	var ai_active := (is_playing and current_turn == MatchMode.Side.AI)
 
 	if _match_player_title_lbl != null:
 		_match_player_title_lbl.text = "我 · %s" % _short_group_label(p_grp)
@@ -989,7 +1017,15 @@ func update_match_hud(snapshot: Dictionary, ai_status_text: String = "", extra_b
 		_match_player_balls.set_balls(p_rem, player_active)
 
 	if _match_ai_title_lbl != null:
-		_match_ai_title_lbl.text = "小妹 · %s" % _short_group_label(a_grp)
+		var opp_name := str(snapshot.get("ai_persona_name", "")).strip_edges()
+		if opp_name.is_empty():
+			var st_id := str(snapshot.get("tour_station_id", "")).strip_edges()
+			if not st_id.is_empty():
+				var st_meta := TourCatalog.get_station(st_id)
+				opp_name = str(st_meta.get("ai_persona_name", "")).strip_edges()
+		if opp_name.is_empty():
+			opp_name = "小妹"
+		_match_ai_title_lbl.text = "%s · %s" % [opp_name, _short_group_label(a_grp)]
 		_match_ai_title_lbl.add_theme_color_override("font_color", Color(1.0, 0.84, 0.34) if ai_active else Color(0.76, 0.84, 0.90))
 	if _match_ai_style != null:
 		_match_ai_style.bg_color = Color(0.14, 0.10, 0.04, 0.92) if ai_active else Color(0.045, 0.068, 0.095, 0.72)
@@ -1008,14 +1044,26 @@ func update_match_hud(snapshot: Dictionary, ai_status_text: String = "", extra_b
 			"hard":
 				short_diff = "大师"
 				diff_col = Color(1.0, 0.48, 0.46)
-		_match_diff_lbl.text = short_diff
-		_match_diff_lbl.add_theme_color_override("font_color", diff_col)
+		if has_station:
+			_match_diff_lbl.text = "%s · %s" % [station_name, short_diff]
+			_match_diff_lbl.add_theme_color_override("font_color", Color(0.84, 0.92, 1.0))
+		else:
+			_match_diff_lbl.text = short_diff
+			_match_diff_lbl.add_theme_color_override("font_color", diff_col)
+
+	if _match_series_lbl != null:
+		_match_series_lbl.visible = is_series
+		if is_series:
+			_match_series_lbl.text = "你 %d : %d 对手 · 抢%d · 第%d局" % [p_frames, a_frames, race_to, frame_idx]
 
 	if _match_status_lbl != null:
 		var status_txt := ""
 		var status_col := Color(0.92, 0.97, 1.0)
-		if match_over:
-			status_txt = "本局结束"
+		if match_over or match_stage == SeriesState.MatchStage.MATCH_RESULT:
+			status_txt = "本场结束" if is_series else "本局结束"
+			status_col = Color(1.0, 0.86, 0.38)
+		elif match_stage == SeriesState.MatchStage.FRAME_RESULT:
+			status_txt = "本局结算"
 			status_col = Color(1.0, 0.86, 0.38)
 		elif player_active:
 			if bih_req:
@@ -1028,6 +1076,7 @@ func update_match_hud(snapshot: Dictionary, ai_status_text: String = "", extra_b
 			status_txt = ai_status_text if not ai_status_text.is_empty() else "小妹思考中…"
 			status_col = Color(1.0, 0.82, 0.32)
 		_match_status_lbl.text = status_txt
+		_match_status_lbl.add_theme_font_size_override("font_size", 12 if is_series else 14)
 		_match_status_lbl.add_theme_color_override("font_color", status_col)
 
 
@@ -1098,9 +1147,9 @@ func _build_match_hud_bar() -> void:
 	_match_player_balls.align_right = false
 	pv.add_child(_match_player_balls)
 
-	# Center section: Difficulty + Turn Status Badge
+	# Center section: Venue/Difficulty + Series Score + Turn Status Badge
 	var center_v := VBoxContainer.new()
-	center_v.custom_minimum_size = Vector2(120, 0)
+	center_v.custom_minimum_size = Vector2(184, 0)
 	center_v.alignment = BoxContainer.ALIGNMENT_CENTER
 	center_v.add_theme_constant_override("separation", 1)
 	center_v.mouse_filter = Control.MOUSE_FILTER_IGNORE
@@ -1108,7 +1157,13 @@ func _build_match_hud_bar() -> void:
 
 	_match_diff_lbl = _make_label("进阶", 11, Color(1.0, 0.82, 0.32))
 	_match_diff_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_match_diff_lbl.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
 	center_v.add_child(_match_diff_lbl)
+
+	_match_series_lbl = _make_label("", 11, Color(1.0, 0.86, 0.34))
+	_match_series_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_match_series_lbl.visible = false
+	center_v.add_child(_match_series_lbl)
 
 	_match_status_lbl = _make_label("你的回合", 14, Color(0.38, 0.96, 0.72))
 	_match_status_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER

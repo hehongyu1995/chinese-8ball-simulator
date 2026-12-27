@@ -7,6 +7,10 @@ extends CanvasLayer
 signal enter_free_play_requested()
 signal enter_pve_match_requested(difficulty: String)
 signal pve_rematch_requested(difficulty: String)
+signal open_tour_select_requested()
+signal open_profile_requested()
+signal next_frame_requested()
+signal retry_critical_miss_requested()
 signal open_lan_lobby_requested()
 signal pvp_rematch_requested()
 signal open_stage_select_requested()
@@ -30,6 +34,7 @@ var _stage_select_view: Control = null
 var _briefing_view: Control = null
 var _result_view: Control = null
 var _match_result_view: Control = null
+var _frame_result_view: Control = null
 
 var _tier_filter: String = "all"
 var _cached_stages: Array = []
@@ -43,8 +48,13 @@ var _main_menu_cards: Array[PanelContainer] = []
 var _equipment_summary_lbl: Label = null
 var _hero_progress_lbl: Label = null
 var _hero_master_lbl: Label = null
+var _hero_tour_progress_lbl: Label = null
 var _hero_pve_stats_lbl: Label = null
 var _hero_pvp_stats_lbl: Label = null
+var _profile_btn: Button = null
+var _cached_tour_cleared: int = 0
+var _cached_rank_tier: int = 1
+var _cached_rank_name: String = "初入球房"
 var _stage_summary_lbl: Label = null
 var _stage_grid: GridContainer = null
 var _tier_buttons: Dictionary = {}
@@ -72,9 +82,18 @@ var _mres_left_hdr_lbl: Label = null
 var _mres_right_hdr_lbl: Label = null
 var _mres_player_summary_lbl: Label = null
 var _mres_ai_summary_lbl: Label = null
+var _mres_extra_box: VBoxContainer = null
 var _mres_record_lbl: Label = null
 var _mres_btn_row: HBoxContainer = null
 var _mres_pvp_rematch_btn: Button = null
+
+var _fres_title_lbl: Label = null
+var _fres_score_lbl: Label = null
+var _fres_reason_lbl: Label = null
+var _fres_badge_lbl: Label = null
+var _fres_next_lbl: Label = null
+var _fres_next_btn: Button = null
+var _fres_retry_miss_btn: Button = null
 
 
 func _init() -> void:
@@ -94,6 +113,7 @@ func _ready() -> void:
 	_build_sand_table_brief()
 	_build_result_modal()
 	_build_match_result_modal()
+	_build_frame_result_modal()
 	var vp := get_viewport()
 	if vp != null:
 		vp.size_changed.connect(_update_responsive_layout)
@@ -112,6 +132,8 @@ func hide_all() -> void:
 		_result_view.visible = false
 	if _match_result_view != null:
 		_match_result_view.visible = false
+	if _frame_result_view != null:
+		_frame_result_view.visible = false
 
 
 func is_main_menu_visible() -> bool:
@@ -134,8 +156,18 @@ func is_match_result_visible() -> bool:
 	return _match_result_view != null and _match_result_view.visible
 
 
+func is_frame_result_visible() -> bool:
+	return _frame_result_view != null and _frame_result_view.visible
+
+
 func is_blocking_input() -> bool:
-	return is_main_menu_visible() or is_stage_select_visible() or is_result_visible() or is_match_result_visible()
+	return (
+		is_main_menu_visible()
+		or is_stage_select_visible()
+		or is_result_visible()
+		or is_match_result_visible()
+		or is_frame_result_visible()
+	)
 
 
 func is_mastery_trial_enabled() -> bool:
@@ -162,6 +194,16 @@ func set_equipment_summary(table_name: String, cue_name: String, tip_name: Strin
 	_equipment_summary_lbl.text = "◆ %s · %s · %s" % [t, c, tp]
 
 
+func set_rank_badge(tier: int, rank_name: String, tour_cleared: int = 0) -> void:
+	_cached_rank_tier = maxi(1, tier)
+	_cached_rank_name = rank_name.strip_edges() if not rank_name.strip_edges().is_empty() else "初入球房"
+	_cached_tour_cleared = clampi(tour_cleared, 0, 5)
+	if _profile_btn != null:
+		_profile_btn.text = "◆ L%d %s" % [_cached_rank_tier, _cached_rank_name]
+	if _hero_tour_progress_lbl != null:
+		_hero_tour_progress_lbl.text = "踢馆进度 %d / 5 站" % _cached_tour_cleared
+
+
 func show_main_menu(progress_summary: Dictionary, pve_stats: Dictionary = {}, pvp_stats: Dictionary = {}) -> void:
 	hide_all()
 	var comp := int(progress_summary.get("completed_count", 0))
@@ -177,6 +219,12 @@ func show_main_menu(progress_summary: Dictionary, pve_stats: Dictionary = {}, pv
 		var wins := int(pve_stats.get("wins", 0))
 		var losses := int(pve_stats.get("losses", 0))
 		_hero_pve_stats_lbl.text = "对战战绩：%d 胜 · %d 负" % [wins, losses]
+	if pve_stats.has("tour_cleared_count"):
+		_cached_tour_cleared = clampi(int(pve_stats.get("tour_cleared_count", 0)), 0, 5)
+	if _hero_tour_progress_lbl != null:
+		_hero_tour_progress_lbl.text = "踢馆进度 %d / 5 站" % _cached_tour_cleared
+	if _profile_btn != null:
+		_profile_btn.text = "◆ L%d %s" % [_cached_rank_tier, _cached_rank_name]
 	if _hero_pvp_stats_lbl != null:
 		var pvp_wins := int(pvp_stats.get("wins", 0))
 		var pvp_losses := int(pvp_stats.get("losses", 0))
@@ -334,11 +382,19 @@ func show_match_result(match_snapshot: Dictionary, pve_stats: Dictionary) -> voi
 	if _mres_title_lbl != null:
 		_mres_title_lbl.text = "◆ 本局胜利！" if player_won else "小妹拿下本局"
 		_mres_title_lbl.add_theme_color_override("font_color", Color(0.32, 0.96, 0.68) if player_won else Color(1.0, 0.72, 0.34))
+	var race_to := int(match_snapshot.get("race_to", 1))
+	var p_frames := int(match_snapshot.get("player_frames", -1))
+	var a_frames := int(match_snapshot.get("ai_frames", -1))
 	if _mres_meta_lbl != null:
-		_mres_meta_lbl.text = "难度：%s   ·   总杆回合：%d" % [diff_label, rounds]
+		if race_to > 1 and p_frames >= 0 and a_frames >= 0:
+			_mres_meta_lbl.text = "总局分 %d : %d（抢 %d 局）  ·  难度：%s  ·  总杆：%d" % [p_frames, a_frames, race_to, diff_label, rounds]
+		else:
+			_mres_meta_lbl.text = "难度：%s   ·   总杆回合：%d" % [diff_label, rounds]
 	if _mres_reason_lbl != null:
 		_mres_reason_lbl.text = win_reason
 		_mres_reason_lbl.add_theme_color_override("font_color", Color(0.92, 0.97, 0.94) if player_won else Color(1.0, 0.86, 0.72))
+
+	_populate_mres_extras(match_snapshot)
 
 	if _mres_player_summary_lbl != null:
 		var p_grp := str(match_snapshot.get("player_group_label", "未分色"))
@@ -393,12 +449,108 @@ func show_match_result(match_snapshot: Dictionary, pve_stats: Dictionary) -> voi
 				pve_rematch_requested.emit(captured_diff)
 			))
 
+		if bool(match_snapshot.get("has_critical_miss", false)):
+			_mres_btn_row.add_child(_make_accent_button("重打关键失误杆", Color(0.56, 0.38, 0.12), func() -> void:
+				retry_critical_miss_requested.emit()
+			))
+
 		_mres_btn_row.add_child(_make_std_button("返回主菜单", func() -> void:
 			back_to_main_menu_requested.emit()
 		))
 
 	if _match_result_view != null:
 		_match_result_view.visible = true
+
+
+func show_frame_result_modal(info: Dictionary) -> void:
+	hide_all()
+	var player_won := bool(info.get("player_won", false))
+	if info.has("winner_side"):
+		player_won = (int(info.get("winner_side", -1)) == MatchMode.Side.PLAYER)
+	var win_reason := str(info.get("win_reason", info.get("reason", "")))
+	var p_frames := int(info.get("player_frames", 0))
+	var a_frames := int(info.get("ai_frames", 0))
+	var race_to := maxi(1, int(info.get("race_to", 2)))
+	var next_frame_num := int(info.get("next_frame", p_frames + a_frames + 1))
+	var opp_name := str(info.get("opponent_name", "对手")).strip_edges()
+	if opp_name.is_empty():
+		opp_name = "对手"
+	var next_breaker := str(info.get("next_breaker_name", "")).strip_edges()
+	if next_breaker.is_empty():
+		var nb_side := int(info.get("next_breaker_side", 0))
+		next_breaker = "你" if nb_side == MatchMode.Side.PLAYER else opp_name
+
+	if _fres_title_lbl != null:
+		_fres_title_lbl.text = "◆ 本局拿下！" if player_won else "对手赢下本局"
+		_fres_title_lbl.add_theme_color_override("font_color", Color(0.32, 0.96, 0.68) if player_won else Color(1.0, 0.72, 0.34))
+	if _fres_score_lbl != null:
+		_fres_score_lbl.text = "你  %d : %d  %s（抢 %d 局）" % [p_frames, a_frames, opp_name, race_to]
+	if _fres_reason_lbl != null:
+		_fres_reason_lbl.text = win_reason
+		_fres_reason_lbl.visible = not win_reason.is_empty()
+
+	var badge_txt := str(info.get("clear_badge", "")).strip_edges()
+	if badge_txt.is_empty():
+		if bool(info.get("is_break_and_run", false)):
+			badge_txt = "★ 炸清！"
+		elif bool(info.get("is_run_out", false)):
+			badge_txt = "★ 接清！"
+	if _fres_badge_lbl != null:
+		_fres_badge_lbl.text = badge_txt
+		_fres_badge_lbl.visible = not badge_txt.is_empty()
+
+	if _fres_next_lbl != null:
+		_fres_next_lbl.text = "第 %d 局将由 %s 开球" % [next_frame_num, next_breaker]
+	if _fres_next_btn != null:
+		_fres_next_btn.text = "▶ 进入第 %d 局" % next_frame_num
+	if _fres_retry_miss_btn != null:
+		var has_miss := bool(info.get("has_critical_miss", false))
+		_fres_retry_miss_btn.disabled = not has_miss
+		_fres_retry_miss_btn.add_theme_color_override("font_color", Color(0.98, 0.94, 0.80) if has_miss else Color(0.50, 0.56, 0.62))
+
+	if _frame_result_view != null:
+		_frame_result_view.visible = true
+
+
+func _populate_mres_extras(match_snapshot: Dictionary) -> void:
+	if _mres_extra_box == null:
+		return
+	for ch in _mres_extra_box.get_children():
+		_mres_extra_box.remove_child(ch)
+		ch.queue_free()
+
+	var items: Array[String] = []
+	if match_snapshot.has("pot_rate") or match_snapshot.has("player_pot_rate"):
+		var pr := float(match_snapshot.get("pot_rate", match_snapshot.get("player_pot_rate", 0.0)))
+		items.append("进球杆 %.1f%%" % (pr * 100.0 if pr <= 1.0 else pr))
+	if match_snapshot.has("max_run") or match_snapshot.has("player_max_run"):
+		var mr := int(match_snapshot.get("max_run", match_snapshot.get("player_max_run", 0)))
+		items.append("最高连杆 %d" % mr)
+	var badge := str(match_snapshot.get("clear_badge", "")).strip_edges()
+	if badge.is_empty():
+		if bool(match_snapshot.get("is_break_and_run", false)):
+			badge = "★ 炸清"
+		elif bool(match_snapshot.get("is_run_out", false)):
+			badge = "★ 接清"
+	if not badge.is_empty():
+		items.append(badge)
+
+	if not items.is_empty():
+		var hl_lbl := _make_label(" · ".join(items), 13, Color(0.76, 0.94, 1.0))
+		hl_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+		_mres_extra_box.add_child(hl_lbl)
+
+	var rank_up := str(match_snapshot.get("rank_up_text", "")).strip_edges()
+	if rank_up.is_empty() and not str(match_snapshot.get("promoted_rank_name", "")).strip_edges().is_empty():
+		rank_up = "★ 段位晋升：%s" % str(match_snapshot.get("promoted_rank_name", ""))
+	if not rank_up.is_empty():
+		var rp := _make_glass_panel(Color(0.22, 0.16, 0.04, 0.94), Color(1.0, 0.82, 0.30, 0.85), 8, 6)
+		var r_lbl := _make_label(rank_up, 13, Color(1.0, 0.90, 0.44))
+		r_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+		rp.add_child(r_lbl)
+		_mres_extra_box.add_child(rp)
+
+	_mres_extra_box.visible = (_mres_extra_box.get_child_count() > 0)
 
 
 func show_pvp_match_result(
@@ -429,6 +581,8 @@ func show_pvp_match_result(
 	if _mres_reason_lbl != null:
 		_mres_reason_lbl.text = win_reason
 		_mres_reason_lbl.add_theme_color_override("font_color", Color(0.92, 0.97, 0.94) if local_won else Color(1.0, 0.86, 0.72))
+
+	_populate_mres_extras(match_snapshot)
 
 	var is_local_p0 := (local_side == 0)
 	if _mres_player_summary_lbl != null:
@@ -522,6 +676,36 @@ func _build_main_menu() -> void:
 	scrim.mouse_filter = Control.MOUSE_FILTER_STOP
 	_main_menu_view.add_child(scrim)
 
+	# Compact top-right profile rank badge button.
+	_profile_btn = _make_accent_button("◆ L1 初入球房", Color(0.10, 0.16, 0.24), func() -> void:
+		open_profile_requested.emit()
+	)
+	_profile_btn.name = "MainMenuProfileBtn"
+	_profile_btn.anchor_left = 1.0
+	_profile_btn.anchor_right = 1.0
+	_profile_btn.anchor_top = 0.0
+	_profile_btn.anchor_bottom = 0.0
+	_profile_btn.offset_left = -202
+	_profile_btn.offset_right = -24
+	_profile_btn.offset_top = 18
+	_profile_btn.offset_bottom = 54
+	var pb_st := StyleBoxFlat.new()
+	pb_st.bg_color = Color(0.068, 0.098, 0.138, 0.90)
+	pb_st.border_color = Color(0.96, 0.78, 0.30, 0.72)
+	pb_st.set_border_width_all(1)
+	pb_st.set_corner_radius_all(18)
+	pb_st.content_margin_left = 14
+	pb_st.content_margin_right = 14
+	pb_st.content_margin_top = 6
+	pb_st.content_margin_bottom = 6
+	_profile_btn.add_theme_stylebox_override("normal", pb_st)
+	var pb_hv := pb_st.duplicate() as StyleBoxFlat
+	pb_hv.bg_color = pb_st.bg_color.lightened(0.12)
+	_profile_btn.add_theme_stylebox_override("hover", pb_hv)
+	_profile_btn.add_theme_stylebox_override("pressed", pb_hv)
+	_profile_btn.add_theme_color_override("font_color", Color(1.0, 0.90, 0.56))
+	_main_menu_view.add_child(_profile_btn)
+
 	var center := CenterContainer.new()
 	center.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	center.mouse_filter = Control.MOUSE_FILTER_IGNORE
@@ -594,46 +778,61 @@ func _build_main_menu() -> void:
 	btn_ch.custom_minimum_size = Vector2(0, 42)
 	ch_v.add_child(btn_ch)
 
-	# Card 2: PVE Coach Match.
+	# Card 2: Tour Challenge & PVE AI Match (keeps quick 3-tier buttons intact).
 	var card_pve := _make_glass_panel(Color(0.068, 0.060, 0.044, 0.92), Color(0.98, 0.78, 0.28, 0.85), 14, 15)
 	var pve_style := card_pve.get_theme_stylebox("panel") as StyleBoxFlat
 	if pve_style != null:
 		pve_style.set_border_width_all(2)
-	card_pve.custom_minimum_size = Vector2(280, 254)
+	card_pve.custom_minimum_size = Vector2(280, 274)
 	_main_menu_cards.append(card_pve)
 	cards_row.add_child(card_pve)
 	var pve_v := VBoxContainer.new()
 	pve_v.add_theme_constant_override("separation", 6)
 	card_pve.add_child(pve_v)
-	pve_v.add_child(_make_label("◆ 陪练小妹对战", 19, Color(1.0, 0.92, 0.62)))
-	var pve_desc := _make_label("标准中式八球双人对局 · 三档物理 AI\n自动分色 · 自由球 · 小妹亲自上台执杆", 13, Color(0.90, 0.86, 0.76))
+	pve_v.add_child(_make_label("◆ 球房踢馆 & AI 对战", 18, Color(1.0, 0.92, 0.62)))
+	var pve_desc := _make_label("5 站球房巡回挑战 · 自定义场地抢局", 12, Color(0.90, 0.86, 0.76))
 	pve_desc.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	pve_v.add_child(pve_desc)
-	_hero_pve_stats_lbl = _make_label("对战战绩：0 胜 · 0 负", 14, Color(1.0, 0.82, 0.34))
+	_hero_tour_progress_lbl = _make_label("踢馆进度 0 / 5 站", 13, Color(0.46, 0.96, 0.78))
+	pve_v.add_child(_hero_tour_progress_lbl)
+	_hero_pve_stats_lbl = _make_label("对战战绩：0 胜 · 0 负", 13, Color(1.0, 0.82, 0.34))
 	pve_v.add_child(_hero_pve_stats_lbl)
-	var pve_btns := VBoxContainer.new()
-	pve_btns.add_theme_constant_override("separation", 5)
-	pve_v.add_child(pve_btns)
+	var btn_tour := _make_accent_button("▶ 球房踢馆", Color(0.72, 0.48, 0.12), func() -> void:
+		open_tour_select_requested.emit()
+	)
+	btn_tour.custom_minimum_size = Vector2(0, 38)
+	pve_v.add_child(btn_tour)
+	var spacer_pve := Control.new()
+	spacer_pve.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	pve_v.add_child(spacer_pve)
+	pve_v.add_child(_make_label("快速对战：", 11, Color(0.84, 0.80, 0.70)))
+	var pve_quick_row := HBoxContainer.new()
+	pve_quick_row.add_theme_constant_override("separation", 6)
+	pve_v.add_child(pve_quick_row)
 	var diff_defs := [
-		["easy", "● 轻松 · 周末陪练", Color(0.14, 0.48, 0.34)],
-		["medium", "◆ 进阶 · 球房高手", Color(0.66, 0.44, 0.12)],
-		["hard", "★ 大师 · 职业赛级", Color(0.58, 0.20, 0.22)],
+		["easy", "轻松", Color(0.14, 0.48, 0.34)],
+		["medium", "进阶", Color(0.66, 0.44, 0.12)],
+		["hard", "大师", Color(0.58, 0.20, 0.22)],
 	]
 	for dd in diff_defs:
 		var d_key: String = dd[0]
 		var d_btn := _make_accent_button(dd[1], dd[2], func() -> void:
 			enter_pve_match_requested.emit(d_key)
 		)
-		d_btn.custom_minimum_size = Vector2(0, 32)
+		d_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		d_btn.custom_minimum_size = Vector2(0, 30)
+		d_btn.add_theme_font_size_override("font_size", 13)
 		var d_st := d_btn.get_theme_stylebox("normal") as StyleBoxFlat
 		if d_st != null:
+			d_st.content_margin_left = 6
+			d_st.content_margin_right = 6
 			d_st.content_margin_top = 4
 			d_st.content_margin_bottom = 4
 			var d_hv := d_st.duplicate() as StyleBoxFlat
 			d_hv.bg_color = (dd[2] as Color).lightened(0.12)
 			d_btn.add_theme_stylebox_override("hover", d_hv)
 			d_btn.add_theme_stylebox_override("pressed", d_hv)
-		pve_btns.add_child(d_btn)
+		pve_quick_row.add_child(d_btn)
 
 	# Card 3: LAN PVP Match.
 	var card_pvp := _make_glass_panel(Color(0.042, 0.082, 0.126, 0.92), Color(0.26, 0.86, 1.0, 0.85), 14, 16)
@@ -1172,6 +1371,11 @@ func _build_match_result_modal() -> void:
 	_mres_ai_summary_lbl = _make_label("", 14, Color(0.96, 0.93, 0.88))
 	a_v.add_child(_mres_ai_summary_lbl)
 
+	_mres_extra_box = VBoxContainer.new()
+	_mres_extra_box.add_theme_constant_override("separation", 6)
+	_mres_extra_box.visible = false
+	vbox.add_child(_mres_extra_box)
+
 	_mres_record_lbl = _make_label("本难度战绩：0 胜 · 0 负", 15, Color(1.0, 0.84, 0.30))
 	_mres_record_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	vbox.add_child(_mres_record_lbl)
@@ -1183,6 +1387,84 @@ func _build_match_result_modal() -> void:
 	_mres_btn_row.alignment = BoxContainer.ALIGNMENT_CENTER
 	_mres_btn_row.add_theme_constant_override("separation", 10)
 	vbox.add_child(_mres_btn_row)
+
+
+func _build_frame_result_modal() -> void:
+	_frame_result_view = Control.new()
+	_frame_result_view.name = "FrameResultModal"
+	_frame_result_view.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	_frame_result_view.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_root.add_child(_frame_result_view)
+
+	var scrim := ColorRect.new()
+	scrim.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	scrim.color = Color(0.014, 0.024, 0.040, 0.62)
+	scrim.mouse_filter = Control.MOUSE_FILTER_STOP
+	_frame_result_view.add_child(scrim)
+
+	var center := CenterContainer.new()
+	center.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	center.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_frame_result_view.add_child(center)
+
+	var card := _make_glass_panel(Color(0.042, 0.068, 0.102, 0.96), Color(0.96, 0.78, 0.30, 0.82), 14, 24)
+	var c_st := card.get_theme_stylebox("panel") as StyleBoxFlat
+	if c_st != null:
+		c_st.set_border_width_all(2)
+	card.custom_minimum_size = Vector2(560, 0)
+	center.add_child(card)
+
+	var vbox := VBoxContainer.new()
+	vbox.add_theme_constant_override("separation", 12)
+	card.add_child(vbox)
+
+	_fres_title_lbl = _make_label("◆ 本局拿下！", 26, Color(0.32, 0.96, 0.68))
+	_fres_title_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	vbox.add_child(_fres_title_lbl)
+
+	_fres_score_lbl = _make_label("你  1 : 0  对手（抢 2 局）", 30, Color(1.0, 0.86, 0.32))
+	_fres_score_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	vbox.add_child(_fres_score_lbl)
+
+	_fres_reason_lbl = _make_label("", 14, Color(0.88, 0.95, 0.98))
+	_fres_reason_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_fres_reason_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	vbox.add_child(_fres_reason_lbl)
+
+	_fres_badge_lbl = _make_label("", 15, Color(1.0, 0.84, 0.28))
+	_fres_badge_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_fres_badge_lbl.visible = false
+	vbox.add_child(_fres_badge_lbl)
+
+	var sep := HSeparator.new()
+	vbox.add_child(sep)
+
+	_fres_next_lbl = _make_label("第 2 局将由 对手 开球", 14, Color(0.68, 0.92, 1.0))
+	_fres_next_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	vbox.add_child(_fres_next_lbl)
+
+	var btn_row := HBoxContainer.new()
+	btn_row.alignment = BoxContainer.ALIGNMENT_CENTER
+	btn_row.add_theme_constant_override("separation", 10)
+	vbox.add_child(btn_row)
+
+	_fres_next_btn = _make_accent_button("▶ 进入第 2 局", Color(0.14, 0.58, 0.42), func() -> void:
+		next_frame_requested.emit()
+	)
+	_fres_next_btn.custom_minimum_size = Vector2(156, 40)
+	btn_row.add_child(_fres_next_btn)
+
+	_fres_retry_miss_btn = _make_accent_button("重打关键失误杆", Color(0.56, 0.38, 0.12), func() -> void:
+		retry_critical_miss_requested.emit()
+	)
+	_fres_retry_miss_btn.custom_minimum_size = Vector2(152, 40)
+	btn_row.add_child(_fres_retry_miss_btn)
+
+	var exit_btn := _make_std_button("结束返回菜单", func() -> void:
+		back_to_main_menu_requested.emit()
+	)
+	exit_btn.custom_minimum_size = Vector2(126, 40)
+	btn_row.add_child(exit_btn)
 
 
 func _format_stars(stars: int) -> String:
@@ -1267,7 +1549,7 @@ func _update_responsive_layout() -> void:
 		var card_w := clampf((vp_w - 120.0) / 4.0, 232.0, 286.0)
 		for card in _main_menu_cards:
 			if card != null:
-				card.custom_minimum_size = Vector2(card_w, 254.0)
+				card.custom_minimum_size = Vector2(card_w, 274.0)
 
 
 func _create_cjk_font() -> Font:

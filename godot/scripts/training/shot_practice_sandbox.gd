@@ -33,6 +33,11 @@ func make_token() -> Dictionary:
 	}
 
 
+func invalidate_tokens() -> Dictionary:
+	generation += 1
+	return make_token()
+
+
 func is_token_valid(token: Dictionary) -> bool:
 	if token.is_empty():
 		return false
