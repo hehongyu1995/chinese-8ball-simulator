@@ -111,6 +111,9 @@ struct PhysicsConfig {
     // Cue shaft taper radii (matches cue_visual.gd defaults: 12.6 mm tip, 32.4 mm butt).
     double cue_tip_radius = 0.0063;
     double cue_butt_radius = 0.0162;
+
+    // Optional continuous grip-decay miscue model (default false for bit-identical legacy physics).
+    bool enable_miscue = false;
 };
 
 struct BallState {
@@ -141,6 +144,8 @@ struct ShotEvent {
     double impulse = 0.0;
     MotionState from_state = MotionState::Stationary;
     MotionState to_state = MotionState::Stationary;
+    bool miscued = false;
+    double grip_factor = 1.0;
 };
 
 struct FrameSample {

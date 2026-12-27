@@ -21,7 +21,8 @@ static func build(
 	base_table_spec: Dictionary,
 	base_physics_config: Dictionary,
 	profile_id_override: String = "",
-	physics_revision_override: String = ""
+	physics_revision_override: String = "",
+	enable_miscue: bool = false
 ) -> Dictionary:
 	var norm_table := table_id.strip_edges().to_lower()
 	var norm_cue := cue_id.strip_edges().to_lower()
@@ -38,7 +39,8 @@ static func build(
 		base_table_spec,
 		base_physics_config,
 		profile_id_override,
-		physics_revision_override
+		physics_revision_override,
+		enable_miscue
 	)
 
 
@@ -49,7 +51,8 @@ static func build_strict(
 	base_table_spec: Dictionary,
 	base_physics_config: Dictionary,
 	profile_id_override: String = "",
-	physics_revision_override: String = ""
+	physics_revision_override: String = "",
+	enable_miscue: bool = false
 ) -> Dictionary:
 	var rev := _resolve_revision(physics_revision_override)
 	if not EquipmentCatalog.is_valid_table_id(table_id):
@@ -66,14 +69,16 @@ static func build_strict(
 		base_table_spec,
 		base_physics_config,
 		profile_id_override,
-		rev
+		rev,
+		enable_miscue
 	)
 
 
 static func build_standard(
 	base_table_spec: Dictionary,
 	base_physics_config: Dictionary,
-	physics_revision_override: String = ""
+	physics_revision_override: String = "",
+	enable_miscue: bool = false
 ) -> Dictionary:
 	return _assemble(
 		DEFAULT_TABLE_ID,
@@ -82,7 +87,8 @@ static func build_standard(
 		base_table_spec,
 		base_physics_config,
 		"",
-		physics_revision_override
+		physics_revision_override,
+		enable_miscue
 	)
 
 
@@ -113,7 +119,8 @@ static func _assemble(
 	base_table_spec: Dictionary,
 	base_physics_config: Dictionary,
 	profile_id_override: String,
-	physics_revision_override: String
+	physics_revision_override: String,
+	enable_miscue: bool = false
 ) -> Dictionary:
 	var rev := _resolve_revision(physics_revision_override)
 	var table_profile := EquipmentCatalog.get_table(table_id)
@@ -135,6 +142,8 @@ static func _assemble(
 	var tip_phys: Dictionary = tip_profile.get("physics_overrides", {})
 	for k in tip_phys.keys():
 		merged_physics[k] = tip_phys[k]
+	if enable_miscue or merged_physics.has("enable_miscue"):
+		merged_physics["enable_miscue"] = enable_miscue
 
 	var profile_hash := compute_hash(
 		table_id,

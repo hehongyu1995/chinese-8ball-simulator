@@ -82,6 +82,7 @@ var _rank_badge_lbl: Label = null
 var _rank_sub_lbl: Label = null
 var _rank_reqs_title_lbl: Label = null
 var _rank_reqs_box: VBoxContainer = null
+var _badges_hdr_lbl: Label = null
 var _badges_grid: GridContainer = null
 var _titles_flow: HFlowContainer = null
 
@@ -158,7 +159,7 @@ static func get_all_static_ui_strings() -> Array[String]:
 		"晋级下一段位条件（满足任一即可）",
 		"当前段位状态",
 		"★ 已达最高球房段位，荣耀封顶",
-		"◆ 荣誉徽章 (6)",
+		"◆ 荣誉徽章 (7)",
 		"◆ 已解锁称号（用于局域网名片，点击佩戴）",
 		"已佩戴",
 		"已获得",
@@ -377,8 +378,9 @@ func _build_rank_page(parent: Control) -> void:
 	_rank_reqs_box.add_theme_constant_override("separation", 4)
 	req_col.add_child(_rank_reqs_box)
 
-	# 6 Honor Badges
-	v.add_child(_make_label("◆ 荣誉徽章 (6)", 15, GOLD_ACCENT))
+	# Honor Badges (dynamic count)
+	_badges_hdr_lbl = _make_label("◆ 荣誉徽章 (6)", 15, GOLD_ACCENT)
+	v.add_child(_badges_hdr_lbl)
 	_badges_grid = GridContainer.new()
 	_badges_grid.columns = 3
 	_badges_grid.size_flags_horizontal = Control.SIZE_EXPAND_FILL
@@ -581,6 +583,9 @@ func _rebuild_badges() -> void:
 			{"name": "神球猎手", "unlocked": disc_cnt >= 6, "hint": "点亮 6 类神球图鉴"},
 			{"name": "球房传说", "unlocked": tour_c >= 5, "hint": "球房踢馆全通 5 站"},
 		]
+
+	if _badges_hdr_lbl != null:
+		_badges_hdr_lbl.text = "◆ 荣誉徽章 (%d)" % badges.size()
 
 	for b_var in badges:
 		if not (b_var is Dictionary):

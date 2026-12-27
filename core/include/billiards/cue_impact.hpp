@@ -17,6 +17,8 @@ struct CueTipResolution {
     double requested_norm = 0.0;
     bool exceeded_limit = false;
     double excess_ratio = 0.0;
+    bool miscued = false;
+    double grip_factor = 1.0;
 };
 
 struct CueStrikeResult {
@@ -27,6 +29,9 @@ struct CueStrikeResult {
     double clamped_tip_x = 0.0;
     double clamped_tip_y = 0.0;
     double clamped_elevation_deg = 0.0;
+    bool miscued = false;
+    double grip_factor = 1.0;
+    double requested_tip_norm = 0.0;
 };
 
 enum class CueBlockerType {

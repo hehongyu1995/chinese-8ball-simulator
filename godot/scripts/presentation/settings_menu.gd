@@ -7,13 +7,216 @@ extends CanvasLayer
 signal settings_changed()
 signal closed()
 signal next_music_requested()
+signal stroke_mode_changed(mode: String)
+signal miscue_enabled_changed(enabled: bool)
+signal thumb_arc_left_hand_changed(left_hand: bool)
+signal thumb_arc_calibrated(profile: Dictionary)
+signal thumb_arc_reset_requested()
+signal dramatic_cam_mode_changed(mode: String)
 
 const TAB_TITLES: Array[String] = [
 	"显示与抗锯齿",
 	"光影与后期",
 	"材质与特效",
 	"音频设置",
+	"手感与操控",
 ]
+
+
+# ---------------------------------------------------------------------------
+# Built-in 3-Pull Natural Thumb Arc Calibration Pad (touch + mouse)
+# ---------------------------------------------------------------------------
+class ThumbArcCalibrationPad extends Control:
+	signal pull_finished(samples: Array, travel_px: float)
+
+	const TRACK_TRAVEL_PX := 180.0
+
+	var ui_font: Font = null
+	var _dragging: bool = false
+	var _touch_index: int = -1
+	var _origin: Vector2 = Vector2.ZERO
+	var _live_samples: Array[Dictionary] = []
+	var _past_trails: Array[Array] = []
+	var _baseline_knots: Array[float] = []
+	var _show_baseline: bool = false
+
+	func _init() -> void:
+		custom_minimum_size = Vector2(220, 240)
+		mouse_filter = Control.MOUSE_FILTER_STOP
+		focus_mode = Control.FOCUS_NONE
+
+	func clear_trails() -> void:
+		_past_trails.clear()
+		_live_samples.clear()
+		_baseline_knots.clear()
+		_show_baseline = false
+		_dragging = false
+		_touch_index = -1
+		queue_redraw()
+
+	func add_completed_trail(samples: Array) -> void:
+		if samples.size() >= 2:
+			_past_trails.append(samples.duplicate(true))
+		if _past_trails.size() > 3:
+			_past_trails.pop_front()
+		queue_redraw()
+
+	func set_fitted_baseline(knots: Array) -> void:
+		_baseline_knots.clear()
+		for k in knots:
+			_baseline_knots.append(float(k))
+		_show_baseline = (_baseline_knots.size() >= 5)
+		queue_redraw()
+
+	func _input(event: InputEvent) -> void:
+		if not is_visible_in_tree():
+			return
+		if event is InputEventScreenTouch:
+			var st := event as InputEventScreenTouch
+			var local_pos := get_global_transform_with_canvas().affine_inverse() * st.position
+			if st.pressed:
+				if _touch_index == -1 and Rect2(Vector2.ZERO, size).has_point(local_pos):
+					_touch_index = st.index
+					_begin_pull(local_pos)
+					get_viewport().set_input_as_handled()
+			elif st.index == _touch_index:
+				_end_pull()
+				_touch_index = -1
+				get_viewport().set_input_as_handled()
+		elif event is InputEventScreenDrag:
+			var sd := event as InputEventScreenDrag
+			if sd.index == _touch_index and _dragging:
+				var local_pos := get_global_transform_with_canvas().affine_inverse() * sd.position
+				_record_pull_pos(local_pos)
+				get_viewport().set_input_as_handled()
+
+	func _gui_input(event: InputEvent) -> void:
+		if event is InputEventMouseButton:
+			var mb := event as InputEventMouseButton
+			if mb.device == InputEvent.DEVICE_ID_EMULATION or _touch_index != -1:
+				accept_event()
+				return
+			if mb.button_index == MOUSE_BUTTON_LEFT:
+				if mb.pressed:
+					_begin_pull(mb.position)
+				elif _dragging:
+					_end_pull()
+				accept_event()
+		elif event is InputEventMouseMotion:
+			var mm := event as InputEventMouseMotion
+			if mm.device == InputEvent.DEVICE_ID_EMULATION or _touch_index != -1:
+				accept_event()
+				return
+			if _dragging:
+				_record_pull_pos(mm.position)
+				accept_event()
+
+	func _begin_pull(pos: Vector2) -> void:
+		_dragging = true
+		_origin = pos
+		_live_samples.clear()
+		_live_samples.append({"pos": pos, "t": Time.get_ticks_msec()})
+		queue_redraw()
+
+	func _record_pull_pos(pos: Vector2) -> void:
+		_live_samples.append({"pos": pos, "t": Time.get_ticks_msec()})
+		if _live_samples.size() > 256:
+			_live_samples.pop_front()
+		queue_redraw()
+
+	func _end_pull() -> void:
+		if not _dragging:
+			return
+		_dragging = false
+		var captured := _live_samples.duplicate(true)
+		_live_samples.clear()
+		queue_redraw()
+		pull_finished.emit(captured, TRACK_TRAVEL_PX)
+
+	func _draw() -> void:
+		var rect := Rect2(Vector2.ZERO, size)
+		var bg := StyleBoxFlat.new()
+		bg.bg_color = Color(0.024, 0.040, 0.064, 0.96)
+		bg.border_color = Color(0.32, 0.86, 0.98, 0.84) if _dragging else Color(0.28, 0.56, 0.72, 0.56)
+		bg.set_border_width_all(2 if _dragging else 1)
+		bg.set_corner_radius_all(12)
+		draw_style_box(bg, rect)
+
+		var cx := size.x * 0.5
+		var top_y := 30.0
+		var bot_y := top_y + TRACK_TRAVEL_PX
+
+		# Center straight reference dashed line.
+		var y := top_y
+		while y < bot_y:
+			var y2 := minf(y + 8.0, bot_y)
+			draw_line(Vector2(cx, y), Vector2(cx, y2), Color(0.56, 0.74, 0.86, 0.34), 1.4, true)
+			y += 14.0
+
+		# Start & end horizontal guide ticks.
+		draw_line(Vector2(cx - 28.0, top_y), Vector2(cx + 28.0, top_y), Color(0.34, 0.92, 0.76, 0.55), 1.6, true)
+		draw_line(Vector2(cx - 28.0, bot_y), Vector2(cx + 28.0, bot_y), Color(0.96, 0.76, 0.28, 0.55), 1.6, true)
+
+		# Past completed trails in muted emerald/amber.
+		var past_cols: Array[Color] = [
+			Color(0.34, 0.92, 0.74, 0.52),
+			Color(0.46, 0.84, 1.0, 0.56),
+			Color(1.0, 0.84, 0.38, 0.62),
+		]
+		for ti in range(_past_trails.size()):
+			var trail: Array = _past_trails[ti]
+			_draw_sample_polyline(trail, top_y, cx, past_cols[ti % past_cols.size()], 2.2)
+
+		# Fitted natural arc curve in bright gold when 3/3 completed.
+		if _show_baseline and _baseline_knots.size() >= 5:
+			var bpts := PackedVector2Array()
+			for i in range(21):
+				var s := float(i) / 20.0
+				var pos_f := s * 4.0
+				var idx := mini(int(floor(pos_f)), 3)
+				var frac := clampf(pos_f - float(idx), 0.0, 1.0)
+				var x_norm := lerpf(_baseline_knots[idx], _baseline_knots[idx + 1], frac)
+				bpts.append(Vector2(cx + x_norm * TRACK_TRAVEL_PX, top_y + s * TRACK_TRAVEL_PX))
+			draw_polyline(bpts, Color(1.0, 0.84, 0.26, 0.96), 3.2, true)
+
+		# Active live pull trail in vivid cyan.
+		if _live_samples.size() >= 2:
+			_draw_sample_polyline(_live_samples, top_y, cx, Color(0.32, 0.94, 1.0, 0.95), 2.8)
+
+		if ui_font != null:
+			var hint := "松手记录" if _dragging else "在此处向下拉"
+			var hsz := ui_font.get_string_size(hint, HORIZONTAL_ALIGNMENT_LEFT, -1, 12)
+			draw_string(ui_font, Vector2(cx - hsz.x * 0.5, 20.0), hint, HORIZONTAL_ALIGNMENT_LEFT, -1, 12, Color(0.76, 0.90, 0.98, 0.88))
+
+	func _draw_sample_polyline(samples: Array, top_y: float, cx: float, col: Color, width: float) -> void:
+		if samples.size() < 2:
+			return
+		var pts := PackedVector2Array()
+		var origin_set := false
+		var p0 := Vector2.ZERO
+		for item in samples:
+			if item is Vector2:
+				var v := item as Vector2
+				if not origin_set:
+					p0 = v
+					origin_set = true
+				var d := v - p0
+				pts.append(Vector2(cx + d.x, clampf(top_y + d.y, top_y, top_y + TRACK_TRAVEL_PX)))
+			elif item is Dictionary:
+				var d_dict := item as Dictionary
+				if d_dict.has("pos") and d_dict["pos"] is Vector2:
+					var v := d_dict["pos"] as Vector2
+					if not origin_set:
+						p0 = v
+						origin_set = true
+					var d := v - p0
+					pts.append(Vector2(cx + d.x, clampf(top_y + d.y, top_y, top_y + TRACK_TRAVEL_PX)))
+				elif d_dict.has("s") and d_dict.has("lat"):
+					var s := clampf(float(d_dict["s"]), 0.0, 1.0)
+					var lat := float(d_dict["lat"])
+					pts.append(Vector2(cx + lat * TRACK_TRAVEL_PX, top_y + s * TRACK_TRAVEL_PX))
+		if pts.size() >= 2:
+			draw_polyline(pts, col, width, true)
 
 var _ui_font: Font = null
 var _root: Control = null
@@ -33,6 +236,21 @@ var _option_groups: Dictionary = {}
 # Audio sliders: setting_key -> {slider: HSlider, label: Label}
 var _slider_groups: Dictionary = {}
 var _music_track_lbl: Label = null
+
+# Feel, Stroke Calibration & Dramatic Camera state (Tab 4; never mutates graphics preset)
+var _stroke_mode: String = "classic"
+var _miscue_enabled: bool = false
+var _thumb_left_hand: bool = false
+var _thumb_profile: Dictionary = {}
+var _dramatic_cam_mode: String = "subtle"
+var _feel_option_groups: Dictionary = {} # key -> Array[{button: Button, value: Variant}]
+var _thumb_status_lbl: Label = null
+var _thumb_left_btn: Button = null
+var _thumb_cal_overlay: Control = null
+var _thumb_cal_guide_lbl: Label = null
+var _thumb_cal_feedback_lbl: Label = null
+var _thumb_cal_pad: ThumbArcCalibrationPad = null
+var _thumb_calibrator: StrokeCalibrator = StrokeCalibrator.new()
 
 
 func _init() -> void:
@@ -72,6 +290,13 @@ func open(settings: GraphicsSettings) -> void:
 	_settings = settings
 	if _root == null:
 		return
+	if _settings != null:
+		_stroke_mode = _settings.stroke_mode
+		_miscue_enabled = _settings.miscue_enabled
+		_thumb_left_hand = _settings.thumb_arc_left_hand
+		_thumb_profile = _settings.thumb_arc_profile.duplicate(true)
+		_thumb_calibrator.import_profile(_thumb_profile)
+		_thumb_calibrator.set_left_hand_mirror(_thumb_left_hand)
 	_update_responsive_layout()
 	_root.visible = true
 	select_tab(_active_tab)
@@ -81,10 +306,94 @@ func open(settings: GraphicsSettings) -> void:
 func close(save: bool = true) -> void:
 	if _root == null or not _root.visible:
 		return
+	close_thumb_calibration()
 	if save and _settings != null:
 		_settings.save_settings()
 	_root.visible = false
 	closed.emit()
+
+
+func sync_stroke_and_feel_settings(
+	stroke_mode: String,
+	miscue_enabled: bool,
+	thumb_profile: Dictionary,
+	left_hand: bool,
+	dramatic_mode: String = "subtle"
+) -> void:
+	_stroke_mode = stroke_mode if StrokeCalibrator.is_valid_mode(stroke_mode) else "classic"
+	_miscue_enabled = miscue_enabled
+	_thumb_left_hand = left_hand
+	_thumb_profile = StrokeCalibrator.sanitize_profile_dict(thumb_profile) if not thumb_profile.is_empty() else {}
+	var dm := dramatic_mode.strip_edges().to_lower()
+	_dramatic_cam_mode = dm if dm in ["off", "subtle", "cinematic"] else "subtle"
+	_thumb_calibrator.import_profile(_thumb_profile)
+	_thumb_calibrator.set_left_hand_mirror(_thumb_left_hand)
+	_refresh_feel_ui()
+
+
+func open_thumb_calibration() -> void:
+	if _thumb_cal_overlay == null:
+		return
+	_thumb_calibrator.set_left_hand_mirror(_thumb_left_hand)
+	_thumb_calibrator.start_calibration()
+	if _thumb_cal_pad != null:
+		_thumb_cal_pad.clear_trails()
+	_update_thumb_cal_labels(0, "自然下拉并松手即可记录轨迹", Color(0.76, 0.88, 0.96))
+	_thumb_cal_overlay.visible = true
+
+
+func close_thumb_calibration() -> void:
+	if _thumb_cal_overlay != null:
+		_thumb_cal_overlay.visible = false
+
+
+func is_thumb_calibration_open() -> bool:
+	return _thumb_cal_overlay != null and _thumb_cal_overlay.visible
+
+
+func get_thumb_calibrator() -> StrokeCalibrator:
+	return _thumb_calibrator
+
+
+func record_calibration_pull_samples(raw_samples: Array, travel_px: float = 180.0) -> Dictionary:
+	return _handle_thumb_calibration_pull(raw_samples, travel_px)
+
+
+static func get_all_static_ui_strings() -> Array[String]:
+	return [
+		"显示与抗锯齿",
+		"光影与后期",
+		"材质与特效",
+		"音频设置",
+		"手感与操控",
+		"出杆手感",
+		"经典直杆为标准直出，拟真直拉根据拉杆直线度微幅影响出杆偏航角",
+		"经典直杆",
+		"拟真直拉",
+		"连续滑杆物理",
+		"开启后允许击点超出皮头抓球极限，强塞重打将产生滑杆偏移",
+		"关闭",
+		"开启（超极限易滑杆）",
+		"拇指自然弧线",
+		"未校准 · 默认死区",
+		"已校准 · 3 次自然拉杆",
+		"左手镜像",
+		"▶ 校准弧线",
+		"重置",
+		"精彩戏剧慢镜",
+		"在进球关键时刻自动切换节奏感慢镜（绝不提前剧透进球结果）",
+		"实战轻缓",
+		"大片慢镜",
+		"◆ 拇指自然弧线校准",
+		"请按平时握机姿势，在下方拉杆区自然下拉并松手 3 次（0 / 3）",
+		"自然下拉并松手即可记录轨迹",
+		"拉动距离过短，请再自然下拉一次",
+		"✓ 个人拇指弧线已学习并保存",
+		"重新校准",
+		"完成并关闭",
+		"在此处向下拉",
+		"松手记录",
+	]
 
 
 func select_tab(tab_idx: int) -> void:
@@ -139,7 +448,117 @@ func refresh_from_settings() -> void:
 		sl.value = val * 100.0
 		lbl.text = "%d%%" % int(round(val * 100.0))
 
+	_refresh_feel_ui()
 	_updating_ui = false
+
+
+func _refresh_feel_ui() -> void:
+	var val_map := {
+		"stroke_mode": _stroke_mode,
+		"miscue_enabled": _miscue_enabled,
+		"dramatic_cam_mode": _dramatic_cam_mode,
+	}
+	for fkey in _feel_option_groups.keys():
+		var cur_val: Variant = val_map.get(fkey, null)
+		var items: Array = _feel_option_groups[fkey]
+		for item in items:
+			var b: Button = item["button"]
+			var v: Variant = item["value"]
+			_style_pill_button(b, v == cur_val, false)
+
+	if _thumb_status_lbl != null:
+		var is_cal := bool(_thumb_profile.get("calibrated", false))
+		_thumb_status_lbl.text = "已校准 · 3 次自然拉杆" if is_cal else "未校准 · 默认死区"
+		_thumb_status_lbl.add_theme_color_override("font_color", Color(0.42, 0.96, 0.78) if is_cal else Color(0.68, 0.78, 0.88))
+
+	if _thumb_left_btn != null:
+		_style_pill_button(_thumb_left_btn, _thumb_left_hand, false)
+
+
+func _on_feel_option_selected(fkey: String, value: Variant) -> void:
+	match fkey:
+		"stroke_mode":
+			var sm := str(value)
+			_stroke_mode = sm
+			if _settings != null:
+				_settings.set_value("stroke_mode", sm)
+			_refresh_feel_ui()
+			stroke_mode_changed.emit(sm)
+		"miscue_enabled":
+			var en := bool(value)
+			_miscue_enabled = en
+			if _settings != null:
+				_settings.set_value("miscue_enabled", en)
+			_refresh_feel_ui()
+			miscue_enabled_changed.emit(en)
+		"dramatic_cam_mode":
+			var dm := str(value)
+			_dramatic_cam_mode = dm
+			_refresh_feel_ui()
+			dramatic_cam_mode_changed.emit(dm)
+
+
+func _on_toggle_thumb_left_hand() -> void:
+	_thumb_left_hand = not _thumb_left_hand
+	_thumb_calibrator.set_left_hand_mirror(_thumb_left_hand)
+	if not _thumb_profile.is_empty():
+		_thumb_profile["left_hand_mirror"] = _thumb_left_hand
+	if _settings != null:
+		_settings.set_value("thumb_arc_left_hand", _thumb_left_hand)
+	_refresh_feel_ui()
+	thumb_arc_left_hand_changed.emit(_thumb_left_hand)
+
+
+func _on_reset_thumb_calibration() -> void:
+	_thumb_calibrator.reset_calibration()
+	_thumb_profile = {}
+	if _settings != null:
+		_settings.set_value("thumb_arc_profile", {})
+	if _thumb_cal_pad != null:
+		_thumb_cal_pad.clear_trails()
+	_refresh_feel_ui()
+	thumb_arc_reset_requested.emit()
+
+
+func _handle_thumb_calibration_pull(raw_samples: Array, travel_px: float) -> Dictionary:
+	if not _thumb_calibrator.is_calibrating():
+		_thumb_calibrator.start_calibration()
+	var res := _thumb_calibrator.record_calibration_pull(raw_samples, travel_px)
+	var ok := bool(res.get("ok", false))
+	var cnt := int(res.get("count", 0))
+	var completed := bool(res.get("completed", false))
+	if not ok:
+		_update_thumb_cal_labels(cnt, "拉动距离过短，请再自然下拉一次", Color(1.0, 0.56, 0.36))
+		return res
+	if _thumb_cal_pad != null:
+		_thumb_cal_pad.add_completed_trail(raw_samples)
+	if completed:
+		var prof: Dictionary = res.get("profile", _thumb_calibrator.export_profile())
+		_thumb_profile = prof.duplicate(true)
+		if _settings != null:
+			_settings.set_value("thumb_arc_profile", _thumb_profile)
+		if _thumb_cal_pad != null:
+			var knots_var: Variant = _thumb_profile.get("baseline_knots", [])
+			if knots_var is Array:
+				var display_knots: Array[float] = []
+				for k in (knots_var as Array):
+					var fv := float(k)
+					display_knots.append(-fv if _thumb_left_hand else fv)
+				_thumb_cal_pad.set_fitted_baseline(display_knots)
+		_refresh_feel_ui()
+		_update_thumb_cal_labels(cnt, "✓ 个人拇指弧线已学习并保存", Color(0.40, 0.98, 0.74))
+		thumb_arc_calibrated.emit(_thumb_profile.duplicate(true))
+	else:
+		_update_thumb_cal_labels(cnt, "已记录第 %d 次拉杆，请继续自然下拉" % cnt, Color(0.46, 0.90, 1.0))
+	return res
+
+
+func _update_thumb_cal_labels(count: int, feedback: String, col: Color) -> void:
+	if _thumb_cal_guide_lbl != null:
+		_thumb_cal_guide_lbl.text = "请按平时握机姿势，在下方拉杆区自然下拉并松手 3 次（%d / 3）" % clampi(count, 0, 3)
+	if _thumb_cal_feedback_lbl != null:
+		_thumb_cal_feedback_lbl.text = feedback
+		_thumb_cal_feedback_lbl.add_theme_color_override("font_color", col)
 
 
 func _on_option_selected(skey: String, value: Variant) -> void:
@@ -295,6 +714,7 @@ func _build_ui() -> void:
 	_tab_pages.append(_build_lighting_tab(pages_holder))
 	_tab_pages.append(_build_materials_tab(pages_holder))
 	_tab_pages.append(_build_audio_tab(pages_holder))
+	_tab_pages.append(_build_feel_tab(pages_holder))
 
 	# Footer row.
 	var footer := HBoxContainer.new()
@@ -318,6 +738,7 @@ func _build_ui() -> void:
 	footer.add_child(save_btn)
 
 	select_tab(0)
+	_build_thumb_cal_overlay()
 
 
 func _build_display_tab(parent: Control) -> Control:
@@ -471,6 +892,190 @@ func _build_audio_tab(parent: Control) -> Control:
 		["开启", true],
 	])
 	return box
+
+
+func _build_feel_tab(parent: Control) -> Control:
+	var box := _make_tab_vbox(parent, 14)
+	_add_feel_option_row(box, "出杆手感", "经典直杆为标准直出，拟真直拉根据拉杆直线度微幅影响出杆偏航角", "stroke_mode", [
+		["经典直杆", "classic"],
+		["拟真直拉", "realistic"],
+	])
+	_add_feel_option_row(box, "连续滑杆物理", "开启后允许击点超出皮头抓球极限，强塞重打将产生滑杆偏移", "miscue_enabled", [
+		["关闭", false],
+		["开启（超极限易滑杆）", true],
+	])
+	_add_thumb_arc_row(box)
+	_add_feel_option_row(box, "精彩戏剧慢镜", "在进球关键时刻自动切换节奏感慢镜（绝不提前剧透进球结果）", "dramatic_cam_mode", [
+		["关闭", "off"],
+		["实战轻缓", "subtle"],
+		["大片慢镜", "cinematic"],
+	])
+	return box
+
+
+func _add_feel_option_row(parent: VBoxContainer, title_text: String, desc_text: String, fkey: String, options: Array) -> void:
+	var row := HBoxContainer.new()
+	row.add_theme_constant_override("separation", 14)
+	row.custom_minimum_size = Vector2(0, 44)
+	parent.add_child(row)
+
+	var left := VBoxContainer.new()
+	left.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	left.alignment = BoxContainer.ALIGNMENT_CENTER
+	left.add_theme_constant_override("separation", 1)
+	row.add_child(left)
+
+	left.add_child(_make_label(title_text, 14, Color(0.95, 0.97, 1.0)))
+	var dl := _make_label(desc_text, 12, Color(0.62, 0.74, 0.84))
+	dl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	left.add_child(dl)
+
+	var btn_group := HBoxContainer.new()
+	btn_group.alignment = BoxContainer.ALIGNMENT_END
+	btn_group.add_theme_constant_override("separation", 6)
+	row.add_child(btn_group)
+
+	var entries: Array = []
+	for opt in options:
+		var lbl_str: String = opt[0]
+		var val: Variant = opt[1]
+		var b := _make_base_button(lbl_str, 13)
+		b.custom_minimum_size = Vector2(158 if lbl_str.length() >= 7 else 104, 34)
+		var captured_val: Variant = val
+		b.pressed.connect(func() -> void: _on_feel_option_selected(fkey, captured_val))
+		btn_group.add_child(b)
+		entries.append({"button": b, "value": val})
+	_feel_option_groups[fkey] = entries
+
+
+func _add_thumb_arc_row(parent: VBoxContainer) -> void:
+	var row := HBoxContainer.new()
+	row.add_theme_constant_override("separation", 14)
+	row.custom_minimum_size = Vector2(0, 50)
+	parent.add_child(row)
+
+	var left := VBoxContainer.new()
+	left.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	left.alignment = BoxContainer.ALIGNMENT_CENTER
+	left.add_theme_constant_override("separation", 2)
+	row.add_child(left)
+
+	left.add_child(_make_label("拇指自然弧线", 14, Color(0.95, 0.97, 1.0)))
+	_thumb_status_lbl = _make_label("未校准 · 默认死区", 12, Color(0.68, 0.78, 0.88))
+	left.add_child(_thumb_status_lbl)
+
+	var btn_group := HBoxContainer.new()
+	btn_group.alignment = BoxContainer.ALIGNMENT_END
+	btn_group.add_theme_constant_override("separation", 6)
+	row.add_child(btn_group)
+
+	_thumb_left_btn = _make_base_button("左手镜像", 13)
+	_thumb_left_btn.custom_minimum_size = Vector2(96, 34)
+	_style_pill_button(_thumb_left_btn, _thumb_left_hand, false)
+	_thumb_left_btn.pressed.connect(_on_toggle_thumb_left_hand)
+	btn_group.add_child(_thumb_left_btn)
+
+	var cal_btn := _make_accent_button("▶ 校准弧线", Color(0.14, 0.48, 0.62))
+	cal_btn.custom_minimum_size = Vector2(114, 34)
+	cal_btn.pressed.connect(open_thumb_calibration)
+	btn_group.add_child(cal_btn)
+
+	var rst_btn := _make_base_button("重置", 13)
+	rst_btn.custom_minimum_size = Vector2(72, 34)
+	_style_pill_button(rst_btn, false, false)
+	rst_btn.pressed.connect(_on_reset_thumb_calibration)
+	btn_group.add_child(rst_btn)
+
+
+func _build_thumb_cal_overlay() -> void:
+	_thumb_cal_overlay = Control.new()
+	_thumb_cal_overlay.name = "ThumbArcCalOverlay"
+	_thumb_cal_overlay.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	_thumb_cal_overlay.mouse_filter = Control.MOUSE_FILTER_STOP
+	_thumb_cal_overlay.visible = false
+	_root.add_child(_thumb_cal_overlay)
+
+	var scrim := ColorRect.new()
+	scrim.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	scrim.color = Color(0.010, 0.018, 0.030, 0.68)
+	scrim.mouse_filter = Control.MOUSE_FILTER_STOP
+	_thumb_cal_overlay.add_child(scrim)
+
+	var center := CenterContainer.new()
+	center.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	center.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_thumb_cal_overlay.add_child(center)
+
+	var card := PanelContainer.new()
+	card.custom_minimum_size = Vector2(460, 420)
+	card.mouse_filter = Control.MOUSE_FILTER_STOP
+	var cs := StyleBoxFlat.new()
+	cs.bg_color = Color(0.040, 0.066, 0.100, 0.98)
+	cs.border_color = Color(0.36, 0.88, 0.98, 0.82)
+	cs.set_border_width_all(2)
+	cs.set_corner_radius_all(14)
+	cs.content_margin_left = 22
+	cs.content_margin_right = 22
+	cs.content_margin_top = 18
+	cs.content_margin_bottom = 18
+	card.add_theme_stylebox_override("panel", cs)
+	center.add_child(card)
+
+	var v := VBoxContainer.new()
+	v.add_theme_constant_override("separation", 10)
+	card.add_child(v)
+
+	var title := _make_label("◆ 拇指自然弧线校准", 19, Color(0.96, 0.98, 1.0))
+	title.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	v.add_child(title)
+
+	_thumb_cal_guide_lbl = _make_label("请按平时握机姿势，在下方拉杆区自然下拉并松手 3 次（0 / 3）", 13, Color(0.84, 0.92, 0.98))
+	_thumb_cal_guide_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_thumb_cal_guide_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	v.add_child(_thumb_cal_guide_lbl)
+
+	var pad_wrap := CenterContainer.new()
+	v.add_child(pad_wrap)
+	_thumb_cal_pad = ThumbArcCalibrationPad.new()
+	_thumb_cal_pad.ui_font = _ui_font
+	_thumb_cal_pad.pull_finished.connect(func(samples: Array, travel_px: float) -> void:
+		_handle_thumb_calibration_pull(samples, travel_px)
+	)
+	pad_wrap.add_child(_thumb_cal_pad)
+
+	_thumb_cal_feedback_lbl = _make_label("自然下拉并松手即可记录轨迹", 13, Color(0.76, 0.88, 0.96))
+	_thumb_cal_feedback_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	v.add_child(_thumb_cal_feedback_lbl)
+
+	var btn_row := HBoxContainer.new()
+	btn_row.alignment = BoxContainer.ALIGNMENT_CENTER
+	btn_row.add_theme_constant_override("separation", 12)
+	v.add_child(btn_row)
+
+	var retry_btn := _make_base_button("重新校准", 14)
+	retry_btn.custom_minimum_size = Vector2(126, 36)
+	_style_pill_button(retry_btn, false, false)
+	retry_btn.pressed.connect(func() -> void:
+		_thumb_calibrator.start_calibration()
+		if _thumb_cal_pad != null:
+			_thumb_cal_pad.clear_trails()
+		_update_thumb_cal_labels(0, "自然下拉并松手即可记录轨迹", Color(0.76, 0.88, 0.96))
+	)
+	btn_row.add_child(retry_btn)
+
+	var done_btn := _make_accent_button("完成并关闭", Color(0.14, 0.56, 0.44))
+	done_btn.custom_minimum_size = Vector2(142, 36)
+	done_btn.pressed.connect(close_thumb_calibration)
+	btn_row.add_child(done_btn)
+
+
+func _unhandled_input(event: InputEvent) -> void:
+	if not is_open() or not is_thumb_calibration_open():
+		return
+	if event is InputEventKey and event.pressed and not event.echo:
+		if (event as InputEventKey).keycode == KEY_ESCAPE:
+			close_thumb_calibration()
+			get_viewport().set_input_as_handled()
 
 
 func _add_music_track_row(parent: VBoxContainer) -> void:

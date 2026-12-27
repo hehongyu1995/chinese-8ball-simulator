@@ -443,6 +443,8 @@ ShotRecord Simulator::simulate_shot(const TableState& initial_state, const ShotI
         strike_ev.impulse = strike.impulse;
         strike_ev.from_state = before_strike;
         strike_ev.to_state = balls[cue_idx].state;
+        strike_ev.miscued = strike.miscued;
+        strike_ev.grip_factor = strike.grip_factor;
         record.events.push_back(strike_ev);
         prev_states[cue_idx] = balls[cue_idx].state;
     }

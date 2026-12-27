@@ -173,9 +173,12 @@ static func build_record(
 					bridge, first_contact_ball_id, first_contact_time, obj_end_t, 12, r
 				)
 
+	var miscued := bool(shot_summary.get("miscued", false))
+	var grip_factor := clampf(float(shot_summary.get("grip_factor", 1.0)), 0.0, 1.0)
+
 	# Three causally separated signed angles (deg; + = right, - = left).
 	var exec_yaw_deg := _wrap_angle_deg(executed_yaw - intended_yaw)
-	var exec_yaw_dir := _dir_label_zh(exec_yaw_deg, 0.05)
+	var exec_yaw_dir := _dir_label_zh(exec_yaw_deg, 0.005)
 
 	var executed_dir := Vector3(cos(executed_yaw), 0.0, sin(executed_yaw))
 	var squirt_deg := NAN
@@ -231,7 +234,9 @@ static func build_record(
 
 	# Build concise factual Chinese diagnosis lines (Zero Emoji).
 	var summary_lines: Array[String] = []
-	if absf(exec_yaw_deg) < 0.05:
+	if miscued:
+		summary_lines.append("◆ 击点超出皮头抓合极限导致滑杆（抓合率 %d%%），已损失旋转与冲量，建议收回击点至安全环内或换软皮头。" % int(round(grip_factor * 100.0)))
+	if absf(exec_yaw_deg) < 0.005:
 		summary_lines.append("出杆指向：稳定（偏差 0.0°）")
 	else:
 		summary_lines.append("出杆指向：%s %.2f°（瞄准与实打夹角）" % [exec_yaw_dir, absf(exec_yaw_deg)])
@@ -282,6 +287,8 @@ static func build_record(
 		"tip_x": tip_x,
 		"tip_y": tip_y,
 		"elevation_deg": elevation_deg,
+		"miscued": miscued,
+		"grip_factor": grip_factor,
 		"has_geometric_hit": has_geo_hit,
 		"geometric_hit_ball_id": geometric_hit_ball_id,
 		"geometric_contact_dir": geometric_contact_dir,
@@ -322,7 +329,12 @@ static func build_record(
 
 
 static func verify_correction_hint(bridge: SimBridge, record: Dictionary) -> String:
-	if bridge == null or not bridge.is_ready() or record.is_empty():
+	if record.is_empty():
+		return ""
+	if bool(record.get("miscued", false)):
+		var gf_pct := int(round(clampf(float(record.get("grip_factor", 1.0)), 0.0, 1.0) * 100.0))
+		return "◆ 击点超出皮头抓合极限导致滑杆（抓合率 %d%%），已损失旋转与冲量，建议收回击点至安全环内或换软皮头。" % gf_pct
+	if bridge == null or not bridge.is_ready():
 		return ""
 	if bool(record.get("is_complex_shot", true)):
 		return ""

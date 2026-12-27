@@ -226,6 +226,9 @@ class PullPowerGauge extends Control:
 	signal bow_tick_crossed(ratio: float, pulling_back: bool)
 	signal bow_max_reached()
 	signal cancel_zone_entered()
+	signal stroke_live_updated(bias: float, quality: String)
+	signal stroke_result_ready(result: Dictionary)
+	signal stroke_cleared()
 
 	const PULL_TRAVEL_PX := 218.0
 
@@ -245,6 +248,10 @@ class PullPowerGauge extends Control:
 	var _coach_speed_mps: float = 0.0
 	var _bg_style: StyleBoxFlat = null
 	var _groove_style: StyleBoxFlat = null
+	var _stroke_calibrator: StrokeCalibrator = null
+	var _realistic_stroke_enabled: bool = false
+	var _stroke_live_bias: float = 0.0
+	var _stroke_live_quality: String = "steady"
 
 	func _init() -> void:
 		custom_minimum_size = Vector2(86, 360)
@@ -281,8 +288,20 @@ class PullPowerGauge extends Control:
 		_coach_speed_mps = clampf(speed_mps, MobileControls.POWER_MIN_MPS, MobileControls.POWER_MAX_MPS)
 		queue_redraw()
 
+	func set_stroke_calibrator(cal: StrokeCalibrator, realistic_enabled: bool) -> void:
+		_stroke_calibrator = cal
+		_realistic_stroke_enabled = realistic_enabled
+		if not realistic_enabled:
+			_stroke_live_bias = 0.0
+			_stroke_live_quality = "steady"
+		queue_redraw()
+
 	func cancel_active_drag(emit_cancel_signal: bool = true) -> void:
 		var was_dragging := is_dragging()
+		if _stroke_calibrator != null:
+			_stroke_calibrator.cancel_stroke()
+		_stroke_live_bias = 0.0
+		_stroke_live_quality = "steady"
 		active_touch_index = -1
 		_mouse_dragging = false
 		_pull_ratio = 0.0
@@ -290,6 +309,7 @@ class PullPowerGauge extends Control:
 		_last_power_notch = -1
 		_last_bow_idx = 0
 		_bow_max_fired = false
+		stroke_cleared.emit()
 		drag_visual_state_changed.emit(false, false)
 		queue_redraw()
 		if was_dragging and emit_cancel_signal:
@@ -338,6 +358,14 @@ class PullPowerGauge extends Control:
 		_power_mps = ratio_to_power(_pull_ratio)
 		_display_power_mps = _power_mps
 		_mouse_dragging = true
+		_start_pos = Vector2(size.x * 0.5, 46.0)
+		var sim_end := Vector2(_start_pos.x, _start_pos.y + _pull_ratio * PULL_TRAVEL_PX)
+		if _stroke_calibrator != null:
+			_stroke_calibrator.begin_stroke(_start_pos, maxf(80.0, PULL_TRAVEL_PX), true)
+			var info := _stroke_calibrator.record_sample(sim_end, Time.get_ticks_msec(), _in_cancel_zone)
+			_stroke_live_bias = float(info.get("live_bias", 0.0))
+			_stroke_live_quality = str(info.get("quality", "steady"))
+			stroke_live_updated.emit(_stroke_live_bias, _stroke_live_quality)
 		drag_visual_state_changed.emit(true, _in_cancel_zone)
 		drag_started.emit(MobileControls.POWER_MIN_MPS)
 		drag_changed.emit(MobileControls.POWER_MIN_MPS if _in_cancel_zone else _power_mps)
@@ -397,6 +425,11 @@ class PullPowerGauge extends Control:
 		_last_power_notch = 0
 		_last_bow_idx = 0
 		_bow_max_fired = false
+		_stroke_live_bias = 0.0
+		_stroke_live_quality = "steady"
+		if _stroke_calibrator != null:
+			_stroke_calibrator.begin_stroke(local_pos, maxf(80.0, PULL_TRAVEL_PX), true)
+		stroke_live_updated.emit(0.0, "steady")
 		drag_visual_state_changed.emit(true, true)
 		drag_started.emit(MobileControls.POWER_MIN_MPS)
 		queue_redraw()
@@ -407,12 +440,18 @@ class PullPowerGauge extends Control:
 		var swipe_left := _start_pos.x - local_pos.x
 		_pull_ratio = clampf(dy / PULL_TRAVEL_PX, 0.0, 1.0)
 		_in_cancel_zone = (_pull_ratio < MobileControls.POWER_CANCEL_PULL_THRESHOLD) or (swipe_left >= MobileControls.POWER_CANCEL_SWIPE_X)
+		if _stroke_calibrator != null:
+			var sample_info := _stroke_calibrator.record_sample(local_pos, Time.get_ticks_msec(), _in_cancel_zone)
+			_stroke_live_bias = float(sample_info.get("live_bias", 0.0))
+			_stroke_live_quality = str(sample_info.get("quality", "steady"))
+			stroke_live_updated.emit(_stroke_live_bias, _stroke_live_quality)
 		if _in_cancel_zone and not prev_cancel:
 			cancel_zone_entered.emit()
 		if _in_cancel_zone:
 			_last_power_notch = 0
 			_last_bow_idx = 0
 			_bow_max_fired = false
+			_stroke_live_bias = 0.0
 		else:
 			var new_idx := compute_bow_tick_index(_pull_ratio)
 			if new_idx != _last_bow_idx:
@@ -442,11 +481,22 @@ class PullPowerGauge extends Control:
 		_last_power_notch = -1
 		_last_bow_idx = 0
 		_bow_max_fired = false
-		drag_visual_state_changed.emit(false, false)
-		queue_redraw()
+		_stroke_live_bias = 0.0
+		_stroke_live_quality = "steady"
 		if should_cancel:
+			if _stroke_calibrator != null:
+				_stroke_calibrator.cancel_stroke()
+			stroke_cleared.emit()
+			drag_visual_state_changed.emit(false, false)
+			queue_redraw()
 			drag_cancelled.emit()
 		else:
+			var stroke_res := {}
+			if _stroke_calibrator != null:
+				stroke_res = _stroke_calibrator.finish_stroke(final_power, _realistic_stroke_enabled)
+			stroke_result_ready.emit(stroke_res)
+			drag_visual_state_changed.emit(false, false)
+			queue_redraw()
 			drag_released.emit(final_power)
 
 	func _power_color(ratio: float) -> Color:
@@ -546,6 +596,28 @@ class PullPowerGauge extends Control:
 			draw_colored_polygon(butt_pts, Color(0.18, 0.14, 0.12, 0.96))
 			# Brass joint ring.
 			draw_line(Vector2(cx - 6.4, wrap_y), Vector2(cx + 6.4, wrap_y), Color(0.96, 0.80, 0.34, 0.95), 2.2)
+
+		# Subtle in-groove lateral pull-alignment cue (realistic mode only, while dragging).
+		if _realistic_stroke_enabled and dragging and not _in_cancel_zone:
+			var ind_y := track_top + track_h * 0.5
+			var rail_half := track_w * 0.42
+			draw_rect(Rect2(track_x + 2.0, ind_y - 5.5, track_w - 4.0, 11.0), Color(0.02, 0.04, 0.06, 0.70), true)
+			draw_line(Vector2(cx - rail_half, ind_y), Vector2(cx + rail_half, ind_y), Color(0.68, 0.84, 0.92, 0.36), 1.0, true)
+			draw_line(Vector2(cx, ind_y - 5.0), Vector2(cx, ind_y + 5.0), Color(0.86, 0.95, 1.0, 0.78), 1.3, true)
+			var bias_col := Color(0.24, 0.92, 0.68, 0.94)
+			if _stroke_live_quality == "slight_drift":
+				bias_col = Color(0.98, 0.78, 0.24, 0.95)
+			elif _stroke_live_quality == "off_axis":
+				bias_col = Color(0.98, 0.36, 0.32, 0.96)
+			var bx := cx + clampf(_stroke_live_bias, -1.0, 1.0) * rail_half
+			var d_pts := PackedVector2Array([
+				Vector2(bx, ind_y - 4.5),
+				Vector2(bx + 4.5, ind_y),
+				Vector2(bx, ind_y + 4.5),
+				Vector2(bx - 4.5, ind_y),
+			])
+			draw_colored_polygon(d_pts, bias_col)
+			draw_polyline(PackedVector2Array([d_pts[0], d_pts[1], d_pts[2], d_pts[3], d_pts[0]]), Color(1.0, 1.0, 1.0, 0.82), 1.0, true)
 
 		# Top numeric readout & bottom instruction caption.
 		if ui_font != null:
@@ -916,6 +988,13 @@ var _pinch_prev_dist: float = 0.0
 var _mouse_open_dragging: bool = false
 var _mouse_orbit_dragging: bool = false
 
+# Realistic straight-pull stroke calibrator bridge state
+var _stroke_calibrator: StrokeCalibrator = null
+var _realistic_stroke_enabled: bool = false
+var _stroke_live_bias: float = 0.0
+var _stroke_live_quality: String = "steady"
+var _last_stroke_result: Dictionary = {}
+
 
 func _init() -> void:
 	layer = 6
@@ -1237,6 +1316,30 @@ func close_spin_popover() -> void:
 
 func is_spin_popover_open() -> bool:
 	return _spin_popover_overlay != null and _spin_popover_overlay.visible
+
+
+func set_stroke_calibrator(cal: StrokeCalibrator, realistic_enabled: bool) -> void:
+	_stroke_calibrator = cal
+	_realistic_stroke_enabled = realistic_enabled
+	_stroke_live_bias = 0.0
+	_stroke_live_quality = "steady"
+	_last_stroke_result.clear()
+	if _power_gauge != null:
+		_power_gauge.set_stroke_calibrator(cal, realistic_enabled)
+
+
+func consume_last_stroke_result() -> Dictionary:
+	if not _realistic_stroke_enabled or _last_stroke_result.is_empty():
+		_last_stroke_result.clear()
+		return {}
+	var out := _last_stroke_result.duplicate(true)
+	_last_stroke_result.clear()
+	return out
+
+
+func set_strike_tip_limits(max_offset: float, allow_miscue: bool) -> void:
+	if _popover_strike_pad != null:
+		_popover_strike_pad.set_tip_limits(max_offset, allow_miscue)
 
 
 func get_active_bow_pull_ratio() -> float:
@@ -1983,6 +2086,20 @@ func _build_right_shoot_cluster() -> void:
 	_power_gauge.bow_tick_crossed.connect(func(r: float, pulling_back: bool) -> void: haptic_power_bow_tick.emit(r, pulling_back))
 	_power_gauge.bow_max_reached.connect(func() -> void: haptic_power_bow_max.emit())
 	_power_gauge.cancel_zone_entered.connect(func() -> void: haptic_cancel_zone.emit())
+	_power_gauge.stroke_live_updated.connect(func(bias: float, quality: String) -> void:
+		_stroke_live_bias = bias
+		_stroke_live_quality = quality
+	)
+	_power_gauge.stroke_result_ready.connect(func(res: Dictionary) -> void:
+		_last_stroke_result = res.duplicate(true) if not res.is_empty() else {}
+	)
+	_power_gauge.stroke_cleared.connect(func() -> void:
+		_stroke_live_bias = 0.0
+		_stroke_live_quality = "steady"
+		_last_stroke_result.clear()
+	)
+	if _stroke_calibrator != null:
+		_power_gauge.set_stroke_calibrator(_stroke_calibrator, _realistic_stroke_enabled)
 	_right_shoot_box.add_child(_power_gauge)
 
 	# Floating cancel badge to the left of the power gauge while pulling.

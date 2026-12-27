@@ -1104,6 +1104,173 @@ void test_spec_config_switch_and_restore_determinism() {
           "Restored default TableSpec + PhysicsConfig matches baseline bit-identically");
 }
 
+// ---------------------------------------------------------------------------
+// Test 17: Continuous Grip-Decay Miscue Physics & JSON Contract
+// ---------------------------------------------------------------------------
+void test_continuous_grip_decay_miscue() {
+    std::cout << "\n[Test 17] Continuous Grip-Decay Miscue Physics & JSON Contract\n";
+    const TableSpec spec{};
+
+    // 17a: Default enable_miscue == false keeps bit-identical clamping even at tip_x = 0.92.
+    {
+        const PhysicsConfig cfg_off{};
+        check(!cfg_off.enable_miscue, "Default PhysicsConfig::enable_miscue is strictly false");
+
+        const ShotInput over_shot{0, 0.0, 3.6, 0.92, 0.0, 0.0};
+        const ShotInput clamped_shot{0, 0.0, 3.6, 0.80, 0.0, 0.0};
+        const CueTipResolution tip_off = resolve_cue_tip_contact(cfg_off, over_shot);
+        const CueStrikeResult strike_over = compute_cue_strike(spec, cfg_off, over_shot);
+        const CueStrikeResult strike_clamped = compute_cue_strike(spec, cfg_off, clamped_shot);
+
+        check(!tip_off.miscued && approx_eq(tip_off.grip_factor, 1.0, 1e-12) &&
+              tip_off.exceeded_limit &&
+              !strike_over.miscued && approx_eq(strike_over.grip_factor, 1.0, 1e-12) &&
+              approx_eq(strike_over.requested_tip_norm, 0.92, 1e-12),
+              "enable_miscue==false reports miscued=false, grip_factor=1.0 even at tip_x=0.92");
+        check(strike_over.impulse == strike_clamped.impulse &&
+              strike_over.squirt_angle_rad == strike_clamped.squirt_angle_rad &&
+              strike_over.linear_vel.x == strike_clamped.linear_vel.x &&
+              strike_over.linear_vel.y == strike_clamped.linear_vel.y &&
+              strike_over.linear_vel.z == strike_clamped.linear_vel.z &&
+              strike_over.angular_vel.x == strike_clamped.angular_vel.x &&
+              strike_over.angular_vel.y == strike_clamped.angular_vel.y &&
+              strike_over.angular_vel.z == strike_clamped.angular_vel.z,
+              "enable_miscue==false with tip_x=0.92 is bit-identical to clamped tip_x=0.80");
+    }
+
+    // 17b: enable_miscue == true within max_tip_offset is bit-identical to enable_miscue == false.
+    {
+        PhysicsConfig cfg_off{};
+        PhysicsConfig cfg_on{};
+        cfg_on.enable_miscue = true;
+
+        const ShotInput in_bounds{0, deg_to_rad(14.0), 4.0, 0.48, -0.64, 8.0};  // norm == 0.80
+        const CueStrikeResult s_off = compute_cue_strike(spec, cfg_off, in_bounds);
+        const CueStrikeResult s_on = compute_cue_strike(spec, cfg_on, in_bounds);
+
+        check(!s_on.miscued && approx_eq(s_on.grip_factor, 1.0, 1e-12),
+              "enable_miscue==true at exact norm==max_tip_offset has miscued=false, grip_factor=1.0");
+        check(s_on.impulse == s_off.impulse &&
+              s_on.squirt_angle_rad == s_off.squirt_angle_rad &&
+              s_on.linear_vel.x == s_off.linear_vel.x &&
+              s_on.linear_vel.y == s_off.linear_vel.y &&
+              s_on.linear_vel.z == s_off.linear_vel.z &&
+              s_on.angular_vel.x == s_off.angular_vel.x &&
+              s_on.angular_vel.y == s_off.angular_vel.y &&
+              s_on.angular_vel.z == s_off.angular_vel.z,
+              "enable_miscue==true with norm<=max_tip_offset is bit-identical to enable_miscue==false");
+    }
+
+    // 17c: Continuous monotonic grip decay across 0.80 -> 0.84 -> 0.88 -> 0.94 (no cliff jump).
+    {
+        PhysicsConfig cfg_on{};
+        cfg_on.enable_miscue = true;
+
+        // Boundary continuity check just above 0.80.
+        const CueStrikeResult s_b0 = compute_cue_strike(spec, cfg_on, ShotInput{0, 0.0, 3.5, 0.80, 0.0, 0.0});
+        const CueStrikeResult s_b1 = compute_cue_strike(spec, cfg_on, ShotInput{0, 0.0, 3.5, 0.8002, 0.0, 0.0});
+        check(s_b1.miscued &&
+              std::abs(s_b1.grip_factor - 1.0) < 1e-4 &&
+              std::abs(s_b1.impulse - s_b0.impulse) / s_b0.impulse < 1e-4 &&
+              std::abs(s_b1.angular_vel.length() - s_b0.angular_vel.length()) / s_b0.angular_vel.length() < 1e-4,
+              "No cliff discontinuity across norm=max_tip_offset boundary");
+
+        const double norms[4] = {0.80, 0.84, 0.88, 0.94};
+        CueStrikeResult strikes[4];
+        for (int i = 0; i < 4; ++i) {
+            strikes[i] = compute_cue_strike(spec, cfg_on, ShotInput{0, 0.0, 3.5, norms[i], 0.0, 0.0});
+            std::cout << "    norm=" << norms[i]
+                      << " miscued=" << (strikes[i].miscued ? "true" : "false")
+                      << " grip=" << strikes[i].grip_factor
+                      << " impulse=" << strikes[i].impulse
+                      << " |omega|=" << strikes[i].angular_vel.length()
+                      << " launch_yaw_deg=" << rad_to_deg(std::atan2(strikes[i].linear_vel.z, strikes[i].linear_vel.x))
+                      << "\n";
+        }
+
+        // Exact expected grip_factor values: 1 - 0.72 * ((norm - 0.80) / 0.16)^2.
+        check(!strikes[0].miscued && strikes[1].miscued && strikes[2].miscued && strikes[3].miscued,
+              "miscued flag transitions cleanly from false at 0.80 to true at 0.84/0.88/0.94");
+        check(approx_eq(strikes[0].grip_factor, 1.0, 1e-12) &&
+              approx_eq(strikes[1].grip_factor, 0.955, 1e-12) &&
+              approx_eq(strikes[2].grip_factor, 0.82, 1e-12) &&
+              approx_eq(strikes[3].grip_factor, 0.44875, 1e-12),
+              "grip_factor matches exact smooth quadratic curve at 0.80/0.84/0.88/0.94");
+
+        bool strict_monotonic = true;
+        for (int i = 0; i < 3; ++i) {
+            if (!(strikes[i].grip_factor > strikes[i + 1].grip_factor &&
+                  strikes[i].impulse > strikes[i + 1].impulse &&
+                  strikes[i].angular_vel.length() > strikes[i + 1].angular_vel.length())) {
+                strict_monotonic = false;
+            }
+        }
+        check(strict_monotonic,
+              "grip_factor, impulse, and angular spin decrease strictly monotonically across 0.80->0.84->0.88->0.94");
+
+        // Limit saturation at norm=1.0 -> grip_factor=0.28, impulse_scale=0.6544.
+        const CueStrikeResult s_max = compute_cue_strike(spec, cfg_on, ShotInput{0, 0.0, 3.5, 1.00, 0.0, 0.0});
+        check(approx_eq(s_max.grip_factor, 0.28, 1e-12) &&
+              approx_eq(s_max.impulse, strikes[0].impulse * (0.52 + 0.48 * 0.28), 1e-12),
+              "Extreme miscue saturates cleanly at grip_factor=0.28 and impulse_scale=0.6544");
+
+        // Side-English miscue adds subtle glancing yaw; pure top/bottom miscue adds zero lateral slip.
+        const double yaw_base = std::atan2(strikes[0].linear_vel.z, strikes[0].linear_vel.x);
+        const double yaw_side = std::atan2(strikes[3].linear_vel.z, strikes[3].linear_vel.x);
+        check(yaw_side < yaw_base - 0.01 && yaw_side > yaw_base - 0.09,
+              "Right-English miscue adds bounded negative glancing yaw deflection");
+
+        const CueStrikeResult s_vert = compute_cue_strike(spec, cfg_on, ShotInput{0, 0.0, 3.5, 0.0, 0.92, 0.0});
+        const CueStrikeResult s_elev = compute_cue_strike(spec, cfg_on, ShotInput{0, 0.0, 3.5, 0.90, -0.20, 28.0});
+        check(s_vert.miscued &&
+              approx_eq(s_vert.linear_vel.z, 0.0, 1e-12) &&
+              s_vert.linear_vel.y == 0.0 &&
+              s_vert.linear_vel.is_finite() && s_vert.angular_vel.is_finite() &&
+              s_elev.linear_vel.y == 0.0 &&
+              s_elev.linear_vel.is_finite() && s_elev.angular_vel.is_finite(),
+              "Pure vertical miscue introduces zero spurious lateral yaw; all miscue velocities finite with y==0");
+
+        // Full shot simulation exports miscued & grip_factor on CueStrike event and ShotSummary root.
+        Simulator sim(spec, cfg_on);
+        TableState st;
+        st.balls.push_back(make_ball(0, -0.30, 0.0, spec.ball_radius));
+        const ShotRecord rec = sim.simulate_shot(st, ShotInput{0, 0.0, 3.5, 0.88, 0.0, 0.0});
+        bool found_strike_ev = false;
+        for (const auto& ev : rec.events) {
+            if (ev.type == ShotEventType::CueStrike) {
+                found_strike_ev = ev.miscued && approx_eq(ev.grip_factor, 0.82, 1e-12);
+                break;
+            }
+        }
+        const std::string summary = to_json_summary(rec);
+        check(found_strike_ev, "CueStrike ShotEvent carries miscued=true and exact grip_factor=0.82");
+        check(summary.find("\"miscued\":true") != std::string::npos &&
+              summary.find("\"grip_factor\":0.82") != std::string::npos,
+              "ShotSummary JSON exposes top-level miscued:true and exact grip_factor:0.82");
+    }
+
+    // 17d: PhysicsConfig JSON round-trip for enable_miscue (missing key defaults to false).
+    {
+        std::string err;
+        PhysicsConfig cfg_true{};
+        cfg_true.enable_miscue = true;
+        PhysicsConfig parsed_true{};
+        const std::string json_true = to_json(cfg_true);
+        check(json_true.find("\"enable_miscue\":true") != std::string::npos &&
+              from_json(json_true, parsed_true, &err) &&
+              parsed_true.enable_miscue,
+              "PhysicsConfig enable_miscue=true serializes and round-trips cleanly: " + err);
+
+        PhysicsConfig legacy_cfg{};
+        check(from_json("{\"mu_r\": 0.015}", legacy_cfg, &err) && !legacy_cfg.enable_miscue,
+              "Legacy PhysicsConfig JSON omitting enable_miscue defaults to false");
+
+        PhysicsConfig bad_cfg = cfg_true;
+        check(!from_json("{\"enable_miscue\": 1}", bad_cfg, &err) && bad_cfg.enable_miscue,
+              "Non-boolean enable_miscue rejected cleanly without mutating PhysicsConfig");
+    }
+}
+
 }  // namespace
 
 int main() {
@@ -1126,6 +1293,7 @@ int main() {
     test_table_spec_json_and_pocket_tolerance();
     test_cue_tip_resolution_and_taper_clearance();
     test_spec_config_switch_and_restore_determinism();
+    test_continuous_grip_decay_miscue();
 
     std::cout << "\n====================================================\n";
     std::cout << "Summary: " << g_passed << " passed, " << g_failed << " failed\n";

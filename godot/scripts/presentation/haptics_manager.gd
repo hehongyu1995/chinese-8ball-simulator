@@ -819,6 +819,23 @@ func play_ui_tap() -> bool:
 	)
 
 
+func play_miscue_haptic(intensity: float = 0.85) -> void:
+	if _strength == "off":
+		return
+	var amp := clampf(intensity, 0.25, 1.0)
+	_last_impact_ms = _now_ms()
+	_bow_hold_accum_s = 0.0
+	_emit_composition(
+		"miscue",
+		[
+			{"prim": _prim_tick, "scale": clampf(0.76 * amp, 0.20, 1.0), "delay_ms": 0},
+			{"prim": _prim_low_tick, "scale": clampf(0.56 * amp, 0.16, 0.85), "delay_ms": 28},
+		],
+		16,
+		clampf(0.76 * amp, 0.20, 1.0)
+	)
+
+
 func play_turn_notify(is_ball_in_hand: bool = false) -> void:
 	if _strength == "off":
 		return

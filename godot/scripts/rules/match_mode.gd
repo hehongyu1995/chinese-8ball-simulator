@@ -75,6 +75,8 @@ var ai_style_profile: Dictionary = {}
 var rule_policy: Dictionary = {}
 var used_no_top_down_all_match: bool = true
 var used_pro_none_all_match: bool = true
+var used_realistic_stroke_all_match: bool = false
+var _realistic_stroke_tainted: bool = false
 
 # Per-frame visit & run-out tracking (reset on each frame start).
 var player_visits: int = 0
@@ -346,6 +348,14 @@ func record_top_down_used() -> void:
 	used_no_top_down_all_match = false
 
 
+func record_stroke_mode_used(is_realistic: bool) -> void:
+	if not is_realistic:
+		used_realistic_stroke_all_match = false
+		_realistic_stroke_tainted = true
+	elif not _realistic_stroke_tainted:
+		used_realistic_stroke_all_match = true
+
+
 func _sync_from_series() -> void:
 	stage = series.stage
 	race_to = series.race_to
@@ -377,6 +387,8 @@ func _reset_match_cumulative_stats() -> void:
 	player_full_run_outs = 0
 	used_no_top_down_all_match = true
 	used_pro_none_all_match = true
+	used_realistic_stroke_all_match = false
+	_realistic_stroke_tainted = false
 
 
 func _reset_frame_state(start_side: int) -> void:
@@ -568,6 +580,7 @@ func get_match_snapshot() -> Dictionary:
 		"rule_policy": rule_policy.duplicate(true),
 		"used_no_top_down_all_match": used_no_top_down_all_match,
 		"used_pro_none_all_match": used_pro_none_all_match,
+		"used_realistic_stroke_all_match": used_realistic_stroke_all_match,
 		"player_visits": player_visits,
 		"ai_visits": ai_visits,
 		"player_frame_shots": player_frame_shots,
@@ -1345,6 +1358,8 @@ func export_full_snapshot() -> Dictionary:
 		"rule_policy": rule_policy.duplicate(true),
 		"used_no_top_down_all_match": used_no_top_down_all_match,
 		"used_pro_none_all_match": used_pro_none_all_match,
+		"used_realistic_stroke_all_match": used_realistic_stroke_all_match,
+		"_realistic_stroke_tainted": _realistic_stroke_tainted,
 		"player_visits": player_visits,
 		"ai_visits": ai_visits,
 		"player_frame_shots": player_frame_shots,
@@ -1435,6 +1450,8 @@ func restore_full_snapshot(snap: Dictionary) -> void:
 	rule_policy = (rp_var as Dictionary).duplicate(true) if rp_var is Dictionary else {}
 	used_no_top_down_all_match = bool(snap.get("used_no_top_down_all_match", used_no_top_down_all_match))
 	used_pro_none_all_match = bool(snap.get("used_pro_none_all_match", used_pro_none_all_match))
+	used_realistic_stroke_all_match = bool(snap.get("used_realistic_stroke_all_match", used_realistic_stroke_all_match))
+	_realistic_stroke_tainted = bool(snap.get("_realistic_stroke_tainted", not used_realistic_stroke_all_match))
 	player_visits = int(snap.get("player_visits", player_visits))
 	ai_visits = int(snap.get("ai_visits", ai_visits))
 	player_frame_shots = int(snap.get("player_frame_shots", player_frame_shots))

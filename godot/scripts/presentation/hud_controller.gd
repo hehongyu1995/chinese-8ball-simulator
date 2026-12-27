@@ -15,8 +15,12 @@ signal peek_crouch_changed(active: bool)
 class StrikePad extends Control:
 	signal tip_edited(tx: float, ty: float)
 
+	const MAX_MISCUE_DRAG_OFFSET := 0.94
+
 	var tip_x: float = 0.0
 	var tip_y: float = 0.0
+	var max_tip_offset: float = 0.80
+	var miscue_enabled: bool = false
 	var coach_guide_enabled: bool = false
 	var coach_tip_x: float = 0.0
 	var coach_tip_y: float = 0.0
@@ -52,6 +56,20 @@ class StrikePad extends Control:
 	func cancel_touch() -> void:
 		_touch_index = -1
 		_dragging = false
+
+	func set_tip_limits(max_offset: float, allow_miscue: bool) -> void:
+		max_tip_offset = clampf(max_offset, 0.50, 0.90)
+		miscue_enabled = allow_miscue
+		if not miscue_enabled:
+			var len_cur := Vector2(tip_x, tip_y).length()
+			if len_cur > max_tip_offset and len_cur > 1e-6:
+				var s := max_tip_offset / len_cur
+				tip_x *= s
+				tip_y *= s
+		queue_redraw()
+
+	func is_tip_over_limit() -> bool:
+		return miscue_enabled and Vector2(tip_x, tip_y).length() > max_tip_offset + 0.001
 
 	func set_tip(tx: float, ty: float) -> void:
 		if is_equal_approx(tip_x, tx) and is_equal_approx(tip_y, ty):
@@ -95,8 +113,9 @@ class StrikePad extends Control:
 			return
 		var v := (local_pos - center) / rad
 		var len_v := v.length()
-		if len_v > 0.80:
-			v = v * (0.80 / len_v)
+		var clamp_lim := MAX_MISCUE_DRAG_OFFSET if miscue_enabled else max_tip_offset
+		if len_v > clamp_lim:
+			v = v * (clamp_lim / len_v)
 		tip_x = v.x
 		tip_y = -v.y  # Screen Y is down; topspin (+tip_y) is up.
 		queue_redraw()
@@ -105,6 +124,7 @@ class StrikePad extends Control:
 	func _draw() -> void:
 		var center := size * 0.5
 		var rad := minf(size.x, size.y) * 0.36
+		var over_lim := is_tip_over_limit()
 
 		# Outer dark rim + ivory cue ball disc.
 		draw_circle(center, rad + 4.5, Color(0.09, 0.13, 0.17, 0.96))
@@ -115,8 +135,26 @@ class StrikePad extends Control:
 		draw_line(center + Vector2(-rad, 0), center + Vector2(rad, 0), Color(0.24, 0.30, 0.36, 0.32), 1.1)
 		draw_line(center + Vector2(0, -rad), center + Vector2(0, rad), Color(0.24, 0.30, 0.36, 0.32), 1.1)
 
-		# 80% miscue limit ring (crisp crimson).
-		draw_arc(center, rad * 0.80, 0.0, TAU, 64, Color(0.88, 0.22, 0.22, 0.68), 1.8, true)
+		if miscue_enabled:
+			# Coral-amber danger ring band between tip grip limit and hard drag boundary (0.94R).
+			var r_inner := rad * max_tip_offset
+			var r_outer := rad * MAX_MISCUE_DRAG_OFFSET
+			var r_mid := (r_inner + r_outer) * 0.5
+			var band_col := Color(0.98, 0.32, 0.24, 0.34 if over_lim else 0.18)
+			draw_arc(center, r_mid, 0.0, TAU, 64, band_col, maxf(1.5, r_outer - r_inner), true)
+			# Outer drag boundary ring (subtle).
+			draw_arc(center, r_outer, 0.0, TAU, 64, Color(0.96, 0.42, 0.30, 0.46), 1.1, true)
+			# Dashed warning limit ring at current tip grip_limit.
+			var warn_col := Color(1.0, 0.28, 0.22, 0.98) if over_lim else Color(0.98, 0.58, 0.20, 0.92)
+			var dash_count := 24
+			var dash_step := TAU / float(dash_count)
+			for di in range(dash_count):
+				var a0 := float(di) * dash_step
+				var a1 := a0 + dash_step * 0.56
+				draw_arc(center, r_inner, a0, a1, 4, warn_col, 2.4 if over_lim else 2.0, true)
+		else:
+			# Standard tip grip limit ring (crisp crimson).
+			draw_arc(center, rad * max_tip_offset, 0.0, TAU, 64, Color(0.88, 0.22, 0.22, 0.68), 1.8, true)
 
 		# 40% natural roll sweet-spot ring (crisp cyan).
 		draw_arc(center, rad * 0.40, 0.0, TAU, 48, Color(0.08, 0.62, 0.78, 0.80), 1.8, true)
@@ -253,6 +291,8 @@ var _banner_timer: float = 0.0
 var _help_panel: PanelContainer = null
 var _strike_pad: StrikePad = null
 var _spin_readout: Label = null
+var _miscue_warn_lbl: Label = null
+var _realistic_badge_lbl: Label = null
 var _elev_slider: HSlider = null
 var _elev_label: Label = null
 var _power_bar: ProgressBar = null
@@ -607,6 +647,7 @@ func update_controls_state(
 		return
 	if _strike_pad != null:
 		_strike_pad.set_tip(tip_x, tip_y)
+	_refresh_miscue_warning()
 	if _spin_readout != null:
 		var next_spin := "塞 X:%+.2f   高低 Y:%+.2f" % [tip_x, tip_y]
 		if next_spin != _last_spin_readout:
@@ -659,6 +700,24 @@ func update_controls_state(
 		if next_pwr != _last_power_text:
 			_last_power_text = next_pwr
 			_power_label.text = next_pwr
+
+
+func set_strike_tip_limits(max_offset: float, allow_miscue: bool) -> void:
+	if _strike_pad != null:
+		_strike_pad.set_tip_limits(max_offset, allow_miscue)
+	_refresh_miscue_warning()
+
+
+func set_realistic_stroke_indicator(active: bool) -> void:
+	if _realistic_badge_lbl != null:
+		_realistic_badge_lbl.visible = active
+
+
+func _refresh_miscue_warning() -> void:
+	if _miscue_warn_lbl == null or _strike_pad == null:
+		return
+	var over := _strike_pad.is_tip_over_limit()
+	_miscue_warn_lbl.visible = over
 
 
 func set_peek_crouch_state(active: bool) -> void:
@@ -1826,23 +1885,33 @@ func _build_bottom_right_strike_pad() -> void:
 	panel.offset_right = -20
 	panel.offset_left = -290
 	panel.offset_bottom = -20
-	panel.offset_top = -352
+	panel.offset_top = -358
 	_root.add_child(panel)
 
 	var vbox := VBoxContainer.new()
 	vbox.alignment = BoxContainer.ALIGNMENT_CENTER
-	vbox.add_theme_constant_override("separation", 6)
+	vbox.add_theme_constant_override("separation", 4)
 	panel.add_child(vbox)
+
+	var hdr_row := HBoxContainer.new()
+	hdr_row.alignment = BoxContainer.ALIGNMENT_CENTER
+	hdr_row.add_theme_constant_override("separation", 6)
+	vbox.add_child(hdr_row)
 
 	var hdr := _make_label("击球点盘 (青圈=40%)", 14, Color(0.86, 0.93, 0.97))
 	hdr.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	vbox.add_child(hdr)
+	hdr_row.add_child(hdr)
+
+	_realistic_badge_lbl = _make_label("◆ 拟真出杆", 11, Color(0.42, 0.96, 0.80))
+	_realistic_badge_lbl.visible = false
+	hdr_row.add_child(_realistic_badge_lbl)
 
 	var pad_center := CenterContainer.new()
 	vbox.add_child(pad_center)
 	_strike_pad = StrikePad.new()
 	_strike_pad.ui_font = _ui_font
 	_strike_pad.tip_edited.connect(func(tx: float, ty: float) -> void:
+		_refresh_miscue_warning()
 		tip_changed.emit(tx, ty)
 	)
 	pad_center.add_child(_strike_pad)
@@ -1850,6 +1919,11 @@ func _build_bottom_right_strike_pad() -> void:
 	_spin_readout = _make_label("塞 X:+0.00   高低 Y:+0.00", 14, Color(0.92, 0.95, 0.98))
 	_spin_readout.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	vbox.add_child(_spin_readout)
+
+	_miscue_warn_lbl = _make_label("◆ 越界易滑杆", 12, Color(1.0, 0.44, 0.36))
+	_miscue_warn_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_miscue_warn_lbl.visible = false
+	vbox.add_child(_miscue_warn_lbl)
 
 	var elev_row := HBoxContainer.new()
 	elev_row.add_theme_constant_override("separation", 8)

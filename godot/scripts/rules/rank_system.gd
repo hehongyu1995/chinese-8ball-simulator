@@ -66,6 +66,11 @@ const HONOR_DEFS: Array[Dictionary] = [
 		"title": "十球清台大师",
 		"desc": "通过 10 球幽灵认证挑战",
 	},
+	{
+		"id": "realistic_stroke_master",
+		"title": "拟真出杆大师",
+		"desc": "以拟真直拉出杆通关任意踢馆站或幽灵认证",
+	},
 ]
 
 const CALLOUT_META := {
@@ -361,6 +366,7 @@ static func _build_requirements_for_tier(target_tier: int, store: ProgressStore,
 static func _evaluate_honors(store: ProgressStore, ghosts: Dictionary) -> Array[Dictionary]:
 	var has_no_assist := false
 	var has_no_top_down := false
+	var has_realistic_stroke := false
 	var master_count := 0
 	var break_and_runs := 0
 	if store != null:
@@ -371,11 +377,16 @@ static func _evaluate_honors(store: ProgressStore, ghosts: Dictionary) -> Array[
 				var rec := rec_var as Dictionary
 				if bool(rec.get("pro_none_clear", false)):
 					has_no_assist = true
+				if bool(rec.get("cleared", false)) and bool(rec.get("realistic_stroke_clear", false)):
+					has_realistic_stroke = true
 		for tier_var in ghosts.keys():
 			var g_var: Variant = ghosts[tier_var]
 			if g_var is Dictionary:
-				if bool((g_var as Dictionary).get("pro_none_clear", false)):
+				var g_rec := g_var as Dictionary
+				if bool(g_rec.get("pro_none_clear", false)):
 					has_no_assist = true
+				if bool(g_rec.get("certified", false)) and bool(g_rec.get("realistic_stroke_clear", false)):
+					has_realistic_stroke = true
 		var s4 := store.get_tour_station_record(STATION_4)
 		var s5 := store.get_tour_station_record(STATION_5)
 		has_no_top_down = bool(s4.get("no_top_down_clear", false)) or bool(s5.get("no_top_down_clear", false))
@@ -390,6 +401,7 @@ static func _evaluate_honors(store: ProgressStore, ghosts: Dictionary) -> Array[
 		"break_and_run_hunter": break_and_runs >= 1,
 		"ghost_8_slayer": _is_ghost_certified(ghosts, GHOST_TIER_8),
 		"ghost_10_master": _is_ghost_certified(ghosts, GHOST_TIER_10),
+		"realistic_stroke_master": has_realistic_stroke,
 	}
 
 	var out: Array[Dictionary] = []

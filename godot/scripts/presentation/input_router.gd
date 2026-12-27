@@ -52,6 +52,7 @@ var _lmb_dragging: bool = false
 var _rmb_dragging: bool = false
 var _desktop_charging: bool = false
 var _desktop_charge_mouse_moved: bool = false
+var _desktop_stroke_has_motion: bool = false
 var _desktop_charge_hold_time: float = 0.0
 var _desktop_charge_power: float = 0.8
 var _peek_key_held: bool = false
@@ -59,6 +60,11 @@ var _peek_mmb_held: bool = false
 var _peek_active_emitted: bool = false
 
 var _mobile_controls: MobileControls = null
+var _stroke_calibrator: StrokeCalibrator = null
+var _realistic_stroke_enabled: bool = false
+var _last_stroke_result: Dictionary = {}
+var _last_charge_from_mobile: bool = false
+var _desktop_charge_travel_px: float = 220.0
 
 
 func _notification(what: int) -> void:
@@ -82,13 +88,39 @@ func is_mobile_source() -> bool:
 	return active_source == SourceMode.MOBILE
 
 
+func set_stroke_calibrator(cal: StrokeCalibrator, realistic_enabled: bool) -> void:
+	_stroke_calibrator = cal
+	_realistic_stroke_enabled = realistic_enabled
+	_last_stroke_result.clear()
+	if _mobile_controls != null:
+		_mobile_controls.set_stroke_calibrator(cal, realistic_enabled)
+
+
+func consume_last_stroke_result() -> Dictionary:
+	if (active_source == SourceMode.MOBILE or _last_charge_from_mobile) and _mobile_controls != null:
+		_last_charge_from_mobile = false
+		_last_stroke_result.clear()
+		return _mobile_controls.consume_last_stroke_result()
+	if not _realistic_stroke_enabled or _last_stroke_result.is_empty():
+		_last_stroke_result.clear()
+		return {}
+	var out := _last_stroke_result.duplicate(true)
+	_last_stroke_result.clear()
+	return out
+
+
 func reset_transient_state() -> void:
+	if _desktop_charging and _stroke_calibrator != null:
+		_stroke_calibrator.cancel_stroke()
 	_lmb_dragging = false
 	_rmb_dragging = false
 	_desktop_charging = false
 	_desktop_charge_mouse_moved = false
+	_desktop_stroke_has_motion = false
 	_desktop_charge_hold_time = 0.0
 	_desktop_charge_power = 0.8
+	_last_charge_from_mobile = false
+	_last_stroke_result.clear()
 	_force_release_peek_crouch()
 
 
@@ -183,10 +215,13 @@ func bind_mobile_controls(mc: MobileControls) -> void:
 	)
 	mc.charge_released.connect(func(pwr: float) -> void:
 		if active_source == SourceMode.MOBILE:
+			_last_charge_from_mobile = true
 			charge_released.emit(pwr)
 	)
 	mc.charge_cancelled.connect(func() -> void:
 		if active_source == SourceMode.MOBILE:
+			_last_charge_from_mobile = false
+			_last_stroke_result.clear()
 			charge_cancelled.emit()
 	)
 	mc.tip_changed.connect(func(tx: float, ty: float) -> void:
@@ -221,6 +256,10 @@ func bind_mobile_controls(mc: MobileControls) -> void:
 		if active_source == SourceMode.MOBILE:
 			peek_crouch_changed.emit(active)
 	)
+
+
+	if _stroke_calibrator != null:
+		mc.set_stroke_calibrator(_stroke_calibrator, _realistic_stroke_enabled)
 
 
 func process_raw_input(event: InputEvent) -> void:
@@ -337,13 +376,30 @@ func _handle_key_event(ev: InputEventKey) -> void:
 			if _is_aiming or _is_settling:
 				_desktop_charging = true
 				_desktop_charge_mouse_moved = false
+				_desktop_stroke_has_motion = false
 				_desktop_charge_hold_time = 0.0
 				_desktop_charge_power = 0.8
+				_last_charge_from_mobile = false
+				_last_stroke_result.clear()
+				if _stroke_calibrator != null:
+					var vp := get_viewport()
+					var origin := vp.get_mouse_position() if vp != null else Vector2.ZERO
+					_stroke_calibrator.begin_stroke(origin, _desktop_charge_travel_px, false)
 				charge_started.emit(_desktop_charge_power)
 		else:
 			if _desktop_charging or _is_charging:
 				var pwr := _desktop_charge_power
 				_desktop_charging = false
+				_last_charge_from_mobile = false
+				if _stroke_calibrator != null:
+					if _realistic_stroke_enabled and _desktop_stroke_has_motion:
+						_last_stroke_result = _stroke_calibrator.finish_stroke(pwr, true)
+					else:
+						_stroke_calibrator.cancel_stroke()
+						_last_stroke_result.clear()
+				else:
+					_last_stroke_result.clear()
+				_desktop_stroke_has_motion = false
 				charge_released.emit(pwr)
 		return
 
@@ -352,12 +408,19 @@ func _handle_key_event(ev: InputEventKey) -> void:
 
 	match ev.keycode:
 		KEY_ENTER, KEY_KP_ENTER:
+			# Classic keyboard shot: strictly straight (0.0 deg yaw error).
+			_last_charge_from_mobile = false
+			_last_stroke_result.clear()
 			action_requested.emit("shoot")
 		KEY_ESCAPE:
 			if _in_coach_demo:
 				action_requested.emit("skip_coach_demo")
 			elif _is_charging:
 				_desktop_charging = false
+				_desktop_stroke_has_motion = false
+				_last_stroke_result.clear()
+				if _stroke_calibrator != null:
+					_stroke_calibrator.cancel_stroke()
 				charge_cancelled.emit()
 			elif _is_ball_in_hand:
 				bih_cancel.emit()
@@ -427,6 +490,10 @@ func _handle_desktop_mouse_button(mb: InputEventMouseButton) -> void:
 	if mb.button_index == MOUSE_BUTTON_RIGHT:
 		if mb.pressed and _is_charging:
 			_desktop_charging = false
+			_desktop_stroke_has_motion = false
+			_last_stroke_result.clear()
+			if _stroke_calibrator != null:
+				_stroke_calibrator.cancel_stroke()
 			charge_cancelled.emit()
 			return
 		_rmb_dragging = mb.pressed
@@ -461,6 +528,10 @@ func _handle_desktop_mouse_motion(mm: InputEventMouseMotion) -> void:
 	if _desktop_charging and _is_charging:
 		if absf(mm.relative.y) > 0.5:
 			_desktop_charge_mouse_moved = true
+		if mm.relative.length_squared() > 0.01:
+			_desktop_stroke_has_motion = true
+		if _stroke_calibrator != null:
+			_stroke_calibrator.record_sample(mm.position, Time.get_ticks_msec(), false)
 		_desktop_charge_power = clampf(_desktop_charge_power + mm.relative.y * 0.028, MIN_POWER, MAX_POWER)
 		charge_updated.emit(_desktop_charge_power, _desktop_charge_mouse_moved)
 		return

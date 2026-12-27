@@ -54,6 +54,8 @@ var continued_after_miss: bool = false
 var used_sight_or_harder_all_run: bool = true
 var used_pro_none_all_run: bool = true
 var used_no_top_down_all_run: bool = true
+var used_realistic_stroke_all_run: bool = false
+var _realistic_stroke_tainted: bool = false
 
 var last_frame_won: bool = false
 var last_frame_reason: String = ""
@@ -235,6 +237,8 @@ func start_run(cfg: Dictionary, geometry: Dictionary) -> Dictionary:
 	used_sight_or_harder_all_run = true
 	used_pro_none_all_run = true
 	used_no_top_down_all_run = true
+	used_realistic_stroke_all_run = false
+	_realistic_stroke_tainted = false
 	last_frame_won = false
 	last_frame_reason = ""
 	last_frame_failed_ball_idx = 0
@@ -249,6 +253,8 @@ func start_run(cfg: Dictionary, geometry: Dictionary) -> Dictionary:
 
 	if cfg.has("initial_aim_mode"):
 		record_session_aim_mode(str(cfg.get("initial_aim_mode", "")))
+	if cfg.has("initial_realistic_stroke"):
+		record_stroke_mode_used(bool(cfg.get("initial_realistic_stroke", false)))
 
 	var custom_state_var: Variant = cfg.get("custom_start_state", {})
 	if custom_state_var is Dictionary and not (custom_state_var as Dictionary).is_empty() \
@@ -557,6 +563,14 @@ func record_top_down_used() -> void:
 	used_no_top_down_all_run = false
 
 
+func record_stroke_mode_used(is_realistic: bool) -> void:
+	if not is_realistic:
+		used_realistic_stroke_all_run = false
+		_realistic_stroke_tainted = true
+	elif not _realistic_stroke_tainted:
+		used_realistic_stroke_all_run = true
+
+
 func is_certified_eligible() -> bool:
 	return sub_mode != GhostSubMode.PRACTICE and not continued_after_miss
 
@@ -598,6 +612,7 @@ func get_ghost_snapshot() -> Dictionary:
 		"used_sight_or_harder_all_run": used_sight_or_harder_all_run,
 		"used_pro_none_all_run": used_pro_none_all_run,
 		"used_no_top_down_all_run": used_no_top_down_all_run,
+		"used_realistic_stroke_all_run": used_realistic_stroke_all_run,
 		"last_frame_won": last_frame_won,
 		"last_frame_reason": last_frame_reason,
 		"last_frame_failed_ball_idx": last_frame_failed_ball_idx,
@@ -643,6 +658,8 @@ func export_full_snapshot() -> Dictionary:
 		"used_sight_or_harder_all_run": used_sight_or_harder_all_run,
 		"used_pro_none_all_run": used_pro_none_all_run,
 		"used_no_top_down_all_run": used_no_top_down_all_run,
+		"used_realistic_stroke_all_run": used_realistic_stroke_all_run,
+		"_realistic_stroke_tainted": _realistic_stroke_tainted,
 		"last_frame_won": last_frame_won,
 		"last_frame_reason": last_frame_reason,
 		"last_frame_failed_ball_idx": last_frame_failed_ball_idx,
@@ -697,6 +714,8 @@ func restore_full_snapshot(snap: Dictionary) -> void:
 	used_sight_or_harder_all_run = bool(snap.get("used_sight_or_harder_all_run", used_sight_or_harder_all_run))
 	used_pro_none_all_run = bool(snap.get("used_pro_none_all_run", used_pro_none_all_run))
 	used_no_top_down_all_run = bool(snap.get("used_no_top_down_all_run", used_no_top_down_all_run))
+	used_realistic_stroke_all_run = bool(snap.get("used_realistic_stroke_all_run", used_realistic_stroke_all_run))
+	_realistic_stroke_tainted = bool(snap.get("_realistic_stroke_tainted", not used_realistic_stroke_all_run))
 	last_frame_won = bool(snap.get("last_frame_won", last_frame_won))
 	last_frame_reason = str(snap.get("last_frame_reason", last_frame_reason))
 	last_frame_failed_ball_idx = maxi(0, int(snap.get("last_frame_failed_ball_idx", last_frame_failed_ball_idx)))

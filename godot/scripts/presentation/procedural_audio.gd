@@ -43,6 +43,7 @@ var _roll_player: AudioStreamPlayer = null
 var _ui_chime_player: AudioStreamPlayer = null
 var _stinger_player: AudioStreamPlayer = null
 var _sfx_chime: AudioStreamWAV = null
+var _sfx_miscue: AudioStreamWAV = null
 var _sfx_ignite_t1: AudioStreamWAV = null
 var _sfx_ignite_t2: AudioStreamWAV = null
 var _sfx_ignite_t3: AudioStreamWAV = null
@@ -81,6 +82,7 @@ var _roll_gain_mult: float = 1.0
 func _ready() -> void:
 	_load_all_samples()
 	_sfx_chime = _synthesize_callout_chime_wav()
+	_sfx_miscue = _synthesize_miscue_wav()
 	_sfx_ignite_t1 = _synthesize_ignite_t1_wav()
 	_sfx_ignite_t2 = _synthesize_ignite_t2_wav()
 	_sfx_ignite_t3 = _synthesize_ignite_t3_wav()
@@ -187,6 +189,15 @@ func play_cue_strike(speed: float, pos: Vector3 = Vector3.ZERO) -> void:
 	var gain := pow(clampf(speed / 10.0, 0.08, 1.0), 0.72)
 	var pitch := (0.97 + randf() * 0.06) * _cue_pitch_mult
 	_play_3d(stream, pos, gain, pitch)
+
+
+func play_miscue(speed_mps: float, grip_factor: float = 0.5, pos: Vector3 = Vector3.ZERO) -> void:
+	if _sfx_miscue == null:
+		return
+	var gf := clampf(grip_factor, 0.0, 1.0)
+	var gain := clampf(pow(clampf(speed_mps / 8.0, 0.14, 1.0), 0.65) * lerpf(1.05, 0.82, gf), 0.18, 1.0)
+	var pitch := clampf(lerpf(1.16, 0.94, gf) * (0.96 + randf() * 0.08) * _cue_pitch_mult, 0.78, 1.38)
+	_play_3d(_sfx_miscue, pos, gain, pitch)
 
 
 func play_ball_hit(impulse: float, pos: Vector3 = Vector3.ZERO) -> void:
@@ -351,6 +362,52 @@ func _make_mono_16_wav(pcm: PackedByteArray, sample_rate: int = 22050) -> AudioS
 	wav.loop_mode = AudioStreamWAV.LOOP_DISABLED
 	wav.data = pcm
 	return wav
+
+
+func _synthesize_miscue_wav() -> AudioStreamWAV:
+	# Synthesizes a dry, unmistakable hollow ferrule clack + chalk scrape (~0.22s mono 16-bit PCM).
+	# Strictly non-looping one-shot for Godot 4.7 Android safety.
+	var sr := 22050
+	var dur := 0.22
+	var n := int(sr * dur)
+	var pcm := PackedByteArray()
+	pcm.resize(n * 2)
+	var rng_state: int = 427189
+	var hp_prev := 0.0
+	var bp_state := 0.0
+	for i in range(n):
+		var t := float(i) / float(sr)
+
+		# 1. Hollow dry wooden ferrule clack (inharmonic damped modes)
+		var atk := minf(1.0, t / 0.0014)
+		var clack_env := atk * exp(-t * 36.0)
+		var clack := (
+			sin(TAU * 690.0 * t) * 0.42
+			+ sin(TAU * 1435.0 * t) * 0.36
+			+ sin(TAU * 2390.0 * t) * 0.22
+		) * clack_env
+
+		# 2. Crisp leather/chalk skitter scrape (high-passed filtered noise burst)
+		rng_state = (rng_state * 1103515245 + 12345) & 0x7FFFFFFF
+		var white := (float(rng_state) / 1073741824.0) - 1.0
+		var hp := white - hp_prev
+		hp_prev = white
+		bp_state += 0.36 * (hp - bp_state)
+		var scrape_env := minf(1.0, t / 0.002) * exp(-t * 24.0)
+		var scrape := bp_state * 0.52 * scrape_env
+
+		# 3. Faint secondary glancing bounce ping ~15ms later
+		var ping := 0.0
+		if t >= 0.015:
+			var pt := t - 0.015
+			ping = (sin(TAU * 980.0 * pt) * 0.18 + sin(TAU * 1840.0 * pt) * 0.10) * minf(1.0, pt / 0.0015) * exp(-pt * 48.0)
+
+		var tail := clampf((dur - t) / 0.025, 0.0, 1.0)
+		var out_v := tanh((clack + scrape + ping) * 1.15) * tail
+		var s16 := clampi(int(round(out_v * 27000.0)), -32767, 32767)
+		pcm[i * 2] = s16 & 0xFF
+		pcm[i * 2 + 1] = (s16 >> 8) & 0xFF
+	return _make_mono_16_wav(pcm, sr)
 
 
 func _synthesize_ignite_t1_wav() -> AudioStreamWAV:

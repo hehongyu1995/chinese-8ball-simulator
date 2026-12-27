@@ -56,7 +56,9 @@ static func for_academy(mastery_trial: bool = false) -> Dictionary:
 			false,
 			false,
 			false,
-			"xingpai_pro"
+			"xingpai_pro",
+			false,
+			false
 		)
 	return _build_policy(
 		"academy",
@@ -69,7 +71,9 @@ static func for_academy(mastery_trial: bool = false) -> Dictionary:
 		true,
 		true,
 		false,
-		""
+		"",
+		false,
+		false
 	)
 
 
@@ -81,6 +85,8 @@ static func for_tour_station(station: Dictionary) -> Dictionary:
 	var default_mode := req_default if sanitized.has(req_default) else sanitized[0]
 	var allow_top_down := bool(station.get("allow_top_down", true))
 	var table_id := str(station.get("table_id", "xingpai_pro"))
+	var allow_realistic := bool(station.get("allow_realistic_stroke", true))
+	var allow_miscue := bool(station.get("allow_miscue", true))
 	return _build_policy(
 		"tour_station:%s" % station_id,
 		sanitized,
@@ -92,7 +98,9 @@ static func for_tour_station(station: Dictionary) -> Dictionary:
 		true,
 		false,
 		false,
-		table_id
+		table_id,
+		allow_realistic,
+		allow_miscue
 	)
 
 
@@ -255,7 +263,9 @@ static func _build_policy(
 	allow_retry_sandbox: bool,
 	allow_physics_lab: bool,
 	persist_aim_changes: bool,
-	locked_table_id: String
+	locked_table_id: String,
+	allow_realistic_stroke: bool = true,
+	allow_miscue: bool = true
 ) -> Dictionary:
 	var clean_modes := _sanitize_aim_modes(allowed_modes, COMPETITIVE_AIM_MODES, allow_physics_lab)
 	var clean_default := default_mode if clean_modes.has(default_mode) else clean_modes[0]
@@ -271,6 +281,8 @@ static func _build_policy(
 		"allow_physics_lab": allow_physics_lab,
 		"persist_aim_changes": persist_aim_changes,
 		"locked_table_id": locked_table_id,
+		"allow_realistic_stroke": allow_realistic_stroke,
+		"allow_miscue": allow_miscue,
 	}
 
 

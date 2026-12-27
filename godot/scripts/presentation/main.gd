@@ -59,6 +59,8 @@ var shot_history: ShotHistory = ShotHistory.new()
 var replay_ctrl: ReplayController = ReplayController.new()
 var shot_sandbox: ShotPracticeSandbox = ShotPracticeSandbox.new()
 var best_shot_tracker: BestShotTracker = BestShotTracker.new()
+var stroke_calibrator: StrokeCalibrator = StrokeCalibrator.new()
+var dramatic_cam: DramaticCameraDirector = DramaticCameraDirector.new()
 
 @onready var world_env: WorldEnvironment = $WorldEnvironment
 @onready var table_builder: TableBuilder = $TableBuilder
@@ -241,9 +243,12 @@ var _peek_crouch_active: bool = false
 var _last_pre_shot_state: Dictionary = {}
 var _last_intended_shot: Dictionary = {}
 var _last_executed_shot: Dictionary = {}
+var _pending_pvp_intended_shot: Dictionary = {}
 var _last_shot_was_local_player: bool = false
 var last_shot_analysis: Dictionary = {}
 var _error_review_active: bool = false
+var _effective_realistic_stroke: bool = false
+var _effective_miscue_enabled: bool = false
 var _settle_token: Dictionary = {}
 var _playback_token: Dictionary = {}
 var _ai_turn_token: Dictionary = {}
@@ -294,6 +299,9 @@ func _ready() -> void:
 	_last_applied_cloth_theme = graphics_settings.cloth_theme
 	graphics_mgr.apply_all(graphics_settings)
 	aim_assist.set_mode_id(graphics_settings.aim_assist_mode)
+	stroke_calibrator.import_profile(graphics_settings.thumb_arc_profile)
+	stroke_calibrator.set_left_hand_mirror(graphics_settings.thumb_arc_left_hand)
+	dramatic_cam.set_mode(graphics_settings.dramatic_cam_mode)
 	music.start_playback()
 	settings_menu.set_current_music_track(music.get_current_track_display())
 
@@ -419,11 +427,18 @@ func _ready() -> void:
 	settings_menu.settings_changed.connect(_on_graphics_settings_changed)
 	settings_menu.closed.connect(_on_settings_menu_closed)
 	settings_menu.next_music_requested.connect(_on_next_music_requested)
+	settings_menu.stroke_mode_changed.connect(_on_stroke_mode_changed)
+	settings_menu.miscue_enabled_changed.connect(_on_miscue_enabled_changed)
+	settings_menu.thumb_arc_left_hand_changed.connect(_on_thumb_arc_left_hand_changed)
+	settings_menu.thumb_arc_calibrated.connect(_on_thumb_arc_calibrated)
+	settings_menu.thumb_arc_reset_requested.connect(_on_thumb_arc_reset_requested)
+	settings_menu.dramatic_cam_mode_changed.connect(_on_dramatic_cam_mode_changed)
 	glossary_modal.closed.connect(_sync_mobile_and_input_state)
 	crash_modal.closed.connect(_sync_mobile_and_input_state)
 
 	_connect_input_router()
 	input_router.bind_mobile_controls(mobile_ctrl)
+	_sync_stroke_and_miscue_runtime()
 
 	var want_mobile := GraphicsSettings.is_mobile_platform()
 	if not want_mobile:
@@ -646,6 +661,153 @@ func _apply_rule_policy(policy: Dictionary, preferred_aim: String = "") -> void:
 		aim_assist.set_mode_id(norm_aim)
 	if camera_rig != null and not bool(active_rule_policy.get("allow_top_down", true)):
 		camera_rig.enforce_no_top_down()
+	_sync_stroke_and_miscue_runtime(true, true)
+
+
+func _get_active_tip_grip_limit() -> float:
+	var tip_data := EquipmentCatalog.get_tip(_active_tip_id)
+	var phys_ov: Variant = tip_data.get("physics_overrides", {})
+	if phys_ov is Dictionary and (phys_ov as Dictionary).has("max_tip_offset"):
+		return clampf(float((phys_ov as Dictionary)["max_tip_offset"]), 0.50, 0.90)
+	return MAX_TIP_RADIUS
+
+
+func _compute_effective_realistic_stroke() -> bool:
+	if graphics_settings == null:
+		return false
+	if app_mode == AppMode.CHALLENGE:
+		return false
+	return (
+		graphics_settings.stroke_mode == StrokeCalibrator.MODE_REALISTIC
+		and bool(active_rule_policy.get("allow_realistic_stroke", true))
+	)
+
+
+func _compute_effective_miscue_enabled() -> bool:
+	if graphics_settings == null:
+		return false
+	if app_mode == AppMode.CHALLENGE or app_mode == AppMode.LAN_PVP:
+		return false
+	return (
+		graphics_settings.miscue_enabled
+		and bool(active_rule_policy.get("allow_miscue", true))
+	)
+
+
+func _sync_stroke_and_miscue_runtime(sync_physics: bool = true, force_sync_physics: bool = false) -> void:
+	var eff_realistic := _compute_effective_realistic_stroke()
+	var eff_miscue := _compute_effective_miscue_enabled()
+	_effective_realistic_stroke = eff_realistic
+	_effective_miscue_enabled = eff_miscue
+
+	if input_router != null:
+		input_router.set_stroke_calibrator(stroke_calibrator, eff_realistic)
+
+	var tip_grip := _get_active_tip_grip_limit()
+	if hud != null:
+		hud.set_realistic_stroke_indicator(eff_realistic)
+		hud.set_strike_tip_limits(tip_grip, eff_miscue)
+	if mobile_ctrl != null:
+		mobile_ctrl.set_strike_tip_limits(tip_grip, eff_miscue)
+
+	_clamp_tip()
+
+	if sync_physics and sim_bridge != null and sim_bridge.is_ready():
+		var cur_cfg := sim_bridge.get_active_physics_config()
+		var cur_miscue := bool(cur_cfg.get("enable_miscue", false))
+		var is_busy := (
+			not force_sync_physics
+			and (
+				phase == PlayPhase.SIMULATING
+				or _is_ai_turn_phase()
+				or _ai_shot_in_flight
+				or _demo_active
+				or _best_shot_replay_active
+			)
+		)
+		if cur_miscue != eff_miscue and not is_busy:
+			cur_cfg["enable_miscue"] = eff_miscue
+			sim_bridge.set_config(cur_cfg)
+			if not sim_bridge.active_physics_profile.is_empty():
+				var prof_cfg: Variant = sim_bridge.active_physics_profile.get("physics_config", {})
+				if prof_cfg is Dictionary:
+					(prof_cfg as Dictionary)["enable_miscue"] = eff_miscue
+			_preview_dirty = true
+
+
+func _collect_dramatic_critical_ball_ids(state_dict: Dictionary) -> Array[int]:
+	var ids: Array[int] = [8]
+	if app_mode == AppMode.CHALLENGE and challenge_mode != null and not challenge_mode.active_stage.is_empty():
+		var tgt_var: Variant = challenge_mode.active_stage.get("target_balls", [])
+		if tgt_var is Array:
+			for tid_v in (tgt_var as Array):
+				var tid := int(tid_v)
+				if tid > 0 and not ids.has(tid):
+					ids.append(tid)
+	elif app_mode == AppMode.GHOST_CHALLENGE:
+		var alive_obj: Array[int] = []
+		for b_var in state_dict.get("balls", []):
+			if b_var is Dictionary and str((b_var as Dictionary).get("state", "stationary")) != "pocketed":
+				var bid := int((b_var as Dictionary).get("id", -1))
+				if bid > 0 and not alive_obj.has(bid):
+					alive_obj.append(bid)
+		if alive_obj.size() == 1 and not ids.has(alive_obj[0]):
+			ids.append(alive_obj[0])
+	return ids
+
+
+func _begin_dramatic_playback(state_for_context: Dictionary, is_replay_mode: bool, is_lan_live_mode: bool) -> void:
+	if dramatic_cam == null or sim_bridge == null:
+		return
+	var crit_ids := _collect_dramatic_critical_ball_ids(state_for_context)
+	dramatic_cam.begin_shot(sim_bridge.get_table_geometry(), {
+		"is_replay": is_replay_mode,
+		"is_lan_live": is_lan_live_mode,
+		"critical_ball_ids": crit_ids,
+		"allow_camera_zoom": (not is_vr_mode and camera_rig != null and camera_rig.mode != CameraRig.Mode.TOP_DOWN),
+	})
+	if replay_ctrl != null:
+		replay_ctrl.set_dramatic_scale(1.0)
+		replay_ctrl.set_paused(false)
+	if camera_rig != null:
+		camera_rig.clear_dramatic_focus(true)
+
+
+func set_stroke_feel_settings(stroke_mode: String, miscue_enabled: bool, dramatic_mode: String) -> void:
+	if graphics_settings != null:
+		graphics_settings.set_stroke_mode(stroke_mode, false)
+		graphics_settings.set_miscue_enabled(miscue_enabled, false)
+		graphics_settings.set_dramatic_cam_mode(dramatic_mode, false)
+	if dramatic_cam != null:
+		dramatic_cam.set_mode(graphics_settings.dramatic_cam_mode if graphics_settings != null else dramatic_mode)
+	_sync_stroke_and_miscue_runtime()
+
+
+func get_stroke_calibrator() -> StrokeCalibrator:
+	return stroke_calibrator
+
+
+func get_dramatic_camera_director() -> DramaticCameraDirector:
+	return dramatic_cam
+
+
+func get_replay_controller() -> ReplayController:
+	return replay_ctrl
+
+
+func skip_active_playback() -> int:
+	if dramatic_cam != null:
+		dramatic_cam.request_skip()
+		dramatic_cam.end_shot()
+	if camera_rig != null:
+		camera_rig.clear_dramatic_focus(true)
+	if replay_ctrl == null:
+		return 0
+	replay_ctrl.set_dramatic_scale(1.0)
+	replay_ctrl.set_paused(false)
+	if phase != PlayPhase.SIMULATING or not replay_ctrl.playing:
+		return 0
+	return replay_ctrl.skip_to_end(true)
 
 
 func _is_top_down_allowed() -> bool:
@@ -732,7 +894,10 @@ func _apply_equipment_internal(
 		cue_id,
 		tip_id,
 		sim_bridge.get_default_table_spec(),
-		sim_bridge.get_default_config()
+		sim_bridge.get_default_config(),
+		"",
+		"",
+		_compute_effective_miscue_enabled()
 	)
 	var res := sim_bridge.apply_physics_profile(profile)
 	if not bool(res.get("ok", false)):
@@ -800,6 +965,7 @@ func _apply_equipment_internal(
 		graphics_settings.save_settings()
 
 	_sync_ball_contact_ao()
+	_sync_stroke_and_miscue_runtime(false)
 	_update_cue_clearance()
 	_preview_dirty = true
 	_hud_dirty = true
@@ -1397,6 +1563,7 @@ func enter_main_menu(keep_lan: bool = false) -> void:
 	active_mode = free_play_mode
 	game_mode = free_play_mode
 	phase = PlayPhase.AIMING
+	_sync_stroke_and_miscue_runtime()
 	sand_table.clear_all()
 	aim_assist.clear()
 	hud.set_coach_guide(false)
@@ -1448,6 +1615,7 @@ func enter_free_play() -> void:
 	app_mode = AppMode.FREE_PLAY
 	active_mode = free_play_mode
 	game_mode = free_play_mode
+	_sync_stroke_and_miscue_runtime()
 	sand_table.clear_all()
 	menu_ctrl.hide_all()
 	var caps := _build_effective_hud_capabilities()
@@ -1643,6 +1811,7 @@ func _start_pve_match_internal(
 		policy
 	)
 	_apply_rule_policy(match_mode.rule_policy)
+	match_mode.record_stroke_mode_used(_effective_realistic_stroke)
 	ball_manager.clear_drop_animations()
 	ball_manager.apply_state(current_state, false)
 	_sync_ball_contact_ao()
@@ -2094,6 +2263,7 @@ func start_ghost_run(cfg: Dictionary) -> bool:
 	current_state = ghost_mode.start_run(run_cfg, sim_bridge.get_table_geometry())
 	_apply_rule_policy(ghost_mode.rule_policy)
 	ghost_mode.record_session_aim_mode(aim_assist.get_mode_id())
+	ghost_mode.record_stroke_mode_used(_effective_realistic_stroke)
 
 	# Astra Contract 5: Immediately persist DAILY_FIRST before shot 1 to prevent quit-scumming.
 	if ghost_mode.sub_mode == GhostChallengeMode.GhostSubMode.DAILY_FIRST:
@@ -2205,6 +2375,7 @@ func resume_daily_first_ghost(daily_id: String = "") -> bool:
 
 	_apply_rule_policy(ghost_mode.rule_policy)
 	ghost_mode.record_session_aim_mode(aim_assist.get_mode_id())
+	ghost_mode.record_stroke_mode_used(_effective_realistic_stroke)
 
 	current_state = ghost_mode.current_state.duplicate(true)
 	ball_manager.clear_drop_animations()
@@ -2294,6 +2465,7 @@ func advance_ghost_frame() -> bool:
 
 	_apply_rule_policy(ghost_mode.rule_policy)
 	ghost_mode.record_session_aim_mode(aim_assist.get_mode_id())
+	ghost_mode.record_stroke_mode_used(_effective_realistic_stroke)
 
 	if ghost_mode.sub_mode == GhostChallengeMode.GhostSubMode.DAILY_FIRST:
 		progress_store.update_daily_first_progress(
@@ -2462,7 +2634,8 @@ func _settle_and_build_ghost_series_info() -> Dictionary:
 				ghost_mode.player_frames,
 				ghost_mode.ghost_frames,
 				ghost_mode.used_pro_none_all_run,
-				ghost_mode.used_sight_or_harder_all_run
+				ghost_mode.used_sight_or_harder_all_run,
+				ghost_mode.used_realistic_stroke_all_run
 			)
 			if recorded:
 				var t_name := str(EquipmentCatalog.get_table(ghost_mode.table_id).get("name", ""))
@@ -2815,6 +2988,7 @@ func play_best_shot_replay() -> bool:
 	camera_rig.begin_shot(cue_pos, shot_yaw, focus_target)
 	phase = PlayPhase.SIMULATING
 	_playback_token = shot_sandbox.make_token()
+	_begin_dramatic_playback(pre_state as Dictionary, true, false)
 	replay_ctrl.start(replay_summary, true)
 	_sync_mobile_and_input_state()
 	return true
@@ -2829,10 +3003,13 @@ func stop_best_shot_replay() -> bool:
 	_best_shot_replay_hold_timer = -1.0
 
 	replay_ctrl.stop()
+	if dramatic_cam != null:
+		dramatic_cam.end_shot()
 	audio.stop_rolling()
 	if haptics != null:
 		haptics.stop_rolling()
 	camera_rig.end_shot()
+	camera_rig.clear_dramatic_focus(true)
 	if hud != null:
 		hud.set_best_shot_replay_banner(false)
 
@@ -2893,6 +3070,7 @@ func stop_best_shot_replay() -> bool:
 	var rp_v: Variant = snap.get("active_rule_policy", {})
 	if rp_v is Dictionary and not (rp_v as Dictionary).is_empty():
 		active_rule_policy = (rp_v as Dictionary).duplicate(true)
+	_sync_stroke_and_miscue_runtime()
 	if aim_assist != null:
 		aim_assist.set_mode_id(str(snap.get("aim_assist_mode", AimAssist.MODE_GEOMETRIC_PRO)))
 	if camera_rig != null:
@@ -3240,6 +3418,10 @@ func _execute_coach_demo_shot() -> void:
 	camera_rig.begin_shot(_cue_pos_at_shot, aim_yaw, preview_target)
 	phase = PlayPhase.SIMULATING
 	_playback_token = shot_sandbox.make_token()
+	if dramatic_cam != null:
+		dramatic_cam.end_shot()
+	camera_rig.clear_dramatic_focus(true)
+	replay_ctrl.set_dramatic_scale(1.0)
 	replay_ctrl.start(summary, false)
 
 
@@ -3301,11 +3483,14 @@ func _apply_stage_start_aim(stage: Dictionary) -> void:
 func _cancel_active_actions() -> void:
 	_set_peek_crouch(false)
 	replay_ctrl.stop()
+	if dramatic_cam != null:
+		dramatic_cam.end_shot()
 	audio.stop_rolling()
 	if haptics != null:
 		haptics.stop_rolling()
 		haptics.stop_power_bow_hold()
 	camera_rig.end_shot()
+	camera_rig.clear_dramatic_focus(true)
 	_demo_active = false
 	_is_coach_demo_playback = false
 	_demo_prep_timer = 0.0
@@ -3464,20 +3649,37 @@ func trigger_shot(custom_speed: float = -1.0, from_ai: bool = false) -> Dictiona
 	var speed := preset_power if custom_speed < 0.0 else clampf(custom_speed, MIN_POWER, MAX_POWER)
 	CrashDiag.mark("TRIGGER_SHOT_START", "spd=%.2f yaw=%.3f tx=%.2f ty=%.2f ai=%s sb=%s" % [speed, aim_yaw, tip_x, tip_y, str(from_ai), str(shot_sandbox.active)], true)
 	_update_cue_clearance()
-	var shot_input := build_shot_input(speed)
+	var stroke_res: Dictionary = {}
+	if not from_ai and input_router != null:
+		stroke_res = input_router.consume_last_stroke_result()
+	var intended_shot := build_shot_input(speed)
+	var shot_input := intended_shot.duplicate(true)
+	var apply_realistic_yaw := (
+		not from_ai
+		and not shot_sandbox.active
+		and not _is_coach_demo_playback
+		and _effective_realistic_stroke
+		and app_mode != AppMode.CHALLENGE
+	)
+	if apply_realistic_yaw and not stroke_res.is_empty():
+		var yaw_err := float(stroke_res.get("yaw_error_rad", 0.0))
+		if is_finite(yaw_err):
+			shot_input["aim_yaw"] = float(intended_shot["aim_yaw"]) + yaw_err
 
 	if not from_ai and not shot_sandbox.active:
-		var hist_shot := shot_input.duplicate(true)
+		var hist_shot := intended_shot.duplicate(true)
 		hist_shot["user_elevation_deg"] = user_elevation_deg
 		shot_history.push(current_state, hist_shot)
 		if app_mode == AppMode.CHALLENGE and challenge_mode != null:
 			challenge_mode.record_master_eligibility(aim_assist.uses_physics_preview())
 		if app_mode == AppMode.PVE_MATCH and match_mode != null:
 			match_mode.record_session_assist_used(aim_assist.get_mode_id())
+			match_mode.record_stroke_mode_used(_effective_realistic_stroke)
 			if camera_rig != null and (camera_rig.mode == CameraRig.Mode.TOP_DOWN or camera_rig.post_shot_policy == CameraRig.PostShotPolicy.TOP_DOWN):
 				match_mode.record_top_down_used()
 		elif app_mode == AppMode.GHOST_CHALLENGE and ghost_mode != null:
 			ghost_mode.record_session_aim_mode(aim_assist.get_mode_id())
+			ghost_mode.record_stroke_mode_used(_effective_realistic_stroke)
 			if camera_rig != null and (camera_rig.mode == CameraRig.Mode.TOP_DOWN or camera_rig.post_shot_policy == CameraRig.PostShotPolicy.TOP_DOWN):
 				ghost_mode.record_top_down_used()
 			if ghost_mode.bih_available:
@@ -3489,7 +3691,7 @@ func trigger_shot(custom_speed: float = -1.0, from_ai: bool = false) -> Dictiona
 				if mobile_ctrl != null:
 					mobile_ctrl.apply_capabilities(g_caps)
 		_last_pre_shot_state = current_state.duplicate(true)
-		_last_intended_shot = shot_input.duplicate(true)
+		_last_intended_shot = intended_shot.duplicate(true)
 		_last_executed_shot = shot_input.duplicate(true)
 		_last_shot_was_local_player = true
 	elif from_ai:
@@ -3549,9 +3751,22 @@ func trigger_shot(custom_speed: float = -1.0, from_ai: bool = false) -> Dictiona
 		var pull := 0.025 + clampf((speed - MIN_POWER) / (MAX_POWER - MIN_POWER), 0.0, 1.0) * 0.28
 		cue_visual.trigger_strike(pull)
 	CrashDiag.mark("AUDIO_CUE_STRIKE", "spd=%.2f" % speed)
-	audio.play_cue_strike(speed, _cue_pos_at_shot)
-	if haptics != null and not from_ai:
-		haptics.play_cue_strike(speed)
+	var shot_miscued := bool(summary.get("miscued", false))
+	var shot_grip := clampf(float(summary.get("grip_factor", 1.0)), 0.0, 1.0)
+	if shot_miscued:
+		audio.play_miscue(speed, shot_grip, _cue_pos_at_shot)
+		if haptics != null and not from_ai:
+			haptics.play_miscue_haptic(clampf(1.0 - shot_grip * 0.45, 0.35, 1.0))
+		if hud != null and not from_ai:
+			hud.show_banner(
+				"◆ 滑杆！击点超皮头极限（抓合 %d%%）" % int(round(shot_grip * 100.0)),
+				Color(1.0, 0.56, 0.28),
+				2.6
+			)
+	else:
+		audio.play_cue_strike(speed, _cue_pos_at_shot)
+		if haptics != null and not from_ai:
+			haptics.play_cue_strike(speed)
 	CrashDiag.mark("VFX_CHALK")
 	_emit_strike_chalk_vfx(_cue_pos_at_shot, aim_yaw, speed, tip_x, tip_y)
 	aim_assist.clear()
@@ -3560,6 +3775,7 @@ func trigger_shot(custom_speed: float = -1.0, from_ai: bool = false) -> Dictiona
 	phase = PlayPhase.SIMULATING
 	_sim_hud_accum_t = 0.0
 	_playback_token = shot_sandbox.make_token()
+	_begin_dramatic_playback(current_state, false, false)
 	replay_ctrl.start(summary, false)
 	_refresh_hud()
 	return summary
@@ -3588,6 +3804,7 @@ func start_replay() -> void:
 	ball_manager.clear_drop_animations()
 	camera_rig.begin_shot(_cue_pos_at_shot, aim_yaw, _last_contact_pos if _has_last_contact_pos else Vector3.ZERO)
 	_playback_token = shot_sandbox.make_token()
+	_begin_dramatic_playback(_saved_state_for_replay, true, false)
 	replay_ctrl.start(replay_summary, true)
 	_refresh_hud()
 	hud.show_banner("回放上一杆 (%.2fx)" % replay_ctrl.get_speed(), Color(0.55, 0.85, 1.0), 1.5)
@@ -3611,10 +3828,13 @@ func undo_last_shot() -> void:
 	_set_peek_crouch(false)
 	_clear_post_shot_analysis_ui(true)
 	replay_ctrl.stop()
+	if dramatic_cam != null:
+		dramatic_cam.end_shot()
 	audio.stop_rolling()
 	if haptics != null:
 		haptics.stop_rolling()
 	camera_rig.end_shot()
+	camera_rig.clear_dramatic_focus(true)
 	_reset_hot_hand_chain(true)
 	_settle_timer = 0.0
 	var entry := shot_history.pop()
@@ -3752,6 +3972,13 @@ func open_settings_menu() -> void:
 	if input_router != null:
 		input_router.reset_transient_state()
 	settings_menu.open(graphics_settings)
+	settings_menu.sync_stroke_and_feel_settings(
+		graphics_settings.stroke_mode,
+		graphics_settings.miscue_enabled,
+		graphics_settings.thumb_arc_profile,
+		graphics_settings.thumb_arc_left_hand,
+		graphics_settings.dramatic_cam_mode
+	)
 	_sync_mobile_and_input_state()
 
 
@@ -4544,9 +4771,19 @@ func _trigger_lan_pvp_shot(custom_speed: float, from_ai: bool) -> Dictionary:
 	var speed := preset_power if custom_speed < 0.0 else clampf(custom_speed, MIN_POWER, MAX_POWER)
 	CrashDiag.mark("PVP_TRIGGER_SHOT", "spd=%.2f yaw=%.3f host=%s" % [speed, aim_yaw, str(lan_session != null and lan_session.is_host())], true)
 	_update_cue_clearance()
-	var shot_input := build_shot_input(speed)
+	var stroke_res: Dictionary = {}
+	if input_router != null:
+		stroke_res = input_router.consume_last_stroke_result()
+	var intended_shot := build_shot_input(speed)
+	var shot_input := intended_shot.duplicate(true)
+	if _effective_realistic_stroke and not stroke_res.is_empty():
+		var yaw_err := float(stroke_res.get("yaw_error_rad", 0.0))
+		if is_finite(yaw_err):
+			shot_input["aim_yaw"] = float(intended_shot["aim_yaw"]) + yaw_err
+	_pending_pvp_intended_shot = intended_shot.duplicate(true)
 	preset_power = speed
 	match_mode.record_session_assist_used(aim_assist.get_mode_id())
+	match_mode.record_stroke_mode_used(_effective_realistic_stroke)
 	if camera_rig != null and (camera_rig.mode == CameraRig.Mode.TOP_DOWN or camera_rig.post_shot_policy == CameraRig.PostShotPolicy.TOP_DOWN):
 		match_mode.record_top_down_used()
 	if lan_session != null:
@@ -4695,10 +4932,12 @@ func _start_pvp_shot_playback(shot_input: Dictionary, summary: Dictionary, is_lo
 
 	if is_local_shooter:
 		_last_pre_shot_state = current_state.duplicate(true)
-		_last_intended_shot = shot_input.duplicate(true)
+		_last_intended_shot = _pending_pvp_intended_shot.duplicate(true) if not _pending_pvp_intended_shot.is_empty() else shot_input.duplicate(true)
+		_pending_pvp_intended_shot.clear()
 		_last_executed_shot = shot_input.duplicate(true)
 		_last_shot_was_local_player = true
 	else:
+		_pending_pvp_intended_shot.clear()
 		_last_shot_was_local_player = false
 
 	var shot_yaw := float(shot_input.get("aim_yaw", aim_yaw if is_local_shooter else _remote_aim_yaw))
@@ -4757,6 +4996,7 @@ func _start_pvp_shot_playback(shot_input: Dictionary, summary: Dictionary, is_lo
 	phase = PlayPhase.SIMULATING
 	_sim_hud_accum_t = 0.0
 	_playback_token = shot_sandbox.make_token()
+	_begin_dramatic_playback(current_state, false, true)
 	replay_ctrl.start(summary, false)
 	_refresh_hud()
 
@@ -5266,6 +5506,36 @@ func _on_next_music_requested() -> void:
 	hud.show_banner("♪ 正在播放：" + music.get_current_track_display(), Color(0.98, 0.86, 0.50), 2.2)
 
 
+func _on_stroke_mode_changed(mode: String) -> void:
+	graphics_settings.set_stroke_mode(mode)
+	_sync_stroke_and_miscue_runtime()
+
+
+func _on_miscue_enabled_changed(enabled: bool) -> void:
+	graphics_settings.set_miscue_enabled(enabled)
+	_sync_stroke_and_miscue_runtime()
+
+
+func _on_thumb_arc_left_hand_changed(left_hand: bool) -> void:
+	graphics_settings.set_thumb_arc_left_hand(left_hand)
+	stroke_calibrator.set_left_hand_mirror(left_hand)
+
+
+func _on_thumb_arc_calibrated(profile: Dictionary) -> void:
+	graphics_settings.set_thumb_arc_profile(profile)
+	stroke_calibrator.import_profile(profile)
+
+
+func _on_thumb_arc_reset_requested() -> void:
+	graphics_settings.reset_thumb_arc_profile()
+	stroke_calibrator.reset_calibration()
+
+
+func _on_dramatic_cam_mode_changed(mode: String) -> void:
+	graphics_settings.set_dramatic_cam_mode(mode)
+	dramatic_cam.set_mode(mode)
+
+
 func _sync_ui_scale_index_from_settings() -> void:
 	var best_idx := 1
 	var best_diff := INF
@@ -5330,10 +5600,19 @@ func _process(delta: float) -> void:
 			if _best_shot_replay_active and phase == PlayPhase.SIMULATING:
 				var bsample := sim_bridge.sample_last_shot(bt)
 				if not bsample.is_empty():
-					ball_manager.apply_state(bsample, false, true, delta * replay_ctrl.get_speed())
+					var b_eff_spd := replay_ctrl.get_effective_speed()
+					ball_manager.apply_state(bsample, false, true, delta * b_eff_spd)
 					_sync_ball_contact_ao()
+					if dramatic_cam != null:
+						var bd_res := dramatic_cam.update_frame(delta, replay_ctrl.physics_time, bsample.get("balls", []))
+						replay_ctrl.set_dramatic_scale(float(bd_res.get("time_scale", 1.0)))
+						camera_rig.set_dramatic_focus(
+							bool(bd_res.get("active", false)),
+							bd_res.get("focus_pos", Vector3.ZERO) as Vector3,
+							float(bd_res.get("focus_intensity", 0.0))
+						)
 					var bmetrics := _compute_active_focus_and_speed(bsample)
-					audio.update_rolling(float(bmetrics["total_speed"]), replay_ctrl.get_speed())
+					audio.update_rolling(float(bmetrics["total_speed"]), replay_ctrl.get_effective_speed())
 					camera_rig.update_shot_camera(delta, bmetrics["focus"] as Vector3)
 				else:
 					camera_rig.update_shot_camera(delta, _last_contact_pos if _has_last_contact_pos else Vector3.ZERO)
@@ -5639,12 +5918,21 @@ func _process(delta: float) -> void:
 		if phase == PlayPhase.SIMULATING:
 			var sample := sim_bridge.sample_last_shot(t)
 			if not sample.is_empty():
-				ball_manager.apply_state(sample, aim_assist.shows_spin_arrow(), true, delta * replay_ctrl.get_speed())
+				var eff_spd := replay_ctrl.get_effective_speed()
+				ball_manager.apply_state(sample, aim_assist.shows_spin_arrow(), true, delta * eff_spd)
 				_sync_ball_contact_ao()
+				if dramatic_cam != null and not _is_coach_demo_playback:
+					var d_res := dramatic_cam.update_frame(delta, replay_ctrl.physics_time, sample.get("balls", []))
+					replay_ctrl.set_dramatic_scale(float(d_res.get("time_scale", 1.0)))
+					camera_rig.set_dramatic_focus(
+						bool(d_res.get("active", false)),
+						d_res.get("focus_pos", Vector3.ZERO) as Vector3,
+						float(d_res.get("focus_intensity", 0.0))
+					)
 				var metrics := _compute_active_focus_and_speed(sample)
 				coach_focus = metrics["focus"] as Vector3
 				cue_speed_now = float(metrics.get("cue_speed", 0.0))
-				audio.update_rolling(float(metrics["total_speed"]), replay_ctrl.get_speed())
+				audio.update_rolling(float(metrics["total_speed"]), replay_ctrl.get_effective_speed())
 				if haptics != null and not replay_ctrl.is_replay and not _is_coach_demo_playback:
 					haptics.update_rolling(float(metrics["total_speed"]), delta)
 				camera_rig.update_shot_camera(delta, coach_focus)
@@ -5752,13 +6040,60 @@ func _unhandled_input(event: InputEvent) -> void:
 	if _best_shot_replay_active:
 		if event is InputEventKey:
 			var bkev := event as InputEventKey
-			if bkev.pressed and not bkev.echo and bkev.keycode == KEY_ESCAPE:
-				stop_best_shot_replay()
-				var bvp := get_viewport()
-				if bvp != null:
-					bvp.set_input_as_handled()
+			if bkev.pressed and not bkev.echo:
+				if bkev.keycode == KEY_SPACE and dramatic_cam != null and dramatic_cam.active:
+					dramatic_cam.request_skip()
+					replay_ctrl.set_dramatic_scale(1.0)
+					camera_rig.clear_dramatic_focus(false)
+					var bvp_sp := get_viewport()
+					if bvp_sp != null:
+						bvp_sp.set_input_as_handled()
+				elif bkev.keycode == KEY_ESCAPE:
+					if phase == PlayPhase.SIMULATING and replay_ctrl.playing:
+						skip_active_playback()
+					stop_best_shot_replay()
+					var bvp := get_viewport()
+					if bvp != null:
+						bvp.set_input_as_handled()
+		elif event is InputEventScreenTouch:
+			var bstev := event as InputEventScreenTouch
+			if bstev.pressed and dramatic_cam != null and dramatic_cam.active:
+				dramatic_cam.request_skip()
+				replay_ctrl.set_dramatic_scale(1.0)
+				camera_rig.clear_dramatic_focus(false)
+				var bvp_t := get_viewport()
+				if bvp_t != null:
+					bvp_t.set_input_as_handled()
 		return
 	_sync_input_router_context()
+	if phase == PlayPhase.SIMULATING and not _is_any_modal_open():
+		if event is InputEventKey:
+			var skev := event as InputEventKey
+			if skev.pressed and not skev.echo:
+				if skev.keycode == KEY_SPACE and dramatic_cam != null and dramatic_cam.active:
+					dramatic_cam.request_skip()
+					replay_ctrl.set_dramatic_scale(1.0)
+					camera_rig.clear_dramatic_focus(false)
+					var svp_sp := get_viewport()
+					if svp_sp != null:
+						svp_sp.set_input_as_handled()
+					return
+				elif skev.keycode == KEY_ESCAPE and replay_ctrl.is_replay:
+					skip_active_playback()
+					var svp_esc := get_viewport()
+					if svp_esc != null:
+						svp_esc.set_input_as_handled()
+					return
+		elif event is InputEventScreenTouch:
+			var sstev := event as InputEventScreenTouch
+			if sstev.pressed and dramatic_cam != null and dramatic_cam.active:
+				dramatic_cam.request_skip()
+				replay_ctrl.set_dramatic_scale(1.0)
+				camera_rig.clear_dramatic_focus(false)
+				var svp_t := get_viewport()
+				if svp_t != null:
+					svp_t.set_input_as_handled()
+				return
 	if event is InputEventKey:
 		var kev := event as InputEventKey
 		if kev.pressed and not kev.echo and kev.keycode == KEY_ESCAPE:
@@ -6175,6 +6510,8 @@ func _on_replay_event(ev: Dictionary) -> void:
 			if vr_haptics and imp >= 0.10:
 				vr_session.pulse_hand("right", 110.0, clampf(imp * 0.32, 0.10, 0.48), 0.030)
 		"ball_jaw":
+			if dramatic_cam != null:
+				dramatic_cam.notify_past_jaw_hit(int(ev.get("ball_a", -1)), float(ev.get("time", replay_ctrl.physics_time)))
 			audio.play_jaw(imp, pos)
 			if live_haptics:
 				haptics.play_jaw(imp)
@@ -6195,6 +6532,12 @@ func _on_replay_event(ev: Dictionary) -> void:
 
 
 func _on_playback_finished(was_replay: bool) -> void:
+	if dramatic_cam != null:
+		dramatic_cam.end_shot()
+	if camera_rig != null:
+		camera_rig.clear_dramatic_focus(true)
+	if replay_ctrl != null:
+		replay_ctrl.set_dramatic_scale(1.0)
 	if _best_shot_replay_active:
 		replay_ctrl.stop()
 		audio.stop_rolling()
@@ -6415,7 +6758,8 @@ func _on_playback_finished(was_replay: bool) -> void:
 					abs(match_mode.player_frames - match_mode.ai_frames),
 					match_mode.used_no_top_down_all_match,
 					match_mode.used_pro_none_all_match,
-					match_mode.tour_rules_revision
+					match_mode.tour_rules_revision,
+					match_mode.used_realistic_stroke_all_match
 				)
 			progress_store.record_pve_result(match_mode.difficulty, player_won)
 			var new_rank := RankSystem.compute_rank_summary(progress_store)
@@ -7409,6 +7753,7 @@ func _enter_retry_sandbox_with_record(record: Dictionary) -> bool:
 
 	active_rule_policy = SessionRulePolicy.for_sandbox(str(res.get("aim_mode", aim_assist.get_mode_id())))
 	_cancel_active_actions()
+	_sync_stroke_and_miscue_runtime()
 	_error_review_active = false
 	if aim_assist != null:
 		aim_assist.clear_error_comparison()
@@ -7556,6 +7901,7 @@ func _restore_from_sandbox_snapshot(snap: Dictionary) -> void:
 		active_rule_policy = (rp_var as Dictionary).duplicate(true)
 	else:
 		active_rule_policy = SessionRulePolicy.for_free_play()
+	_sync_stroke_and_miscue_runtime()
 
 	aim_assist.set_mode_id(str(snap.get("aim_assist_mode", AimAssist.MODE_GEOMETRIC_PRO)))
 	aim_assist.clear_error_comparison()
@@ -7929,9 +8275,10 @@ func _trigger_free_play_post_shot_voice(summary: Dictionary, final_state: Dictio
 # ---------------------------------------------------------------------------
 
 func _clamp_tip() -> void:
+	var max_r := 0.94 if _effective_miscue_enabled else _get_active_tip_grip_limit()
 	var v := Vector2(tip_x, tip_y)
-	if v.length() > MAX_TIP_RADIUS:
-		v = v.normalized() * MAX_TIP_RADIUS
+	if v.length() > max_r:
+		v = v.normalized() * max_r
 		tip_x = v.x
 		tip_y = v.y
 

@@ -123,6 +123,7 @@ func _default_tour_record() -> Dictionary:
 		"best_margin": 0,
 		"no_top_down_clear": false,
 		"pro_none_clear": false,
+		"realistic_stroke_clear": false,
 		"rules_revision": 1,
 	}
 
@@ -137,6 +138,7 @@ func _default_ghost_record() -> Dictionary:
 		"best_against": 0,
 		"tables_cleared": empty_tables,
 		"pro_none_clear": false,
+		"realistic_stroke_clear": false,
 		"sight_line_or_harder_tables": empty_hard,
 		"best_cleared": 0,
 		"total_frames": 0,
@@ -177,6 +179,7 @@ func _sanitize_ghost_record(raw: Dictionary) -> Dictionary:
 		"best_against": maxi(0, int(raw.get("best_against", 0))),
 		"tables_cleared": _sanitize_string_array(raw.get("tables_cleared", [])),
 		"pro_none_clear": bool(raw.get("pro_none_clear", false)),
+		"realistic_stroke_clear": bool(raw.get("realistic_stroke_clear", false)),
 		"sight_line_or_harder_tables": _sanitize_string_array(raw.get("sight_line_or_harder_tables", [])),
 		"best_cleared": maxi(0, int(raw.get("best_cleared", 0))),
 		"total_frames": maxi(0, int(raw.get("total_frames", 0))),
@@ -442,6 +445,7 @@ func load_progress() -> void:
 				"best_margin": maxi(0, int(entry.get("best_margin", 0))),
 				"no_top_down_clear": bool(entry.get("no_top_down_clear", false)),
 				"pro_none_clear": bool(entry.get("pro_none_clear", false)),
+				"realistic_stroke_clear": bool(entry.get("realistic_stroke_clear", false)),
 				"rules_revision": maxi(1, int(entry.get("rules_revision", 1))),
 			}
 
@@ -714,7 +718,8 @@ func record_tour_match_result(
 	frame_margin: int = 1,
 	no_top_down: bool = false,
 	pro_none: bool = false,
-	rules_revision: int = 1
+	rules_revision: int = 1,
+	realistic_stroke_used: bool = false
 ) -> bool:
 	var sid := station_id.strip_edges()
 	if sid.is_empty():
@@ -734,6 +739,8 @@ func record_tour_match_result(
 			entry["no_top_down_clear"] = true
 		if pro_none:
 			entry["pro_none_clear"] = true
+		if realistic_stroke_used:
+			entry["realistic_stroke_clear"] = true
 	_tour_clears[sid] = entry
 	_refresh_peak_rank_tier_no_save()
 	save_progress()
@@ -752,6 +759,7 @@ func get_tour_station_record(station_id: String) -> Dictionary:
 			"best_margin": maxi(0, int(entry.get("best_margin", 0))),
 			"no_top_down_clear": bool(entry.get("no_top_down_clear", false)),
 			"pro_none_clear": bool(entry.get("pro_none_clear", false)),
+			"realistic_stroke_clear": bool(entry.get("realistic_stroke_clear", false)),
 			"rules_revision": maxi(1, int(entry.get("rules_revision", 1))),
 		}
 	return _default_tour_record()
@@ -905,7 +913,8 @@ func record_ghost_certified(
 	score_for: int = 1,
 	score_against: int = 0,
 	pro_none: bool = false,
-	sight_line_or_harder: bool = false
+	sight_line_or_harder: bool = false,
+	realistic_stroke_used: bool = false
 ) -> bool:
 	var tk := tier_key.strip_edges()
 	if tk.is_empty():
@@ -941,6 +950,8 @@ func record_ghost_certified(
 			entry["sight_line_or_harder_tables"] = hard_arr
 	if pro_none:
 		entry["pro_none_clear"] = true
+	if realistic_stroke_used:
+		entry["realistic_stroke_clear"] = true
 
 	_ghost_records[tk] = entry
 	_refresh_peak_rank_tier_no_save()
@@ -1018,6 +1029,7 @@ func get_ghost_tier_stats(tier_key: String) -> Dictionary:
 		"tables_cleared": entry["tables_cleared"],
 		"sight_line_or_harder_tables": entry["sight_line_or_harder_tables"],
 		"pro_none_clear": bool(entry["pro_none_clear"]),
+		"realistic_stroke_clear": bool(entry["realistic_stroke_clear"]),
 		"best_for": int(entry["best_for"]),
 		"best_against": int(entry["best_against"]),
 		"best_cleared": int(entry["best_cleared"]),

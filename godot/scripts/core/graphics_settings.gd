@@ -40,6 +40,17 @@ const VALID_AIM_MODES: Array[String] = [
 	"physics_lab",
 ]
 
+const VALID_STROKE_MODES: Array[String] = [
+	"classic",
+	"realistic",
+]
+
+const VALID_DRAMATIC_CAM_MODES: Array[String] = [
+	"off",
+	"subtle",
+	"cinematic",
+]
+
 const PRESETS := {
 	"low": {
 		"msaa_3d": 0,
@@ -143,6 +154,13 @@ var tip_model_id: String = EquipmentCatalog.DEFAULT_TIP_ID
 var show_coach_avatar: bool = true
 var aim_assist_mode: String = "geometric_pro"
 
+# Stroke & Realistic Physics Preferences (non-graphics; never mutates preset)
+var stroke_mode: String = "classic"
+var miscue_enabled: bool = false
+var thumb_arc_left_hand: bool = false
+var thumb_arc_profile: Dictionary = {}
+var dramatic_cam_mode: String = "subtle"
+
 # Audio
 var master_volume: float = 1.0
 var sfx_volume: float = 1.0
@@ -225,6 +243,11 @@ func reset_defaults() -> void:
 	tip_model_id = EquipmentCatalog.DEFAULT_TIP_ID
 	show_coach_avatar = true
 	aim_assist_mode = "geometric_pro"
+	stroke_mode = "classic"
+	miscue_enabled = false
+	thumb_arc_left_hand = false
+	thumb_arc_profile = {}
+	dramatic_cam_mode = "subtle"
 	master_volume = 1.0
 	sfx_volume = 1.0
 	roll_volume = 1.0
@@ -341,6 +364,22 @@ func set_value(key: String, value: Variant) -> void:
 			show_coach_avatar = bool(value)
 		"aim_assist_mode", "aim_assist_level":
 			aim_assist_mode = migrate_aim_assist_mode(value)
+		"stroke_mode":
+			var sm := str(value).strip_edges().to_lower()
+			if VALID_STROKE_MODES.has(sm):
+				stroke_mode = sm
+		"miscue_enabled":
+			miscue_enabled = bool(value)
+		"thumb_arc_left_hand":
+			thumb_arc_left_hand = bool(value)
+			if not thumb_arc_profile.is_empty():
+				thumb_arc_profile["left_hand_mirror"] = thumb_arc_left_hand
+		"thumb_arc_profile":
+			thumb_arc_profile = _sanitize_thumb_arc_profile(value)
+		"dramatic_cam_mode":
+			var dm := str(value).strip_edges().to_lower()
+			if VALID_DRAMATIC_CAM_MODES.has(dm):
+				dramatic_cam_mode = dm
 		"master_volume":
 			master_volume = clampf(float(value), 0.0, 1.0)
 		"sfx_volume":
@@ -374,6 +413,42 @@ func set_value(key: String, value: Variant) -> void:
 
 func get_value(key: String) -> Variant:
 	return get(key)
+
+
+func set_stroke_mode(mode: String, auto_save: bool = true) -> void:
+	set_value("stroke_mode", mode)
+	if auto_save:
+		save_settings()
+
+
+func set_miscue_enabled(enabled: bool, auto_save: bool = true) -> void:
+	set_value("miscue_enabled", enabled)
+	if auto_save:
+		save_settings()
+
+
+func set_thumb_arc_profile(profile: Dictionary, auto_save: bool = true) -> void:
+	set_value("thumb_arc_profile", profile)
+	if auto_save:
+		save_settings()
+
+
+func set_thumb_arc_left_hand(left_hand: bool, auto_save: bool = true) -> void:
+	set_value("thumb_arc_left_hand", left_hand)
+	if auto_save:
+		save_settings()
+
+
+func reset_thumb_arc_profile(auto_save: bool = true) -> void:
+	thumb_arc_profile = {}
+	if auto_save:
+		save_settings()
+
+
+func set_dramatic_cam_mode(mode: String, auto_save: bool = true) -> void:
+	set_value("dramatic_cam_mode", mode)
+	if auto_save:
+		save_settings()
 
 
 func detect_preset() -> String:
@@ -432,6 +507,11 @@ func to_dict() -> Dictionary:
 		"tip_model_id": tip_model_id,
 		"show_coach_avatar": show_coach_avatar,
 		"aim_assist_mode": aim_assist_mode,
+		"stroke_mode": stroke_mode,
+		"miscue_enabled": miscue_enabled,
+		"thumb_arc_left_hand": thumb_arc_left_hand,
+		"thumb_arc_profile": thumb_arc_profile.duplicate(true),
+		"dramatic_cam_mode": dramatic_cam_mode,
 		"master_volume": master_volume,
 		"sfx_volume": sfx_volume,
 		"roll_volume": roll_volume,
@@ -459,6 +539,7 @@ func from_dict(d: Dictionary) -> void:
 		"ball_wear", "contact_ao", "vfx_enabled", "cloth_theme",
 		"table_model_id", "cue_model_id", "tip_model_id",
 		"show_coach_avatar",
+		"stroke_mode", "miscue_enabled", "thumb_arc_profile", "thumb_arc_left_hand", "dramatic_cam_mode",
 		"master_volume", "sfx_volume", "roll_volume",
 		"voice_enabled", "voice_volume", "voice_space",
 		"music_enabled", "music_volume", "dynamic_hot_music",
@@ -512,3 +593,12 @@ func _snap_float(v: float, allowed: Array, fallback: float) -> float:
 			best_diff = diff
 			best = a
 	return best
+
+
+func _sanitize_thumb_arc_profile(raw: Variant) -> Dictionary:
+	if not (raw is Dictionary):
+		return {}
+	var d := raw as Dictionary
+	if d.is_empty():
+		return {}
+	return StrokeCalibrator.sanitize_profile_dict(d)

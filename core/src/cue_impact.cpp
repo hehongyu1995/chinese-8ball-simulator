@@ -30,6 +30,13 @@ CueTipResolution resolve_cue_tip_contact(const PhysicsConfig& cfg,
         const double scale = max_offset / norm;
         res.contact_tip_x *= scale;
         res.contact_tip_y *= scale;
+
+        if (cfg.enable_miscue) {
+            res.miscued = true;
+            const double excess_span = std::max(0.08, 0.96 - max_offset);
+            const double t = clamp_d((norm - max_offset) / excess_span, 0.0, 1.0);
+            res.grip_factor = 1.0 - 0.72 * t * t;
+        }
     }
 
     return res;
@@ -50,6 +57,9 @@ CueStrikeResult compute_cue_strike(const TableSpec& spec,
     const double b = tip.contact_tip_y;
     res.clamped_tip_x = a;
     res.clamped_tip_y = b;
+    res.miscued = tip.miscued;
+    res.grip_factor = tip.grip_factor;
+    res.requested_tip_norm = tip.requested_norm;
 
     const double elev_deg = clamp_d(input.elevation_deg, 0.0, 72.0);
     res.clamped_elevation_deg = elev_deg;
@@ -64,7 +74,11 @@ CueStrikeResult compute_cue_strike(const TableSpec& spec,
 
     // Exact rigid-body impulse with effective cue mass coupling.
     const double denom = 1.0 + (m / cfg.cue_mass) + (2.5 / (r * r)) * (a_m * a_m + b_m * b_m);
-    const double j = ((1.0 + cfg.e_tip) * m * v_cue) / denom;
+    double j = ((1.0 + cfg.e_tip) * m * v_cue) / denom;
+    if (cfg.enable_miscue && tip.miscued) {
+        const double impulse_scale = 0.52 + 0.48 * tip.grip_factor;
+        j *= impulse_scale;
+    }
     res.impulse = j;
 
     // Lateral squirt deflection (right English a > 0 deflects launch slightly left, theta < aim_yaw).
@@ -76,8 +90,13 @@ CueStrikeResult compute_cue_strike(const TableSpec& spec,
     constexpr Vec3 y_hat{0.0, 1.0, 0.0};
     const Vec3 r_hat{-std::sin(input.aim_yaw), 0.0, std::cos(input.aim_yaw)};
 
-    // Launch direction in slate plane including squirt deflection.
-    const double launch_yaw = input.aim_yaw + squirt_rad;
+    // Launch direction in slate plane including squirt deflection (and optional miscue edge-slip).
+    double launch_yaw = input.aim_yaw + squirt_rad;
+    if (cfg.enable_miscue && tip.miscued) {
+        const double side_sign = (std::abs(a) > 1e-6) ? ((a > 0.0) ? 1.0 : -1.0) : 0.0;
+        const double slip_yaw = -side_sign * clamp_d(tip.excess_ratio * 0.25, 0.0, 0.085);
+        launch_yaw += slip_yaw;
+    }
     const Vec3 u_launch{std::cos(launch_yaw), 0.0, std::sin(launch_yaw)};
 
     res.linear_vel = u_launch * ((j / m) * cos_phi);
@@ -86,6 +105,9 @@ CueStrikeResult compute_cue_strike(const TableSpec& spec,
     // 3D initial angular velocity including elevation-induced swerve component along u_hat.
     const double inv_i = 2.5 / (m * r * r);
     res.angular_vel = (u_hat * (a_m * sin_phi) + y_hat * (a_m * cos_phi) - r_hat * b_m) * (inv_i * j);
+    if (cfg.enable_miscue && tip.miscued) {
+        res.angular_vel *= tip.grip_factor;
+    }
 
     // Elevated-shot slate-pinch cloth friction impulse (PHYSICS_SPEC.md section 4.1 #6).
     if (sin_phi > 1e-9) {

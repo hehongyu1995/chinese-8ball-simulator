@@ -125,7 +125,9 @@ public:
         key("pos"); vec3(ev.pos); out_ << ',';
         key("impulse"); number(ev.impulse); out_ << ',';
         key("from_state"); string(motion_state_to_string(ev.from_state)); out_ << ',';
-        key("to_state"); string(motion_state_to_string(ev.to_state));
+        key("to_state"); string(motion_state_to_string(ev.to_state)); out_ << ',';
+        key("miscued"); boolean(ev.miscued); out_ << ',';
+        key("grip_factor"); number(ev.grip_factor);
         out_ << '}';
     }
 
@@ -415,6 +417,17 @@ bool read_opt_int(const JsonValue& obj, const std::string& key, int& dst, std::s
     return true;
 }
 
+bool read_opt_bool(const JsonValue& obj, const std::string& key, bool& dst, std::string* err) {
+    const JsonValue* v = obj.find(key);
+    if (!v) return true;
+    if (!v->is_bool()) {
+        if (err) *err = "field '" + key + "' must be a boolean";
+        return false;
+    }
+    dst = v->as_bool();
+    return true;
+}
+
 bool read_vec3(const JsonValue& v, Vec3& dst, std::string* err, const char* name) {
     if (!v.is_array() || v.as_array().size() != 3) {
         if (err) *err = std::string(name) + " must be a 3-element array";
@@ -592,7 +605,8 @@ std::string to_json(const PhysicsConfig& cfg) {
     w.key("max_tip_offset"); w.number(cfg.max_tip_offset); w.raw(",");
     w.key("pocket_rest_y"); w.number(cfg.pocket_rest_y); w.raw(",");
     w.key("cue_tip_radius"); w.number(cfg.cue_tip_radius); w.raw(",");
-    w.key("cue_butt_radius"); w.number(cfg.cue_butt_radius);
+    w.key("cue_butt_radius"); w.number(cfg.cue_butt_radius); w.raw(",");
+    w.key("enable_miscue"); w.boolean(cfg.enable_miscue);
     w.raw("}");
     return w.str();
 }
@@ -635,10 +649,22 @@ std::string to_json(const ShotEvent& event) {
 }
 
 std::string to_json_summary(const ShotRecord& record) {
+    bool miscued = false;
+    double grip_factor = 1.0;
+    for (const auto& ev : record.events) {
+        if (ev.type == ShotEventType::CueStrike) {
+            miscued = ev.miscued;
+            grip_factor = ev.grip_factor;
+            break;
+        }
+    }
+
     JsonWriter w;
     w.raw("{");
     w.key("duration"); w.number(record.duration); w.raw(",");
     w.key("sample_count"); w.integer(static_cast<int>(record.samples.size())); w.raw(",");
+    w.key("miscued"); w.boolean(miscued); w.raw(",");
+    w.key("grip_factor"); w.number(grip_factor); w.raw(",");
     w.key("events");
     w.raw("[");
     for (std::size_t i = 0; i < record.events.size(); ++i) {
@@ -811,7 +837,8 @@ bool from_json(std::string_view json, PhysicsConfig& out, std::string* err_out) 
         !read_opt_double(root, "max_tip_offset", cfg.max_tip_offset, err_out) ||
         !read_opt_double(root, "pocket_rest_y", cfg.pocket_rest_y, err_out) ||
         !read_opt_double(root, "cue_tip_radius", cfg.cue_tip_radius, err_out) ||
-        !read_opt_double(root, "cue_butt_radius", cfg.cue_butt_radius, err_out)) {
+        !read_opt_double(root, "cue_butt_radius", cfg.cue_butt_radius, err_out) ||
+        !read_opt_bool(root, "enable_miscue", cfg.enable_miscue, err_out)) {
         return false;
     }
     if (cfg.cue_mass <= 0.0 || cfg.dt_sub <= 0.0 || cfg.sample_rate <= 0.0 || cfg.max_time <= 0.0) {

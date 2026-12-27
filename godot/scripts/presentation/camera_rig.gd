@@ -62,9 +62,50 @@ var _peek_crouch_blend: float = 0.0
 var _peek_crouch_lift_deg: float = 0.0
 var _default_near: float = 0.05
 
+# Non-intrusive dramatic slow-mo focus blend state (v1.3e).
+var _dramatic_active: bool = false
+var _dramatic_target: Vector3 = Vector3.ZERO
+var _dramatic_intensity: float = 0.0
+var _dramatic_blend: float = 0.0
+var _default_fov: float = 0.0
+var _dramatic_fov_dirty: bool = false
+
 
 func _ready() -> void:
 	_default_near = near
+	_default_fov = fov
+
+
+func set_dramatic_focus(active: bool, world_target: Vector3 = Vector3.ZERO, intensity: float = 0.0) -> void:
+	var clamped := clampf(intensity, 0.0, 1.0)
+	_dramatic_active = active and clamped > 0.001
+	if _dramatic_active:
+		_dramatic_target = world_target
+		_dramatic_intensity = clamped
+	else:
+		_dramatic_intensity = 0.0
+
+
+func clear_dramatic_focus(immediate: bool = false) -> void:
+	_dramatic_active = false
+	_dramatic_intensity = 0.0
+	if immediate:
+		_dramatic_blend = 0.0
+		_restore_default_fov()
+
+
+func is_dramatic_focus_active() -> bool:
+	return _dramatic_active or _dramatic_blend > 0.001
+
+
+func get_dramatic_blend() -> float:
+	return _dramatic_blend
+
+
+func _restore_default_fov() -> void:
+	if _dramatic_fov_dirty and _default_fov > 0.0:
+		fov = _default_fov
+	_dramatic_fov_dirty = false
 
 
 func set_peek_crouch(active: bool) -> void:
@@ -133,6 +174,7 @@ func _restore_default_near() -> void:
 func update_menu_orbit(delta: float) -> void:
 	_peek_crouch_active = false
 	_restore_default_near()
+	clear_dramatic_focus(true)
 	var dt := clampf(delta, 0.0001, 0.1)
 	_menu_orbit_angle += 0.13 * dt
 	var pitch := deg_to_rad(33.0)
@@ -155,6 +197,7 @@ func update_menu_orbit(delta: float) -> void:
 func update_sand_table(delta: float, instant: bool = false) -> void:
 	_peek_crouch_active = false
 	_restore_default_near()
+	clear_dramatic_focus(true)
 	var dt := clampf(delta, 0.0001, 0.1)
 	# Elevated 3/4 tactical vantage putting the whole 9ft table cleanly above the bottom briefing dock.
 	_target_pos = Vector3(0.0, 2.08, 1.52)
@@ -181,6 +224,7 @@ func set_mode(new_mode: int) -> void:
 		_peek_crouch_lift_deg = 0.0
 		_restore_default_near()
 	_shot_orbit_active = false
+	clear_dramatic_focus(true)
 
 
 func toggle_aim_topdown() -> int:
@@ -243,6 +287,7 @@ func begin_shot(cue_pos: Vector3, aim_yaw: float, preview_target: Vector3) -> vo
 	_peek_crouch_active = false
 	_peek_crouch_lift_deg = 0.0
 	_restore_default_near()
+	clear_dramatic_focus(true)
 	_shot_active = true
 	_shot_elapsed = 0.0
 	_shot_anchor_pos = _current_pos
@@ -339,6 +384,7 @@ func update_shot_camera(delta: float, active_focus: Vector3) -> void:
 func end_shot() -> void:
 	_shot_active = false
 	_shot_orbit_active = false
+	clear_dramatic_focus(true)
 
 
 func handle_orbit_drag(relative: Vector2) -> void:
@@ -489,8 +535,41 @@ func _clamp_focus(pt: Vector3) -> Vector3:
 
 
 func _apply_look_safe(dt: float, wants_top_up: bool) -> void:
-	global_position = _current_pos
-	var delta_v := _current_look - _current_pos
+	var allow_dramatic := (mode != Mode.TOP_DOWN) and (not wants_top_up)
+	var target_dramatic := _dramatic_intensity if (_dramatic_active and allow_dramatic) else 0.0
+	if not allow_dramatic and _dramatic_blend > 0.0:
+		_dramatic_blend = 0.0
+		_restore_default_fov()
+	elif target_dramatic > 0.0 or _dramatic_blend > 0.0:
+		var d_rate := 8.5 if target_dramatic > _dramatic_blend else 6.5
+		_dramatic_blend = lerpf(_dramatic_blend, target_dramatic, 1.0 - exp(-d_rate * dt))
+		if absf(_dramatic_blend - target_dramatic) < 0.0005:
+			_dramatic_blend = target_dramatic
+
+	var out_pos := _current_pos
+	var out_look := _current_look
+
+	if _dramatic_blend > 0.001 and allow_dramatic:
+		if _default_fov <= 0.0:
+			_default_fov = fov
+		out_look = out_look.lerp(_dramatic_target, 0.65 * _dramatic_blend)
+		var to_target := _dramatic_target - out_pos
+		var dist := to_target.length()
+		if dist > 0.72:
+			var desired_advance := dist * (0.28 * _dramatic_blend)
+			var max_advance := maxf(0.0, dist - 0.72)
+			var advance := minf(desired_advance, max_advance)
+			out_pos = out_pos + (to_target / dist) * advance
+		out_pos.y = maxf(out_pos.y, 0.45)
+		fov = clampf(_default_fov - 6.0 * _dramatic_blend, 20.0, 120.0)
+		_dramatic_fov_dirty = true
+	else:
+		if _dramatic_blend <= 0.001 and target_dramatic == 0.0:
+			_dramatic_blend = 0.0
+		_restore_default_fov()
+
+	global_position = out_pos
+	var delta_v := out_look - out_pos
 	if delta_v.length_squared() < 1e-6:
 		return
 	var dir := delta_v.normalized()
@@ -504,4 +583,4 @@ func _apply_look_safe(dt: float, wants_top_up: bool) -> void:
 	else:
 		up_ref = up_ref.normalized()
 
-	look_at(_current_look, up_ref)
+	look_at(out_look, up_ref)

@@ -5826,25 +5826,32 @@ func _process(_delta: float) -> bool:
 		var downgrade_rejected := not ps_rk.update_peak_rank_tier(2)
 		var peak_kept := (ps_rk.get_peak_rank_tier() == 6 and int(RankSystem.compute_rank_summary(ps_rk)["peak_tier"]) == 6)
 
-		# Verify all 6 independent honor badges unlock + equipped title switching.
+		# Verify Tour 5 reaches L6 BEFORE unlocking realistic_stroke_master (non-gating check).
+		var t_l6_no_rs := (t_l6 == 6)
+		# Verify all 7 independent honor badges unlock + equipped title switching.
 		ps_rk.record_frame_honors("rk|bnr", true, false, false)
-		ps_rk.record_ghost_certified("rk|g8", "8", "vintage_nap", 8, 0, false, true)
-		ps_rk.record_ghost_certified("rk|g10", "10", "vintage_nap", 10, 0, false, true)
+		ps_rk.record_ghost_certified("rk|g8", "8", "vintage_nap", 8, 0, false, true, false)
+		ps_rk.record_ghost_certified("rk|g10", "10", "vintage_nap", 10, 0, false, true, true)
 		for st_i in range(1, 16):
 			ps_rk.record_stage_master_clear("L%d" % st_i)
 		var honors_list: Array = RankSystem.compute_rank_summary(ps_rk).get("honors", [])
-		var all_6_honors := (honors_list.size() == 6)
+		var all_7_honors := (honors_list.size() == 7)
+		var has_rs_honor := false
 		for h_item in honors_list:
-			if not bool((h_item as Dictionary).get("unlocked", false)):
-				all_6_honors = false
+			var hd := h_item as Dictionary
+			if str(hd.get("id", "")) == "realistic_stroke_master" and bool(hd.get("unlocked", false)):
+				has_rs_honor = true
+			if not bool(hd.get("unlocked", false)):
+				all_7_honors = false
+		all_7_honors = all_7_honors and has_rs_honor
 		ps_rk.set_equipped_title("无辅清台大师")
 		var title_ok := (ProgressStore.new(p_rk).get_equipped_title() == "无辅清台大师")
 		ps_rk.clear_all(true)
 		_assert_true(
-			t_l1 == 1 and t_wide_cap == 2 and t_l3 == 3 and t_l4 == 4 and t_l5 == 5 and t_l6 == 6
-			and downgrade_rejected and peak_kept and all_6_honors and title_ok,
-			"31c RankSystem L1->L6 anti-shortcut, monotonic peak & 6 honors (tiers=%d/%d/%d/%d/%d/%d, honors=%s, title=%s)" % [
-				t_l1, t_wide_cap, t_l3, t_l4, t_l5, t_l6, str(all_6_honors), str(title_ok)
+			t_l1 == 1 and t_wide_cap == 2 and t_l3 == 3 and t_l4 == 4 and t_l5 == 5 and t_l6_no_rs
+			and downgrade_rejected and peak_kept and all_7_honors and title_ok,
+			"31c RankSystem L1->L6 anti-shortcut, monotonic peak & 7 honors (tiers=%d/%d/%d/%d/%d/%d, honors=%d/all=%s/rs=%s, title=%s)" % [
+				t_l1, t_wide_cap, t_l3, t_l4, t_l5, t_l6, honors_list.size(), str(all_7_honors), str(has_rs_honor), str(title_ok)
 			]
 		)
 
@@ -6998,6 +7005,581 @@ func _process(_delta: float) -> bool:
 			"34d Strict disconnect ABORTED, prefs restore & compliance (lock=%s, abort=%s, restore=%s, miss=%d, emojis=%d, gpu_p=%d, samples=%s)" % [
 				str(strict_locked_ok), str(abort_clean_ok), str(prefs_restored_ok),
 				s34_missing, s34_emojis, s34_gpu, ",".join(s34_samples)
+			]
+		)
+
+		return false
+
+	elif _frames == 9:
+		# ------------------------------------------------------------------
+		# 35. v1.3d Realistic Straight-Pull, Continuous-Grip Miscue & 7th Honor
+		# ------------------------------------------------------------------
+		print("--- Section 35: v1.3d Realistic Stroke, Miscue & Thumb Arc ---")
+		var sb35: SimBridge = _pending_root.sim_bridge
+		var orig_gset35: GraphicsSettings = _pending_root.graphics_settings
+		var orig_store35: ProgressStore = _pending_root.progress_store
+
+		# 35a. StrokeCalibrator calibration, mirror, cancel reset, lift-off trim & P95 bounds.
+		var cal := StrokeCalibrator.new()
+		cal.begin_stroke(Vector2(100, 100), 200.0, true)
+		cal.record_sample(Vector2(145, 220), 20, false)
+		cal.record_sample(Vector2(150, 280), 40, false)
+		var classic_res := cal.finish_stroke(4.5, false)
+		var classic_ok := (
+			float(classic_res.get("yaw_error_rad", 1.0)) == 0.0
+			and float(classic_res.get("yaw_error_deg", 1.0)) == 0.0
+			and not classic_res.has("tip_x_error")
+		)
+
+		# 3-pull natural thumb arc calibration: lat(s) = 0.14 * s^2
+		cal.start_calibration()
+		var cal_ok := true
+		var last_cal_res := {}
+		for _t in range(3):
+			var pull_pts: Array = []
+			for si in range(11):
+				var s_frac := float(si) / 10.0
+				pull_pts.append({"s": s_frac, "lat": 0.14 * s_frac * s_frac, "t": si * 18})
+			last_cal_res = cal.record_calibration_pull(pull_pts, 180.0)
+			if not bool(last_cal_res.get("ok", false)):
+				cal_ok = false
+		cal_ok = cal_ok and bool(last_cal_res.get("completed", false)) and cal.calibrated
+
+		# Replaying the exact learned arc produces 0.0 deg residual yaw and no tip_x_error.
+		cal.begin_stroke(Vector2(0, 0), 200.0, true)
+		for si in range(11):
+			var s_frac := float(si) / 10.0
+			var px := 200.0 * (0.14 * s_frac * s_frac)
+			var py := 200.0 * s_frac
+			cal.record_sample(Vector2(px, py), si * 16, false)
+		var same_arc_res := cal.finish_stroke(3.5, true)
+		var same_arc_ok := (
+			absf(float(same_arc_res.get("yaw_error_deg", 99.0))) == 0.0
+			and absf(float(same_arc_res.get("residual_norm", 99.0))) < 0.01
+			and not same_arc_res.has("tip_x_error")
+		)
+
+		# Left-hand mirror exact negation.
+		var right_s50 := cal.sample_baseline_x(0.5)
+		var right_s100 := cal.sample_baseline_x(1.0)
+		cal.set_left_hand_mirror(true)
+		var mirror_ok := (
+			right_s50 > 0.01
+			and is_equal_approx(cal.sample_baseline_x(0.5), -right_s50)
+			and is_equal_approx(cal.sample_baseline_x(1.0), -right_s100)
+		)
+		cal.set_left_hand_mirror(false)
+
+		# Cancel zone wipes pre-cancel sample history completely.
+		cal.begin_stroke(Vector2(0, 0), 200.0, true)
+		cal.record_sample(Vector2(90, 120), 10, false)
+		cal.record_sample(Vector2(95, 160), 20, false)
+		var c_info := cal.record_sample(Vector2(0, 20), 30, true)
+		var post_cancel_res := cal.finish_stroke(3.5, true)
+		var cancel_wipe_ok := (
+			str(c_info.get("quality", "")) == "cancelled"
+			and int(post_cancel_res.get("sample_count", -1)) == 0
+			and float(post_cancel_res.get("yaw_error_deg", 99.0)) == 0.0
+		)
+
+		# Lift-off isolated spike trimmed cleanly.
+		var cal_trim := StrokeCalibrator.new()
+		cal_trim.begin_stroke(Vector2(0, 0), 200.0, true)
+		for si in range(6):
+			cal_trim.record_sample(Vector2(0.0, float(si) * 30.0), si * 20, false)
+		# Isolated sharp jump > 0.06 normalized within <= 28 ms.
+		cal_trim.record_sample(Vector2(36.0, 154.0), 116, false)
+		var trim_res := cal_trim.finish_stroke(4.0, true)
+		var trim_ok := (
+			bool(trim_res.get("outlier_trimmed", false))
+			and absf(float(trim_res.get("yaw_error_deg", 99.0))) < 0.01
+		)
+
+		# Statistical P95 calibration (calibrated touch, natural human sigma = 0.115) & hard caps.
+		var rng := RandomNumberGenerator.new()
+		rng.seed = 20261227
+		var errs_30: Array[float] = []
+		var errs_55: Array[float] = []
+		for _ni in range(240):
+			var u1 := maxf(1e-6, rng.randf())
+			var u2 := rng.randf()
+			var z := sqrt(-2.0 * log(u1)) * cos(TAU * u2)
+			var d_lat := z * 0.115
+			errs_30.append(absf(cal.evaluate_residual_deg(d_lat, 3.0, true)))
+			errs_55.append(absf(cal.evaluate_residual_deg(d_lat, 5.5, true)))
+		errs_30.sort()
+		errs_55.sort()
+		var p95_idx := int(floor(0.95 * float(errs_30.size() - 1)))
+		var p95_30 := errs_30[p95_idx]
+		var p95_55 := errs_55[p95_idx]
+		var extreme_deg := absf(cal.evaluate_residual_deg(0.95, 8.0, true))
+		var break_pw := StrokeCalibrator.compute_power_weight(7.2)
+		var bounds_ok := (
+			p95_30 >= 0.01 and p95_30 <= 0.06
+			and p95_55 >= 0.06 and p95_55 <= 0.14
+			and extreme_deg <= 0.32 + 1e-6
+			and is_equal_approx(break_pw, 1.0)
+		)
+		_assert_true(
+			classic_ok and cal_ok and same_arc_ok and mirror_ok and cancel_wipe_ok and trim_ok and bounds_ok,
+			"35a StrokeCalibrator bounds/cal/mirror/cancel/trim (classic=%s, cal=%s, same=%s, mir=%s, cancel=%s, trim=%s, p95_3=%.4f, p95_5.5=%.4f, ext=%.4f, bpw=%.2f)" % [
+				str(classic_ok), str(cal_ok), str(same_arc_ok), str(mirror_ok),
+				str(cancel_wipe_ok), str(trim_ok), p95_30, p95_55, extreme_deg, break_pw
+			]
+		)
+
+		# 35b. Real main.tscn C++ continuous-grip miscue chain & Academy stage safety clamp.
+		var s35_gfx := GraphicsSettings.new("user://test_s35_runtime_gfx.json")
+		s35_gfx.delete_file()
+		var s35_store := ProgressStore.new("user://test_s35_runtime_progress.json")
+		s35_store.clear_all(true)
+		_pending_root.graphics_settings = s35_gfx
+		_pending_root.progress_store = s35_store
+		_pending_root.enter_free_play()
+		_pending_root.set_stroke_feel_settings("realistic", true, "subtle")
+		var cfg_on: Dictionary = sb35.get_active_physics_config()
+		var miscue_on_cfg := bool(cfg_on.get("enable_miscue", false))
+		_pending_root._on_hud_tip_changed(0.90, 0.0)
+		var tip_before_shot: float = _pending_root.tip_x
+		var tip_over_ok: bool = (tip_before_shot >= 0.89)
+		var trig_miscue: Dictionary = _pending_root.trigger_shot(4.5)
+		var miscue_shot_ok := (
+			bool(trig_miscue.get("miscued", false))
+			and float(trig_miscue.get("grip_factor", 1.0)) < 1.0
+		)
+		_pending_root.skip_active_playback()
+		_pending_root._finalize_post_shot_analysis(trig_miscue)
+		var analysis_lines: Array = _pending_root.last_shot_analysis.get("summary_lines", [])
+		var analysis_miscue_ok := (
+			not analysis_lines.is_empty()
+			and str(analysis_lines[0]).contains("滑杆")
+		)
+		# Enter Academy Stage 1 -> must force enable_miscue=false, effective_realistic=false, clamp tip!
+		_pending_root.start_challenge_stage(0, false, false)
+		var acad_cfg: Dictionary = sb35.get_active_physics_config()
+		var acad_tip_len := Vector2(_pending_root.tip_x, _pending_root.tip_y).length()
+		var acad_safe_ok: bool = (
+			bool(acad_cfg.get("enable_miscue", true)) == false
+			and not bool(_pending_root._effective_realistic_stroke)
+			and acad_tip_len <= float(_pending_root._get_active_tip_grip_limit()) + 1e-3
+		)
+		_assert_true(
+			miscue_on_cfg and tip_over_ok and miscue_shot_ok and analysis_miscue_ok and acad_safe_ok,
+			"35b main.tscn miscue chain & Academy clamp (cfg=%s, tip=%.2f, misc=%s, gf=%.2f, ana=%s, acad=%s, acad_r=%.2f)" % [
+				str(miscue_on_cfg), tip_before_shot, str(miscue_shot_ok),
+				float(trig_miscue.get("grip_factor", 1.0)), str(analysis_miscue_ok), str(acad_safe_ok), acad_tip_len
+			]
+		)
+
+		# 35c. InputRouter / MobileControls realistic stroke yaw & monotonic honor tracking.
+		_pending_root.enter_free_play()
+		_pending_root.set_stroke_feel_settings("realistic", false, "off")
+		_pending_root.get_stroke_calibrator().reset_calibration()
+		_pending_root._on_hud_tip_changed(0.20, 0.0)
+		var ir: InputRouter = _pending_root.input_router
+		var mc: MobileControls = _pending_root.mobile_ctrl
+		var prev_src := ir.get_source_mode()
+		ir.set_source_mode(InputRouter.SourceMode.MOBILE)
+		mc.set_active(true)
+		mc.set_ai_turn_locked(false)
+		mc.set_phase_state(true, true, false, true, "瞄准", "实战", "标准")
+		var intended_yaw_35c: float = _pending_root.aim_yaw
+		var intended_tx_35c: float = _pending_root.tip_x
+		# Drive an off-axis rightward pull (positive X avoids left-swipe cancel zone).
+		# Releasing the gauge triggers main.gd's real shot pipeline end-to-end.
+		var pg: Control = mc._power_gauge
+		pg.handle_screen_touch(7, true, Vector2(30, 30))
+		for pi in range(1, 8):
+			var frac := float(pi) / 7.0
+			pg._update_drag(Vector2(30.0 + frac * 78.0, 30.0 + frac * 170.0))
+		pg.handle_screen_touch(7, false, Vector2(108, 200))
+		var shot_res_35c: Dictionary = _pending_root._pending_shot_summary
+		var exec_yaw_35c := float(_pending_root._last_executed_shot.get("aim_yaw", intended_yaw_35c))
+		var exec_tx_35c := float(_pending_root._last_executed_shot.get("tip_x", intended_tx_35c))
+		var yaw_diff_35c := absf(exec_yaw_35c - intended_yaw_35c)
+		var mobile_real_ok: bool = (
+			_pending_root.phase == _pending_root.PlayPhase.SIMULATING
+			and not shot_res_35c.is_empty()
+			and yaw_diff_35c > 0.0
+			and yaw_diff_35c <= deg_to_rad(0.32) + 1e-5
+			and is_equal_approx(exec_tx_35c, intended_tx_35c)
+		)
+		_pending_root.skip_active_playback()
+
+		# Classic mode and keyboard KEY_ENTER produce strictly 0.0 deg yaw error.
+		_pending_root.set_stroke_feel_settings("classic", false, "off")
+		ir.set_source_mode(InputRouter.SourceMode.DESKTOP)
+		var enter_ev := InputEventKey.new()
+		enter_ev.keycode = KEY_ENTER
+		enter_ev.pressed = true
+		ir._handle_key_event(enter_ev)
+		var enter_sr := ir.consume_last_stroke_result()
+		var classic_enter_ok := enter_sr.is_empty()
+
+		# Restore input router source.
+		ir.set_source_mode(prev_src)
+
+		# Monotonic honor tracking in MatchMode & GhostChallengeMode + ProgressStore unlock.
+		var mm35 := MatchMode.new()
+		mm35.sim_bridge = sb35
+		mm35.start_match("easy", MatchMode.Side.PLAYER, 1, true)
+		mm35.record_stroke_mode_used(true)
+		var mm_t1: bool = mm35.used_realistic_stroke_all_match
+		mm35.record_stroke_mode_used(false)
+		mm35.record_stroke_mode_used(true)
+		var mm_snap: Dictionary = mm35.export_full_snapshot()
+		var mm35_copy := MatchMode.new()
+		mm35_copy.sim_bridge = sb35
+		mm35_copy.restore_full_snapshot(mm_snap)
+		var mm_mono_ok: bool = (mm_t1 and (not mm35.used_realistic_stroke_all_match) and (not mm35_copy.used_realistic_stroke_all_match))
+
+		var gm35 := GhostChallengeMode.new()
+		gm35.sim_bridge = sb35
+		gm35.start_run({"sub_mode": GhostChallengeMode.GhostSubMode.CERTIFIED, "ball_count": 3, "table_id": "xingpai_pro"}, sb35.get_table_geometry())
+		gm35.record_stroke_mode_used(true)
+		var gm_t1: bool = gm35.used_realistic_stroke_all_run
+		gm35.record_stroke_mode_used(false)
+		gm35.record_stroke_mode_used(true)
+		var gm_snap: Dictionary = gm35.export_full_snapshot()
+		var gm35_copy := GhostChallengeMode.new()
+		gm35_copy.sim_bridge = sb35
+		gm35_copy.restore_full_snapshot(gm_snap)
+		var gm_mono_ok: bool = (gm_t1 and (not gm35.used_realistic_stroke_all_run) and (not gm35_copy.used_realistic_stroke_all_run))
+
+		var s35_rs_store := ProgressStore.new("user://test_s35_rs_honor.json")
+		s35_rs_store.clear_all(true)
+		s35_rs_store.record_tour_match_result("s35|tour1_rs", "tour_1_casual", true, 1, false, false, 1, true)
+		var rs_unlocked: bool = (RankSystem.compute_rank_summary(s35_rs_store).get("unlocked_titles", []) as Array).has("拟真出杆大师")
+		s35_rs_store.clear_all(true)
+		_assert_true(
+			mobile_real_ok and classic_enter_ok and mm_mono_ok and gm_mono_ok and rs_unlocked,
+			"35c InputRouter/MobileControls realistic yaw & monotonic honors (mob=%s dy=%.4f°, ent=%s, mm=%s, gm=%s, rs=%s)" % [
+				str(mobile_real_ok), rad_to_deg(yaw_diff_35c), str(classic_enter_ok),
+				str(mm_mono_ok), str(gm_mono_ok), str(rs_unlocked)
+			]
+		)
+
+		# 35d. Non-graphics settings persistence & SettingsMenu Tab 5 + built-in 3-pull calibration.
+		var p_s35d := "user://test_s35d_gfx.json"
+		var gs_w := GraphicsSettings.new(p_s35d)
+		gs_w.delete_file()
+		gs_w.apply_preset("ultra")
+		var test_arc := {
+			"version": 1,
+			"calibrated": true,
+			"left_hand_mirror": true,
+			"baseline_knots": [0.0, 0.03, 0.06, 0.09, 0.12],
+		}
+		gs_w.set_stroke_mode("realistic", false)
+		gs_w.set_miscue_enabled(true, false)
+		gs_w.set_thumb_arc_left_hand(true, false)
+		gs_w.set_thumb_arc_profile(test_arc, false)
+		gs_w.set_dramatic_cam_mode("cinematic", true)
+		var gs_r := GraphicsSettings.new(p_s35d)
+		var s35d_persist_ok := (
+			gs_r.preset == "ultra"
+			and gs_r.stroke_mode == "realistic"
+			and gs_r.miscue_enabled == true
+			and gs_r.thumb_arc_left_hand == true
+			and bool(gs_r.thumb_arc_profile.get("calibrated", false))
+			and gs_r.dramatic_cam_mode == "cinematic"
+		)
+		gs_r.delete_file()
+
+		var sm35: SettingsMenu = _pending_root.settings_menu
+		var sm_tabs_ok := (
+			SettingsMenu.TAB_TITLES.size() == 5
+			and SettingsMenu.TAB_TITLES[4] == "手感与操控"
+			and sm35 != null
+			and sm35.get_tab_content(3) != null
+			and sm35.get_tab_content(3).get_child_count() == 12
+		)
+		var sm_cal_ok := false
+		if sm35 != null:
+			sm35.open(s35_gfx)
+			sm35.select_tab(4)
+			sm35.open_thumb_calibration()
+			var cal_open := sm35.is_thumb_calibration_open()
+			var r_cal := {}
+			for _ci in range(3):
+				var pts35: Array = []
+				for ki in range(10):
+					var sf := float(ki) / 9.0
+					pts35.append({"s": sf, "lat": 0.08 * sf * sf, "t": ki * 20})
+				r_cal = sm35.record_calibration_pull_samples(pts35, 180.0)
+			sm_cal_ok = (
+				cal_open
+				and bool(r_cal.get("completed", false))
+				and bool(r_cal.get("profile", {}).get("calibrated", false))
+			)
+			sm35.close_thumb_calibration()
+			sm35.close(false)
+		_assert_true(
+			s35d_persist_ok and sm_tabs_ok and sm_cal_ok,
+			"35d Non-graphics settings & SettingsMenu Tab 5 (persist=%s, tabs=%s, audio_rows=%d, cal=%s)" % [
+				str(s35d_persist_ok), str(sm_tabs_ok),
+				sm35.get_tab_content(3).get_child_count() if sm35 != null and sm35.get_tab_content(3) != null else -1,
+				str(sm_cal_ok)
+			]
+		)
+
+		# ------------------------------------------------------------------
+		# 36. v1.3e Non-Spoiler Dramatic Slow-Mo, 3-Clock Replay & Compliance
+		# ------------------------------------------------------------------
+		print("--- Section 36: v1.3e Dramatic Slow-Mo, 3-Clock & Compliance ---")
+
+		# 36a. Real C++ twin anti-spoiler test (pocketed A vs missed jaw B both trigger!).
+		var geom36 := sb35.get_table_geometry()
+		var r36 := sb35.get_ball_radius()
+		var pk_center := Vector2(1.270, 0.635)
+		for pv in geom36.get("pockets", []):
+			if pv is Dictionary:
+				var c_arr: Array = (pv as Dictionary).get("center", [0.0, 0.0])
+				if float(c_arr[0]) > 1.0 and float(c_arr[1]) > 0.4:
+					pk_center = Vector2(float(c_arr[0]), float(c_arr[1]))
+					break
+		var dir_to_pk := Vector2(1.0, 1.0).normalized()
+		var b8_2d := pk_center - dir_to_pk * 0.28
+		var cb_2d := pk_center - dir_to_pk * 0.56
+		var twin_state := {
+			"balls": [
+				{"id": 0, "state": "stationary", "pos": [cb_2d.x, r36, cb_2d.y], "vel": [0.0, 0.0, 0.0], "omega": [0.0, 0.0, 0.0], "quat": [0.0, 0.0, 0.0, 1.0]},
+				{"id": 8, "state": "stationary", "pos": [b8_2d.x, r36, b8_2d.y], "vel": [0.0, 0.0, 0.0], "omega": [0.0, 0.0, 0.0], "quat": [0.0, 0.0, 0.0, 1.0]},
+			]
+		}
+		var base_yaw36 := atan2(dir_to_pk.y, dir_to_pk.x)
+		var shot_a_in := {"cue_ball_id": 0, "aim_yaw": base_yaw36, "speed": 1.8, "tip_x": 0.0, "tip_y": 0.0, "elevation_deg": 3.0}
+		var sum_a := sb35.simulate_shot(twin_state, shot_a_in)
+		var a_pocketed := false
+		for ev in sum_a.get("events", []):
+			if ev is Dictionary and str((ev as Dictionary).get("type", "")) == "ball_pocketed" and int((ev as Dictionary).get("ball_a", -1)) == 8:
+				a_pocketed = true
+		var dir_a := DramaticCameraDirector.new()
+		dir_a.set_mode("cinematic")
+		dir_a.begin_shot(geom36, {"is_replay": false, "is_lan_live": false, "critical_ball_ids": [8]})
+		var a_ev_idx := 0
+		var a_evs: Array = sum_a.get("events", [])
+		var t_sim := 0.0
+		var dur_a := float(sum_a.get("duration", 1.5))
+		while t_sim <= dur_a:
+			while a_ev_idx < a_evs.size() and float((a_evs[a_ev_idx] as Dictionary).get("time", 0.0)) <= t_sim:
+				var eav := a_evs[a_ev_idx] as Dictionary
+				if str(eav.get("type", "")) == "ball_jaw":
+					dir_a.notify_past_jaw_hit(int(eav.get("ball_a", -1)), float(eav.get("time", 0.0)))
+				a_ev_idx += 1
+			var samp_a := sb35.sample_last_shot(t_sim)
+			dir_a.update_frame(1.0 / 60.0, t_sim, samp_a.get("balls", []))
+			t_sim += 1.0 / 60.0
+		var a_triggered := dir_a.triggered_this_shot
+
+		# Sweep tiny offset to find real C++ Shot B at identical speed that misses pocket / hits jaw.
+		var b_found := false
+		var b_triggered := false
+		var b_offset_deg := 0.0
+		for off_step in [2.5, 3.0, 3.5, 4.0, 4.5, 5.0, 6.0]:
+			var shot_b_in := {"cue_ball_id": 0, "aim_yaw": base_yaw36 + deg_to_rad(off_step), "speed": 1.8, "tip_x": 0.0, "tip_y": 0.0, "elevation_deg": 3.0}
+			var sum_b := sb35.simulate_shot(twin_state, shot_b_in)
+			var b_pot := false
+			for ev in sum_b.get("events", []):
+				if ev is Dictionary and str((ev as Dictionary).get("type", "")) == "ball_pocketed" and int((ev as Dictionary).get("ball_a", -1)) == 8:
+					b_pot = true
+			if b_pot:
+				continue
+			var dir_b := DramaticCameraDirector.new()
+			dir_b.set_mode("cinematic")
+			dir_b.begin_shot(geom36, {"is_replay": false, "is_lan_live": false, "critical_ball_ids": [8]})
+			var b_ev_idx := 0
+			var b_evs: Array = sum_b.get("events", [])
+			var tb := 0.0
+			var dur_b := float(sum_b.get("duration", 1.5))
+			while tb <= dur_b:
+				while b_ev_idx < b_evs.size() and float((b_evs[b_ev_idx] as Dictionary).get("time", 0.0)) <= tb:
+					var ebv := b_evs[b_ev_idx] as Dictionary
+					if str(ebv.get("type", "")) == "ball_jaw":
+						dir_b.notify_past_jaw_hit(int(ebv.get("ball_a", -1)), float(ebv.get("time", 0.0)))
+					b_ev_idx += 1
+				var samp_b := sb35.sample_last_shot(tb)
+				dir_b.update_frame(1.0 / 60.0, tb, samp_b.get("balls", []))
+				tb += 1.0 / 60.0
+			if dir_b.triggered_this_shot:
+				b_found = true
+				b_triggered = true
+				b_offset_deg = off_step
+				break
+
+		# Mode speed presets + future ball_jaw non-leak + past ball_jaw triggers jaw_cliffhanger.
+		var dir_m := DramaticCameraDirector.new()
+		dir_m.set_mode("subtle")
+		dir_m.begin_shot(geom36, {"is_replay": false, "is_lan_live": false})
+		var sc_subtle := is_equal_approx(dir_m.get_target_time_scale(), 0.55)
+		dir_m.set_mode("cinematic")
+		var sc_cine := is_equal_approx(dir_m.get_target_time_scale(), 0.45)
+		dir_m.set_mode("off")
+		var sc_off := is_equal_approx(dir_m.get_target_time_scale(), 1.0)
+		dir_m.set_mode("cinematic")
+		dir_m.begin_shot(geom36, {"is_replay": true, "is_lan_live": false})
+		var sc_replay := is_equal_approx(dir_m.get_target_time_scale(), 0.22)
+		dir_m.begin_shot(geom36, {"is_replay": false, "is_lan_live": true})
+		var sc_lan := is_equal_approx(dir_m.get_target_time_scale(), 0.70)
+
+		var dir_jaw := DramaticCameraDirector.new()
+		dir_jaw.set_mode("cinematic")
+		dir_jaw.begin_shot(geom36, {"is_replay": false, "is_lan_live": false, "critical_ball_ids": [8]})
+		var jball_pos := pk_center - dir_to_pk * 0.14
+		var j_sample := [{"id": 3, "state": "sliding", "pos": [jball_pos.x, r36, jball_pos.y], "vel": [0.25, 0.0, 0.15]}]
+		# Future jaw event at t=0.50 MUST NOT trigger at t=0.20.
+		dir_jaw.notify_past_jaw_hit(3, 0.50)
+		dir_jaw.update_frame(1.0 / 60.0, 0.20, j_sample)
+		var no_future_leak := not dir_jaw.triggered_this_shot
+		# Once physics_time reaches 0.55 (>= 0.50), jaw_cliffhanger MUST trigger.
+		dir_jaw.update_frame(1.0 / 60.0, 0.55, j_sample)
+		var past_jaw_ok := (dir_jaw.triggered_this_shot and dir_jaw.trigger_reason == "jaw_cliffhanger")
+		_assert_true(
+			a_pocketed and a_triggered and b_found and b_triggered
+			and sc_subtle and sc_cine and sc_replay and sc_lan and sc_off
+			and no_future_leak and past_jaw_ok,
+			"36a Twin anti-spoiler & mode scales (a_pot=%s/trig=%s, b_miss=%s/trig=%s@%.1f°, scales=%s/%s/%s/%s/%s, jaw=%s/%s)" % [
+				str(a_pocketed), str(a_triggered), str(b_found), str(b_triggered), b_offset_deg,
+				str(sc_subtle), str(sc_cine), str(sc_replay), str(sc_lan), str(sc_off),
+				str(no_future_leak), str(past_jaw_ok)
+			]
+		)
+
+		# 36b. ReplayController 3-clock isolation, silent skip & single playback_finished.
+		var rc36 := ReplayController.new()
+		var rc_spy := {"events": 0, "finished": 0}
+		rc36.event_triggered.connect(func(_e: Dictionary) -> void: rc_spy["events"] = int(rc_spy["events"]) + 1)
+		rc36.playback_finished.connect(func(_r: bool) -> void:
+			rc_spy["finished"] = int(rc_spy["finished"]) + 1
+			rc36.skip_to_end(true) # Re-entrant skip MUST be ignored!
+		)
+		rc36.start({
+			"duration": 2.0,
+			"events": [
+				{"type": "ball_ball", "time": 0.25},
+				{"type": "ball_cushion", "time": 0.65},
+				{"type": "ball_jaw", "time": 1.05},
+				{"type": "ball_pocketed", "time": 1.45},
+			]
+		}, false)
+		rc36.set_dramatic_scale(0.50)
+		rc36.advance(0.40)
+		var clk1_ok := (
+			is_equal_approx(rc36.physics_time, 0.20)
+			and is_equal_approx(rc36.playback_time, 0.40)
+			and is_equal_approx(rc36.match_logic_time, 0.40)
+		)
+		rc36.set_paused(true)
+		rc36.advance(0.30)
+		var clk2_ok := (
+			is_equal_approx(rc36.physics_time, 0.20)
+			and is_equal_approx(rc36.playback_time, 0.40)
+			and is_equal_approx(rc36.match_logic_time, 0.70)
+		)
+		rc36.set_paused(false)
+		var ev_before_skip := int(rc_spy["events"])
+		var skipped1 := rc36.skip_to_end(true)
+		var skipped2 := rc36.skip_to_end(true)
+		var rc_skip_ok := (
+			ev_before_skip == 0
+			and skipped1 == 4
+			and skipped2 == 0
+			and int(rc_spy["events"]) == 0
+			and int(rc_spy["finished"]) == 1
+		)
+		_assert_true(
+			clk1_ok and clk2_ok and rc_skip_ok,
+			"36b ReplayController 3-clock & silent skip (clk1=%s, clk2=%s, skip=%d/%d, ev=%d, fin=%d)" % [
+				str(clk1_ok), str(clk2_ok), skipped1, skipped2, int(rc_spy["events"]), int(rc_spy["finished"])
+			]
+		)
+
+		# 36c. Real main.tscn dramatic slow-mo, CameraRig focus & full reset on double skip.
+		_pending_root.enter_free_play()
+		_pending_root.set_stroke_feel_settings("classic", false, "cinematic")
+		_pending_root.camera_rig.set_mode(CameraRig.Mode.AIM)
+		var base_fov36: float = _pending_root.camera_rig.fov
+		_pending_root.current_state = twin_state.duplicate(true)
+		_pending_root.ball_manager.apply_state(_pending_root.current_state, false)
+		_pending_root.aim_yaw = base_yaw36
+		var fin_spy36 := {"count": 0}
+		var rc_main: ReplayController = _pending_root.get_replay_controller()
+		var cb_fin := func(_r: bool) -> void: fin_spy36["count"] = int(fin_spy36["count"]) + 1
+		rc_main.playback_finished.connect(cb_fin)
+		_pending_root.trigger_shot(1.8)
+		var main_dramatic_hit := false
+		var main_rig_active := false
+		for _step36 in range(90):
+			_pending_root._process(1.0 / 60.0)
+			if _pending_root.get_dramatic_camera_director().active and _pending_root.camera_rig.is_dramatic_focus_active():
+				main_dramatic_hit = true
+				main_rig_active = true
+				break
+		_pending_root.skip_active_playback()
+		_pending_root.skip_active_playback()
+		rc_main.playback_finished.disconnect(cb_fin)
+		var main_reset_ok: bool = (
+			not _pending_root.get_dramatic_camera_director().active
+			and float(_pending_root.camera_rig.get_dramatic_blend()) == 0.0
+			and is_equal_approx(float(_pending_root.camera_rig.fov), base_fov36)
+			and int(fin_spy36["count"]) == 1
+		)
+		_assert_true(
+			main_dramatic_hit and main_rig_active and main_reset_ok,
+			"36c main.tscn dramatic focus & clean reset (hit=%s, rig=%s, reset=%s, fov=%.2f/%.2f, fin=%d)" % [
+				str(main_dramatic_hit), str(main_rig_active), str(main_reset_ok),
+				_pending_root.camera_rig.fov, base_fov36, int(fin_spy36["count"])
+			]
+		)
+
+		# Restore original settings/store & delete isolated test files.
+		_pending_root.graphics_settings = orig_gset35
+		_pending_root.progress_store = orig_store35
+		s35_gfx.delete_file()
+		s35_store.clear_all(true)
+
+		# 36d. Full v1.3d + v1.3e Zero-Tofu, Zero-Emoji & GPUParticles3D == 0 audit.
+		var de_strings: Array[String] = []
+		de_strings.append_array(SettingsMenu.get_all_static_ui_strings())
+		de_strings.append_array(ProfileModal.get_all_static_ui_strings())
+		de_strings.append_array(RankSystem.get_all_ui_strings())
+		for dm_id in DramaticCameraDirector.VALID_MODES:
+			de_strings.append(DramaticCameraDirector.get_mode_display_name(dm_id))
+		var de_missing := 0
+		var de_emojis := 0
+		var de_samples: Array[String] = []
+		for ds in de_strings:
+			for mc36 in UiFont.find_missing_chars(ds):
+				de_missing += 1
+				if de_samples.size() < 6:
+					de_samples.append(str(mc36))
+			de_emojis += _count_disallowed_emojis(ds)
+		var de_files := [
+			"res://scripts/presentation/settings_menu.gd",
+			"res://scripts/presentation/profile_modal.gd",
+			"res://scripts/presentation/dramatic_camera_director.gd",
+			"res://scripts/rules/rank_system.gd",
+			"res://scripts/training/shot_analysis.gd",
+		]
+		for dfp in de_files:
+			var dtxt := FileAccess.get_file_as_string(dfp)
+			for mc36f in UiFont.find_missing_chars(dtxt):
+				de_missing += 1
+				if de_samples.size() < 8:
+					de_samples.append(str(mc36f))
+			de_emojis += _count_disallowed_emojis(dtxt)
+		var s36_gpu := 0
+		var s36_stack: Array[Node] = [_pending_root]
+		while not s36_stack.is_empty():
+			var n36: Node = s36_stack.pop_back()
+			if n36 is GPUParticles3D:
+				s36_gpu += 1
+			for ch36 in n36.get_children():
+				s36_stack.append(ch36)
+		_assert_true(
+			de_missing == 0 and de_emojis == 0 and s36_gpu == 0,
+			"36d v1.3d+v1.3e Compliance audit (miss=%d, emojis=%d, gpu_p=%d, samples=%s)" % [
+				de_missing, de_emojis, s36_gpu, ",".join(de_samples)
 			]
 		)
 
