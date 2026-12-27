@@ -42,7 +42,9 @@ var _cloth_theme: String = "green"
 var _reflection_probe_enabled: bool = true
 var _shadow_quality: int = 3
 var _contact_ao_enabled: bool = true
+var _vr_low_spec_lighting: bool = false
 var _last_ball_ao: PackedVector4Array = PackedVector4Array()
+var _last_ball_ao_count: int = 0
 
 
 func set_canopy_visible(vis: bool) -> void:
@@ -60,26 +62,97 @@ func is_reflection_probe_enabled() -> bool:
 	return _reflection_probe_enabled
 
 
+func set_vr_low_spec_lighting(enabled: bool) -> void:
+	_vr_low_spec_lighting = enabled
+	if enabled:
+		for i in range(_canopy_lights.size()):
+			var spot := _canopy_lights[i]
+			if spot == null:
+				continue
+			if i == 1:
+				spot.visible = true
+				spot.shadow_enabled = false
+				spot.light_energy = 2.55
+				spot.spot_angle = 76.0
+				spot.spot_range = 5.5
+			else:
+				spot.visible = false
+				spot.shadow_enabled = false
+		set_reflection_probe_enabled(false)
+		set_contact_ao_enabled(false)
+	else:
+		for i in range(_canopy_lights.size()):
+			var spot := _canopy_lights[i]
+			if spot == null:
+				continue
+			spot.visible = true
+			spot.light_energy = 1.65
+			spot.spot_angle = 62.0
+			spot.spot_range = 4.6
+		set_shadow_quality(_shadow_quality)
+
+
+func is_vr_low_spec_lighting() -> bool:
+	return _vr_low_spec_lighting
+
+
+func get_active_canopy_light_count() -> int:
+	var count := 0
+	for light in _canopy_lights:
+		if light != null and light.visible:
+			count += 1
+	return count
+
+
+func get_shadow_casting_light_count() -> int:
+	var count := 0
+	for light in _canopy_lights:
+		if light != null and light.visible and light.shadow_enabled:
+			count += 1
+	return count
+
+
 func set_shadow_quality(level: int) -> void:
 	_shadow_quality = clampi(level, 0, 3)
+	if _vr_low_spec_lighting:
+		for light in _canopy_lights:
+			if light != null:
+				light.shadow_enabled = false
+		return
+	var is_mobile := GraphicsSettings.is_mobile_platform()
 	for i in range(_canopy_lights.size()):
 		var light := _canopy_lights[i]
 		if light == null:
 			continue
 		var is_center := (i == 1)
-		match _shadow_quality:
-			0:
-				light.shadow_enabled = is_center
-				light.shadow_blur = 0.85
-			1:
-				light.shadow_enabled = is_center
-				light.shadow_blur = 1.25
-			2:
-				light.shadow_enabled = true
-				light.shadow_blur = 1.50
-			_:
-				light.shadow_enabled = true
-				light.shadow_blur = 1.75
+		if is_mobile:
+			match _shadow_quality:
+				0:
+					light.shadow_enabled = false
+					light.shadow_blur = 0.75
+				1:
+					light.shadow_enabled = is_center
+					light.shadow_blur = 0.90
+				2:
+					light.shadow_enabled = is_center
+					light.shadow_blur = 1.15
+				_:
+					light.shadow_enabled = true
+					light.shadow_blur = 1.25
+		else:
+			match _shadow_quality:
+				0:
+					light.shadow_enabled = is_center
+					light.shadow_blur = 0.85
+				1:
+					light.shadow_enabled = is_center
+					light.shadow_blur = 1.25
+				2:
+					light.shadow_enabled = true
+					light.shadow_blur = 1.50
+				_:
+					light.shadow_enabled = true
+					light.shadow_blur = 1.75
 
 
 func get_shadow_quality() -> int:
@@ -96,23 +169,34 @@ func is_contact_ao_enabled() -> bool:
 	return _contact_ao_enabled
 
 
-func update_ball_contact_ao(positions: PackedVector4Array) -> void:
-	var padded := PackedVector4Array()
-	padded.resize(16)
+func update_ball_contact_ao(positions: PackedVector4Array, active_count: int = -1) -> void:
+	if _last_ball_ao.size() != 16:
+		_last_ball_ao.resize(16)
+	var count := 0
 	var n := mini(positions.size(), 16)
-	for i in range(n):
-		padded[i] = positions[i]
-	for i in range(n, 16):
-		padded[i] = Vector4(0.0, -1.0, 0.0, 0.0)
-	_last_ball_ao = padded
+	if active_count >= 0:
+		count = clampi(active_count, 0, n)
+		for i in range(count):
+			_last_ball_ao[i] = positions[i]
+	else:
+		for i in range(n):
+			var v := positions[i]
+			if v.w > 0.01:
+				_last_ball_ao[count] = v
+				count += 1
+	for i in range(count, 16):
+		_last_ball_ao[i] = Vector4(0.0, -1.0, 0.0, 0.0)
+	_last_ball_ao_count = count
 	if _cloth_mat != null:
-		_cloth_mat.set_shader_parameter("ball_ao_positions", padded)
+		_cloth_mat.set_shader_parameter("ball_ao_positions", _last_ball_ao)
+		_cloth_mat.set_shader_parameter("ball_ao_count", _last_ball_ao_count)
 
 
 func set_cloth_theme(theme_name: String) -> void:
 	var key := theme_name.to_lower()
 	if not CLOTH_THEMES.has(key):
 		key = "green"
+	var changed := (key != _cloth_theme)
 	_cloth_theme = key
 	var pal: Dictionary = CLOTH_THEMES[key]
 	if _cloth_mat != null:
@@ -124,6 +208,8 @@ func set_cloth_theme(theme_name: String) -> void:
 		_cushion_mat.albedo_color = pal["cushion"]
 	if _lip_mat != null:
 		_lip_mat.albedo_color = pal["lip"]
+	if changed and _reflection_probe != null and not _vr_low_spec_lighting:
+		_rebuild_reflection_probe()
 
 
 func get_cloth_theme() -> String:
@@ -156,6 +242,7 @@ func build(geometry: Dictionary) -> void:
 	set_contact_ao_enabled(_contact_ao_enabled)
 	if _last_ball_ao.size() == 16:
 		_cloth_mat.set_shader_parameter("ball_ao_positions", _last_ball_ao)
+		_cloth_mat.set_shader_parameter("ball_ao_count", _last_ball_ao_count)
 
 	var wood_mat := _make_rosewood_material()
 	var apron_light_mat := _make_standard_material(Color(0.75, 0.76, 0.74), 0.36, 0.22, 0.16)
@@ -202,6 +289,7 @@ func _make_cloth_material(
 	for i in range(16):
 		zeros[i] = Vector4(0.0, -1.0, 0.0, 0.0)
 	mat.set_shader_parameter("ball_ao_positions", zeros)
+	mat.set_shader_parameter("ball_ao_count", 0)
 	return mat
 
 
@@ -585,6 +673,7 @@ func _build_cushions(segments: Array, h_c: float, mat: Material) -> void:
 	mi.name = "StraightCushions"
 	mi.mesh = st.commit()
 	mi.material_override = mat
+	mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	add_child(mi)
 
 
@@ -765,6 +854,7 @@ func _build_jaws(jaws: Array, pockets: Array, hx: float, hz: float, h_c: float, 
 	mi.name = "RoundedJawArcs"
 	mi.mesh = st.commit()
 	mi.material_override = mat
+	mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	add_child(mi)
 
 
@@ -825,6 +915,7 @@ func _build_pockets(
 		cap_mi.mesh = cap
 		cap_mi.position = Vector3(px, -0.163, pz)
 		cap_mi.material_override = dark_mat
+		cap_mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 		wells_root.add_child(cap_mi)
 
 		# 2. Visible white woven diamond-mesh cotton pocket net funnel.
@@ -851,6 +942,7 @@ func _build_pockets(
 	leather_mi.name = "LeatherCastings"
 	leather_mi.mesh = leather_st.commit()
 	leather_mi.material_override = leather_cream_mat
+	leather_mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	add_child(leather_mi)
 
 	var net_mi := MeshInstance3D.new()
@@ -1262,6 +1354,7 @@ func _add_chamfered_rail_beam(
 	mi.mesh = st.commit()
 	mi.position = pos
 	mi.material_override = mat
+	mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	add_child(mi)
 
 
@@ -1285,6 +1378,7 @@ func _build_ball_return_rails(hx: float, hz: float, ax: float, az: float, chrome
 			mi.position = Vector3(0.0, ry, sz * (az - 0.028))
 			mi.rotation_degrees = Vector3(0.0, 0.0, 90.0)
 			mi.material_override = chrome_mat
+			mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 			rail_root.add_child(mi)
 
 		# Curved corner catch cradle tubes under the 4 corner pocket exits.
@@ -1300,6 +1394,7 @@ func _build_ball_return_rails(hx: float, hz: float, ax: float, az: float, chrome
 				c_mi.position = Vector3(sx * (ax - 0.058), ry, sz * (az - 0.058))
 				c_mi.rotation_degrees = Vector3(0.0, -45.0 * sx * sz, 90.0)
 				c_mi.material_override = chrome_mat
+				c_mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 				rail_root.add_child(c_mi)
 
 		# Short-side connector tubes.
@@ -1314,6 +1409,7 @@ func _build_ball_return_rails(hx: float, hz: float, ax: float, az: float, chrome
 			smi.position = Vector3(sx * (ax - 0.028), ry, 0.0)
 			smi.rotation_degrees = Vector3(90.0, 0.0, 0.0)
 			smi.material_override = chrome_mat
+			smi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 			rail_root.add_child(smi)
 
 
@@ -1335,6 +1431,7 @@ func _build_legs(hx: float, hz: float, apron_light_mat: Material, chrome_mat: Ma
 			leg_mi.mesh = cyl
 			leg_mi.position = Vector3(sx * lx, leg_y, sz * lz)
 			leg_mi.material_override = apron_light_mat
+			leg_mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 			add_child(leg_mi)
 
 			# Upper mahogany collar band.
@@ -1347,6 +1444,7 @@ func _build_legs(hx: float, hz: float, apron_light_mat: Material, chrome_mat: Ma
 			collar_mi.mesh = collar
 			collar_mi.position = Vector3(sx * lx, -APRON_HEIGHT * 0.85, sz * lz)
 			collar_mi.material_override = wood_mat
+			collar_mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 			add_child(collar_mi)
 
 			# Chrome leveling foot disc.
@@ -1359,6 +1457,7 @@ func _build_legs(hx: float, hz: float, apron_light_mat: Material, chrome_mat: Ma
 			foot_mi.mesh = foot
 			foot_mi.position = Vector3(sx * lx, FLOOR_Y + 0.021, sz * lz)
 			foot_mi.material_override = chrome_mat
+			foot_mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 			add_child(foot_mi)
 
 
@@ -1380,6 +1479,7 @@ func _build_room_environment(_hx: float, _hz: float, wood_mat: Material) -> void
 	floor_mi.mesh = floor_mesh
 	floor_mi.position = Vector3(0.0, FLOOR_Y, 0.0)
 	floor_mi.material_override = floor_mat
+	floor_mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	add_child(floor_mi)
 
 	# Modern architectural billiard lounge enclosure well outside normal camera orbit range.
@@ -1537,19 +1637,33 @@ func _build_overhead_canopy(hx: float, _hz: float) -> void:
 		spot.shadow_blur = 1.5
 		add_child(spot)
 		_canopy_lights.append(spot)
-	set_shadow_quality(_shadow_quality)
+	if _vr_low_spec_lighting:
+		set_vr_low_spec_lighting(true)
+	else:
+		set_shadow_quality(_shadow_quality)
+
+
+func _rebuild_reflection_probe() -> void:
+	if _reflection_probe != null and is_instance_valid(_reflection_probe):
+		remove_child(_reflection_probe)
+		_reflection_probe.queue_free()
+		_reflection_probe = null
+	_build_reflection_probe()
 
 
 func _build_reflection_probe() -> void:
 	_reflection_probe = ReflectionProbe.new()
 	_reflection_probe.name = "TableReflectionProbe"
-	_reflection_probe.position = Vector3(0.0, 1.05, 0.0)
-	_reflection_probe.size = Vector3(10.0, 4.4, 8.2)
-	_reflection_probe.box_projection = true
-	_reflection_probe.interior = true
+	# Tightly enclose only the playing table & balls so the 3D coach and room walls
+	# never inherit cloth-colored reflections; disable box_projection & ambient override
+	# to prevent sharp triangular cloth-color blotches on the varnished rosewood rails.
+	_reflection_probe.position = Vector3(0.0, 0.72, 0.0)
+	_reflection_probe.size = Vector3(2.90, 1.65, 1.62)
+	_reflection_probe.box_projection = false
+	_reflection_probe.interior = false
 	_reflection_probe.enable_shadows = false
-	_reflection_probe.intensity = 1.05
-	_reflection_probe.ambient_mode = ReflectionProbe.AMBIENT_ENVIRONMENT
+	_reflection_probe.intensity = 0.42
+	_reflection_probe.ambient_mode = ReflectionProbe.AMBIENT_DISABLED
 	_reflection_probe.update_mode = ReflectionProbe.UPDATE_ONCE
 	_reflection_probe.visible = _reflection_probe_enabled
 	add_child(_reflection_probe)
@@ -1563,6 +1677,7 @@ func _add_box(node_name: String, size: Vector3, pos: Vector3, mat: Material) -> 
 	mi.mesh = bm
 	mi.position = pos
 	mi.material_override = mat
+	mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	add_child(mi)
 	return mi
 

@@ -1,0 +1,192 @@
+# AGENTS.md — 中式八球模拟器（Chinese 8-Ball Simulator）AI 协同开发与架构宪章
+
+> 本文件放在仓库根目录，供 Antigravity / T3 Code / 任何新会话自动加载。新开会话请先通读本文件，即可无缝衔接当前架构、开发红线、子 Agent 委派策略、测试门禁与安卓分发流程。
+
+---
+
+## 1. 项目概览与当前里程碑快照
+
+- **项目路径**：`/Users/hehongyu/.t3/projects/game-dev`
+- **项目目标**：高拟真 **中式八球（Chinese 8-Ball）** 3D 物理模拟器 + 15 关单球教学学院 + 自由练球 + **PVE AI 对战** + 3D 陪练助教 + 地平线式连杆爽感、Android 线性马达触感与动态原创配乐（含实验性 Meta Quest 2 VR 端口）。
+- **目标平台**：
+  - **桌面端**：macOS（Apple M4, Metal 4.0 Forward+, 4K 屏友好 UI 缩放）
+  - **移动端**：Android `arm64-v8a`（Vulkan Mobile 渲染器，优先适配 **小米 15 Pro** `3200×1440` OLED，极致画质稳定 **60 FPS**，支持线性马达触感反馈）
+  - **VR 实验端**：Meta Quest 2（Horizon OS v74 / Android 12 / Adreno 650，独立 `quest_vr` feature flag + Godot 4.7 原生 Khronos OpenXR 1.1 Loader，实机验证 **90 Hz**）
+- **核心技术栈**：
+  - **游戏引擎**：Godot **4.7.2-stable**（`/opt/homebrew/bin/godot`）
+  - **物理内核**：独立零依赖 **C++20 事件驱动连续碰撞物理引擎**（`core/`，详见 [docs/PHYSICS_SPEC.md](docs/PHYSICS_SPEC.md)）
+  - **跨语言桥接**：原生 **GDExtension C ABI**（`gdext/`，不依赖臃肿第三方绑定，编译生成 `.dylib` 与 Android `.so`）
+- **当前版本与 Git 状态**：
+  - Git `main` 分支里程碑 Tag：`v1.0-pc-complete`（commit `b2ff348`）→ **`v1.1.3-mobile-pve-vr`**（包含 `v1.0.1 ~ v1.1.3` 全部移动端/PVE/触感升级与 `1.0.0-vr` 实验性 Quest 2 VR 端口）：
+    - `v1.0.1 ~ v1.0.2`：Android arm64 移植、触控中间层 `InputRouter` + `MobileControls`、崩溃诊断 `CrashDiag` + 原生信号崩溃记录器（`gdext/src/android_crash_logger.hpp`）+ 修复 Godot 4.7 WAV `loop_end` 越界 SIGSEGV。
+    - `v1.0.3 ~ v1.0.4`：初始爵士 BGM + 移动端 GPU/CPU 60 FPS 深度优化（全 `CPUParticles3D`、阴影裁剪、打包 16 球接触 AO、2K 屏分辨率归一化、碰撞音效限流）。
+    - `v1.0.5 ~ v1.0.6`：3D 陪练助教（`CoachAvatarController`，42K 三角面、`23` 骨骼、视线自动避让、ETC2/BPTC 贴图压缩）+ 修复 `TableReflectionProbe` 绿光溢出问题。
+    - `v1.0.7`：内置 SIL OFL 字体 `NotoSansSC-Medium.otf`（全库零乱码 Zero-Tofu）+ 21 条中式八球黑话与物理科普词典 `BilliardGlossary` & `GlossaryModal`。
+    - `v1.0.8`：地平线式进球方式判定与连杆积分飘带（9 种进球 + 摔袋）+ NBA Jam 式母球「手感火热」火球 / 蓝焰无双 Shader & 火焰舌粒子 + 13 条 Seed Audio 播报员语音与双段式 FIFO 语音队列。
+    - `v1.0.9 ~ v1.0.10`：全套 **7 首 Google `Lyria 4` D 小调原创原声带**（4 首慢拍酒廊 `82–98 BPM` + 3 首火热进阶 `112/120/130 BPM`）+ 四阶自适应动态配乐导演 + 4 组预烘焙点火/熄灭 Stinger + 独立 `dynamic_hot_music` 设置开关。
+    - `v1.0.11`：单一事实源情境化陪练进球反馈，新增 **14 条** 情境进球语音（空心/袋角亲吻/晃袋/翻袋/传球/开球/火热类别）。
+    - `v1.1.0`：完整 CBSA 中式八球 **PVE AI 对战模式**（`MatchMode` + 三档 `AiPlayer` Easy/Medium/Hard 调用 C++ `SimBridge` 预演寻优 + **12 条** PVE 语音 + 助教 **12 段** IK 对手回合动画，经 `tools/bake_coach_billiard_anims.py` 烘焙）。
+    - `v1.1.1 ~ v1.1.3`：**Android 线性马达触感反馈**（`HapticsManager`：游标齿轮刻度、4 档碰撞脉冲、拉弓张力刻度/蓄力保持、滚球屈服反馈、独立设置开关）+ 移动端自由球实时拖拽预览与出界夹紧优化。
+    - `1.0.0-vr`（实验性 Meta Quest 2 VR OpenXR 端口）：严格隔离于 `godot/scripts/vr/`（`VrSessionManager`、`VrCueController`、`VrWorldUi`、`VrHandTracker`）与 `godot/openxr_action_map.tres`，通过 `xr/openxr/enabled.quest_vr=true` 开关隔离，不影响 PC 桌面端与手机端；实机验证 **Meta Quest 2（Horizon OS v74, Android 12, Adreno 650）90 Hz**、`1.0x` 原生立体分辨率、`MSAA 4x`、温和低动态注视点渲染（`foveation_level=1`, `foveation_with_subsampled_images=false`）、零眩晕静态世界摇杆瞄准 + A/X 离散舒适转向、单右手/单左手/双手 Touch 手柄支持、`1152×384` 2Hz 节流 3D 计分板 + 自动翻转快捷栏 + 3D 悬浮菜单。
+  - **最新已签名导出的安卓包**（全部 **24 项冒烟测试 `0 failure(s)`**）：
+    - 手机端 `[preset.0]` `"Android"`：`dist/Chinese8Ball-arm64-1.1.3.apk`（`72.6 MiB`，`com.chinese8ball.simulator`，`versionCode=16`，`versionName="1.1.3"`，非 Gradle 快速导出，`permissions/vibrate=true`）。
+    - 实验 VR 端 `[preset.1]` `"Android Quest VR"`：`dist/Chinese8Ball-QuestVR-arm64.apk`（`109.6 MiB`，`com.chinese8ball.simulator.vr`，`versionCode=1`，`versionName="1.0.0-vr"`，`custom_features="quest_vr"`，Gradle 构建 + `GodotVR/godot_openxr_vendors` `5.2.1-stable`）。
+
+---
+
+## 2. 主程角色定位与子 Agent 委派规范（强约束）
+
+> **用户明确要求**：主对话智能体必须扮演 **架构师 & 主程（Architect / Lead Programmer）**——把控大方向、定架构与接口契约、拆分任务、对代码/画面/音质亲自把关验收；**不要一个人把所有实施活都干了**，应按难度把实施、测试、生成、截图、打包委派给合适的子 Agent。
+
+### 子 Agent 选型分级（`invoke_subagent`, `TypeName="self"`）
+
+| 子 Agent 模型 | 适用任务类型 | 典型示例 |
+| :--- | :--- | :--- |
+| **`Gemini Neon (High)`** | **高复杂度 / 核心设计 / 图形与状态机** | C++ 物理核心扩展、自定义 PBR/火焰 Shader、AgX 色调与光照排错、多状态机架构（如自适应动态配乐导演、3D 角色控制、AI 对战决策层） |
+| **`Gemini Helium (High)`** | **常规编码 / 批量生成 / QA / 打包分发** | 常规 GDScript 功能与 UI 调整、冒烟测试编写、AI 语音/音乐批量生成脚本与 `ffmpeg` 母带剪辑、全库零乱码字形审计、Godot 资源导入、实机 GPU 截图采集、Android APK 签名导出与上传 |
+| **`research`** | **大规模只读代码库/资料调研** | 需要大量检索文件或文档但不需要改动代码时 |
+
+### 协同与验收规范
+1. **并行拆解**：无文件写冲突的模块尽量并行委派（例如：Helium 生成音频/贴图资产，Neon 并行编写 Godot 系统代码）。
+2. **清晰契约**：给子 Agent 的 Prompt 必须写明负责边界、禁碰文件、性能/字形红线、验证命令和汇报格式。
+3. **主程亲自把关**：
+   - 改 UI / Shader / 3D 特效 → 让 Helium 跑 Mobile 渲染器 `1600×720 --mobile-preview` 实拍截图，主程必须用 `read_file(MediaResolution="high")` 逐帧肉眼审核。
+   - 新增音乐 / 语音 → 主程必须用 `read_file(AudioOptions=...)` 亲自试听，确认无杂音、无人声幻觉、情绪梯队正确。
+   - 发现细节瑕疵 → 直接打回给 Neon/Helium 精修，严禁凑合交付。
+
+---
+
+## 3. 核心架构分层与开发红线
+
+详见 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) 与 [docs/PHYSICS_SPEC.md](docs/PHYSICS_SPEC.md)。所有新功能必须严守 **四层解耦**：
+
+```text
+core/                        # L1: 纯 C++20 物理引擎（零 Godot/UI/规则依赖）
+gdext/ + godot/scripts/core/ # L2: GDExtension ABI、android_crash_logger、SimBridge、GraphicsSettings、CrashDiag、UiFont
+godot/scripts/rules/         # L3: 纯规则/数据（FreePlayMode、ChallengeMode、MatchMode、AiPlayer、ShotEvaluator、ShotCalloutClassifier、BilliardGlossary）
+godot/scripts/presentation/  # L4: 3D 表现、音频、触感、UI、触控与键鼠路由（InputRouter、MobileControls、HapticsManager、MusicManager、VoiceManager 等）
+godot/scripts/vr/            # L4 (隔离): 实验性 Quest 2 OpenXR 表现层（quest_vr 专属：VrSessionManager、VrCueController、VrWorldUi、VrHandTracker）
+godot/scripts/training/      #     教学辅助（AimAssist、SandTableOverlay、ReplayController、ShotHistory）
+```
+
+### 不可违背的工程红线
+1. **底层物理与玩法解耦**：
+   - 严禁把单球挑战、连杆积分、未来 AI 对战/街机规则写进 `core/` 或 `SimBridge`；规则判断全部放在 `godot/scripts/rules/`，消费物理引擎产出的 `ShotSummary` 与 `final_state`。
+2. **PC 与 Android 双端互不干扰**：
+   - 所有键鼠与触控输入统一走 `godot/scripts/presentation/input_router.gd`（`DESKTOP` / `MOBILE` 模式彻底互斥）。
+   - 任何手机端 UI 适配不得破坏 PC 键鼠操作、快捷键或 4K 屏 `ui_scale` 缩放。
+3. **移动端 Vulkan 60 FPS 性能红线**（已在 `smoke_test.gd` Section 17 自动回归）：
+   - **严禁使用 `GPUParticles3D`**：所有粒子必须 100% `CPUParticles3D`（`gpu == 0`），避免 Adreno 移动端 Vulkan Compute/GMEM 掉帧。
+   - **零新增阴影投射光源**：非球体静态球台几何体必须保持 `SHADOW_CASTING_SETTING_OFF`。
+   - **贴图 VRAM 压缩**：新增 3D 贴图（角色/球台）必须在 `.import` 中确认启用 `compress/mode=2`（ETC2/BPTC），避免未压缩 RGBA 吃爆显存。
+   - **ReflectionProbe 防溢出**：`TableReflectionProbe` 必须紧贴球台（`size.z < 2.0`，排除 3D 助教）、`box_projection=false`、`AMBIENT_DISABLED`、`intensity <= 0.50`，切换台呢颜色时重建防止旧色残留。
+   - **Android 音频安全**：Godot 4.7 中循环 `AudioStreamWAV` 必须设 `loop_end = frames - 2`（防止 Android Scudo 内存保护页越界 SIGSEGV）。
+4. **零乱码字形红线（Zero-Tofu Guarantee）**：
+   - 全部 UI 字体统一由 `godot/scripts/core/ui_font.gd` 加载内置 SIL OFL 字体 `res://assets/fonts/NotoSansSC-Medium.otf`（30,890 字形，不依赖手机系统字体）。
+   - **严禁在任何 `.gd` 界面文本中使用 Emoji**（如 `🔥⚡🎯🏆` 等），只允许使用已验证的 `NotoSansSC` 原生矢量符号：`★ ☆ ● ◉ ◎ ◆ ▶ ✓ × · — … ° ≥`。
+   - 每次新增文案必须通过 `UiFont.find_missing_chars` 全库扫描确认 **`0` 缺失字形**。
+5. **语音与动态音乐协同规范**：
+   - `VoiceManager`（**79 条 OGG**：40 条原版陪练 + 14 条情境进球 + 13 条播报员 + 12 条 PVE 对战）维持严格 FIFO 顺序队列：**进球播报员先完整播完（间隔 `0.16s`）→ 陪练小妹后接话**，绝不截断重叠；播音期间 `MusicManager` 自动闪避 `-7.5 dB`。
+   - `MusicManager` 维持统一 D 小调 7 曲原创配乐（4 首酒廊 `loop=false` 轮播 `-16.8 LUFS`；3 首热曲 `loop=true` 分别 `-16.0 / -15.6 / -15.0 LUFS`）+ `ProceduralAudio` 4 组预烘焙点火/熄灭 Stinger；设置项 `dynamic_hot_music`、`haptics_strength`、`haptics_roll_enabled` 变更均不得污染画质 `preset`。
+6. **VR 隔离红线（`quest_vr`）**：
+   - 所有 OpenXR 逻辑必须隔离在 `godot/scripts/vr/` 与 `godot/openxr_action_map.tres`，仅在 `openxr/enabled.quest_vr=true` 时启用，严禁污染 PC 桌面端或 Android 手机端构建；`godot/android/` 与 `godot/addons/godotopenxrvendors/` 保持在 `.gitignore` 中以控制仓库体积。
+7. **密钥与隐私安全红线**：
+   - 项目根目录 `.env` 存有 `ARK_API_KEY` 与 `GEMINI_API_KEY`（已在 `.gitignore` 中排除）。
+   - **严禁在任何日志、终端输出、代码或聊天回复中打印、拼接或提交真实 Key 值**，脚本一律仅在内存中读取 `.env`。
+
+---
+
+## 4. 构建、测试与验证标准命令（DoD）
+
+```bash
+# 1. C++ 物理核心单元测试 + macOS GDExtension + Android arm64 GDExtension
+make test
+make gdext
+make android-arm64
+
+# 2. 新增任何 class_name 脚本、音频或贴图后，务必先导入刷新缓存！
+godot --headless --path godot --import --quit
+
+# 3. 完整 24 项自动化冒烟测试（交付硬门禁：必须 0 failure(s)）
+godot --headless --path godot --script res://tests/smoke_test.gd
+
+# 4. 移动端渲染器本地桌面预览（1600x720 模拟小米 15 Pro 横屏比例）
+godot --path godot --rendering-method mobile --windowed --resolution 1600x720 -- --mobile-preview
+```
+
+> **测试扩展习惯**：每新增一个核心系统，都应在 `godot/tests/smoke_test.gd` 末尾追加新的测试 Section（目前已到 **Section 24**：Section 22 PVE 对战/AI/助教 12 段 IK、Section 23 Android 线性马达触感、Section 24 Quest 2 VR 90Hz 清晰度与零眩晕舒适性），并在 `GraphicsSettings` 新增非画质开关时务必验证它不破坏 `preset == "ultra"`。
+
+---
+
+## 5. AI 资产生产脚本规范（`tools/`）
+
+| 脚本 | 用途 | 模型与接口要点 | 费用参考 |
+| :--- | :--- | :--- | :--- |
+| [tools/generate_voices.py](tools/generate_voices.py) | 陪练助教 / 情境进球 / PVE 中文语音 | 火山方舟 `ARK_API_KEY`，`doubao-seed-audio-1-5-261128`，`reference_audio` 锚点克隆声纹，干声单声道 OGG | ~¥0.05/条 |
+| [tools/generate_callout_voices.py](tools/generate_callout_voices.py) | 13 条赛事播报员中文语音 | 火山方舟 `ARK_API_KEY`，`doubao-seed-audio-1-5-261128`，使用 `reference_audio` 锚点保证声纹一致，`ffmpeg` 去静音 + `-15.5 LUFS` 单声道 OGG | ~¥0.05/条 |
+| [tools/generate_dynamic_bgm.py](tools/generate_dynamic_bgm.py) | 3 首火热进阶配乐（`112/120/130 BPM`） | Google `GEMINI_API_KEY`，`lyria-4` 走 `POST .../v1beta/interactions`（`Api-Revision: 2026-05-20`，直出无损 48kHz WAV），`ffmpeg` 按实测 BPM 整小节无缝循环折叠 + `-16.0/-15.6/-15.0 LUFS` 44.1kHz 立体声 OGG | $0.10/首 |
+| [tools/generate_lounge_bgm.py](tools/generate_lounge_bgm.py) | 4 首慢拍酒廊配乐（`82–98 BPM`） | 同上 `lyria-4` 无损 WAV，`-16.8 LUFS`，末尾 `2.2s` 自然淡出供双卡座轮播交叉淡化 | $0.10/首 |
+| [tools/bake_coach_billiard_anims.py](tools/bake_coach_billiard_anims.py) | 烘焙助教 5 段台球动画（共 12 段） | Blender 5.x 无头脚本，保留 23 骨骼 / 42K 三角面 / 贴图与原 7 段动画 | 免费本地 |
+| [tools/bake_textures.mm](tools/bake_textures.mm) | 烘焙 30 张 1024×512 PBR 贴图 | `make textures`（macOS CoreGraphics/CoreText） | 免费本地 |
+| [tools/bake_android_icon.mm](tools/bake_android_icon.mm) | 烘焙 Android 图标 | 本地 CoreGraphics | 免费本地 |
+| [tools/build_android_apk.sh](tools/build_android_apk.sh) | 一键编译 arm64 `.so` + 导出 APK | 依赖 Android NDK `28.2.13676358` | 本地 |
+
+---
+
+## 6. Android 打包与 APK 分发传输规范
+
+### 6.1 签名 APK 导出与核验
+1. **手机端 `[preset.0]` `"Android"`**：递增 `godot/export_presets.cfg` 中的 `version/code`（当前 `16` → 下次 `17`）和 `version/name`（当前 `"1.1.3"`）；非 Gradle 快速导出，`permissions/vibrate=true`。
+   - **切勿修改** `package/unique_name="com.chinese8ball.simulator"` 与 debug/release keystore，否则手机无法覆盖安装。
+2. 导出命令：
+   ```bash
+   godot --headless --path godot --import --quit
+   godot --headless --path godot --export-release "Android" dist/Chinese8Ball-arm64-<ver>.apk
+   ```
+3. **实验 VR 端 `[preset.1]` `"Android Quest VR"`**（`com.chinese8ball.simulator.vr`，`versionCode=1`，`versionName="1.0.0-vr"`，`custom_features="quest_vr"`，Gradle 构建）：
+   - 因 `godot/android/` 与 `godot/addons/godotopenxrvendors/` 已在 `.gitignore` 中排除以精简仓库，新环境首次构建 Quest VR APK 需先执行 **2 步恢复**：
+     1. 解压 Godot **4.7.2-stable** 的 `android_source.zip` 至 `godot/android/build/`；
+     2. 安装 **`GodotVR/godot_openxr_vendors` `5.2.1-stable`** 插件至 `godot/addons/godotopenxrvendors/`。
+   - 导出命令：
+     ```bash
+     godot --headless --path godot --export-release "Android Quest VR" dist/Chinese8Ball-QuestVR-arm64.apk
+     ```
+4. 核验命令：
+   - `aapt2 dump badging dist/Chinese8Ball-arm64-<ver>.apk | head -n 5`
+   - `apksigner verify --verbose dist/Chinese8Ball-arm64-<ver>.apk`
+   - `unzip -l dist/Chinese8Ball-arm64-<ver>.apk`（核验 `.oggvorbisstr` 数量、`libbilliards_gdext.android.arm64.so` 与 `NotoSansSC-Medium.otf`）。
+
+### 6.2 分发方式 A：Google Drive（首选 · 官方 `gdrive` CLI）
+- 当前 T3 Code 环境已绑定官方 `gdrive` CLI（`hehongyu1995@gmail.com`，token 支持自动续期；若新环境报 `Not logged in`，按 `~/.gemini/config/plugins/gdrive/skills/gdrive/SKILL.md` 启动 `gdrive auth login`，支持手机远程复制 `127.0.0.1` 回调链接粘贴完成授权）。
+- **网盘目标文件夹**：`Chinese8Ball-APK`
+  - Folder ID：`1swyOcjN70TSNo6enUqRI2_gj4bYHn2s3`
+  - 链接：`https://drive.google.com/drive/folders/1swyOcjN70TSNo6enUqRI2_gj4bYHn2s3`
+- **关键避坑（务必带上个人 GCP 配额项目！）**：
+  - 不带 `--quota_project_id` 时，`gdrive` 默认使用 Antigravity 公共项目 `1071006060591`（全局 12,000 req/min），上传 70MB+ APK 高峰期极易触发 `403 RATE_LIMIT_EXCEEDED`。
+  - 必须显式指定用户的个人 GCP 项目 ID **`tidal-beacon-467207-v7`**（项目编号 `923871383116`，需确保已在 GCP 控制台开启免费的 Google Drive API）：
+    ```bash
+    OUT=$(gdrive mutate upload dist/Chinese8Ball-arm64-<ver>.apk \
+      --parent 1swyOcjN70TSNo6enUqRI2_gj4bYHn2s3 \
+      --mime-type application/vnd.android.package-archive \
+      --quota_project_id tidal-beacon-467207-v7)
+    # 提取返回文本里的 "ID: <FILE_ID>" 后获取私有访问链接：
+    gdrive readonly url <FILE_ID> --quota_project_id tidal-beacon-467207-v7
+    ```
+  - **注意**：若报 `dial tcp ...:443: i/o timeout`，通常是 Mac mini 代理/VPN 节点暂时掉线，告知用户检查网络即可；**不要**擅自执行 `gdrive mutate share --type anyone` 公开分享，除非用户明确要求。
+
+### 6.3 分发方式 B：免登录临时高速直链（备用，需征得用户同意后使用）
+- **GoFile.io**（推荐备用，无小额日限流，手机浏览器直下）：
+  1. `SERVER=$(curl -fsS https://api.gofile.io/servers | python3 -c 'import json,sys; print(json.load(sys.stdin)["data"]["servers"][0]["name"])')`
+  2. `curl -fsS -F "file=@dist/Chinese8Ball-arm64-<ver>.apk" "https://${SERVER}.gofile.io/contents/uploadfile"` → 返回 `data.downloadPage`。
+- **tmpfiles.org**（1 小时临时直链）：`curl -fsS -F "file=@..." https://tmpfiles.org/api/v1/upload`。
+- **Litterbox (`litterbox.catbox.moe`)**：过去用过 `reqtype=fileupload&time=72h`，但单日多次上传 70MB+ 大包容易触发 `HTTP 412 Invalid uploader`，仅作备选。
+- **原则**：切勿未经用户确认将 APK 上传至新的第三方网盘。
+
+---
+
+## 7. 后续演进建议（Next Milestones）
+
+1. **主端持续精修（PC & 小米 15 Pro 手机端）**：PC 与 Android 手机仍为核心体验主战场（Quest 2 VR `1.0.0-vr` 作为已验证的独立实验端口保留于 `godot/scripts/vr/`）；按需将 `dist/Chinese8Ball-arm64-1.1.3.apk` 上传至 Google Drive `Chinese8Ball-APK`。
+2. **3D 陪练助教精修**：微调脸部颧骨轮廓（用户反馈斜 45° 视角略显平），增加火球/蓝焰模式下的专属惊呼/应援动作。
+3. **街机连杆挑战模式**：基于现有 `ShotCalloutClassifier` + `ShotCalloutHud` + 4 阶动态音乐，推出限时清台 / 高分连击排行榜玩法。
+4. **多人联机 / 回放分享**：基于确定性 `ShotInput` + 球局状态 JSON，探索局域网/在线双人对战与精彩一杆回放导出。

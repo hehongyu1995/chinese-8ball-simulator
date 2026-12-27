@@ -11,11 +11,20 @@ const SETTLE_DURATION := 0.55
 const COACH_DEMO_PREP_DURATION := 1.35
 const COACH_DEMO_GAP_DURATION := 0.90
 const UI_SCALES: Array[float] = [0.85, 1.0, 1.15, 1.30]
+const FREE_PRESET_CYCLE: Array[String] = ["chinese_8ball", "practice_cuts", "sandbox_two_ball"]
+const VR_SPIN_PRESETS: Array[Dictionary] = [
+	{"label": "中杆", "tx": 0.0, "ty": 0.0},
+	{"label": "高杆", "tx": 0.0, "ty": 0.58},
+	{"label": "低杆", "tx": 0.0, "ty": -0.58},
+	{"label": "左塞", "tx": -0.56, "ty": 0.0},
+	{"label": "右塞", "tx": 0.56, "ty": 0.0},
+]
 
 enum AppMode {
 	MENU,
 	FREE_PLAY,
 	CHALLENGE,
+	PVE_MATCH,
 }
 
 enum PlayPhase {
@@ -24,6 +33,9 @@ enum PlayPhase {
 	CHARGING,
 	COACH_DEMO_PREP,
 	COACH_DEMO_WAIT,
+	AI_THINKING,
+	AI_AIMING,
+	AI_STRIKING,
 	SIMULATING,
 	SETTLING,
 	BALL_IN_HAND,
@@ -35,6 +47,8 @@ var progress_store: ProgressStore = ProgressStore.new()
 var graphics_settings: GraphicsSettings = GraphicsSettings.new()
 var free_play_mode: FreePlayMode = FreePlayMode.new()
 var challenge_mode: ChallengeMode = null
+var match_mode: MatchMode = MatchMode.new()
+var ai_player: AiPlayer = AiPlayer.new()
 var active_mode: GameMode = null
 var game_mode: GameMode = null # Alias pointing to active_mode for compatibility.
 var shot_history: ShotHistory = ShotHistory.new()
@@ -47,18 +61,32 @@ var replay_ctrl: ReplayController = ReplayController.new()
 @onready var aim_assist: AimAssist = $AimAssist
 @onready var sand_table: SandTableOverlay = $SandTableOverlay
 @onready var vfx: VfxManager = $VfxManager
+@onready var coach_avatar: CoachAvatarController = $CoachAvatar
 @onready var camera_rig: CameraRig = $CameraRig
 @onready var hud: HudController = $HudController
+@onready var mobile_ctrl: MobileControls = $MobileControls
+@onready var shot_callout_hud: ShotCalloutHud = $ShotCalloutHud
+@onready var input_router: InputRouter = $InputRouter
 @onready var menu_ctrl: MenuController = $MenuController
 @onready var settings_menu: SettingsMenu = $SettingsMenu
+@onready var glossary_modal: GlossaryModal = $GlossaryModal
+@onready var crash_modal: CrashReportModal = $CrashReportModal
 @onready var audio: ProceduralAudio = $ProceduralAudio
 @onready var voice: VoiceManager = $VoiceManager
+@onready var music: MusicManager = $MusicManager
+@onready var haptics: HapticsManager = $HapticsManager
 @onready var graphics_mgr: GraphicsManager = $GraphicsManager
 
 var _stages: Array[Dictionary] = []
 var _current_stage_idx: int = 0
 var app_mode: int = AppMode.MENU
 var phase: int = PlayPhase.AIMING
+var is_mobile_mode: bool = false
+var is_vr_mode: bool = false
+var vr_session: VrSessionManager = null
+var vr_cue_ctrl: VrCueController = null
+var vr_world_ui: VrWorldUi = null
+var _vr_spin_preset_idx: int = 0
 var current_state: Dictionary = {}
 
 # Shot parameters.
@@ -91,6 +119,8 @@ var _pending_result_eval: Dictionary = {}
 var _lmb_dragging: bool = false
 var _rmb_dragging: bool = false
 var _preview_dirty: bool = true
+var _hud_dirty: bool = true
+var _sim_hud_accum_t: float = 0.0
 var _charge_mouse_moved: bool = false
 var _charge_hold_time: float = 0.0
 var _settle_timer: float = 0.0
@@ -102,10 +132,35 @@ var _ui_scale_index: int = 1
 var _last_shot_summary_text: String = "等待击球 — 按住 Space 后拉松手出杆"
 var _bih_preview_mesh: MeshInstance3D = null
 var _bih_preview_mat: StandardMaterial3D = null
+var _bih_ring_mesh: MeshInstance3D = null
+var _bih_ring_mat: StandardMaterial3D = null
+var _bih_pulse_time: float = 0.0
+var _bih_last_haptic_ms: int = 0
 var _bih_pos: Vector3 = Vector3(-0.635, 0.028575, 0.0)
 var _bih_valid: bool = false
+var _bih_mandatory: bool = false
+var _ai_think_elapsed: float = 0.0
+var _ai_aim_elapsed: float = 0.0
+var _ai_strike_elapsed: float = 0.0
+var _ai_plan: Dictionary = {}
+var _ai_focus_pos: Vector3 = Vector3.ZERO
+var _ai_turn_result: Dictionary = {}
+var _ai_end_shot_timer: float = -1.0
+var _ai_end_shot_pending: bool = false
+var _pending_match_over: bool = false
+var _ai_cue_power_ratio: float = 0.0
+var _ai_shot_in_flight: bool = false
 var _saved_state_for_replay: Dictionary = {}
 var _pending_shot_summary: Dictionary = {}
+var _last_shot_input: Dictionary = {}
+var _shot_pots_in_stroke: int = 0
+var _shot_had_object_pot: bool = false
+var _shot_scratched: bool = false
+var _shot_is_opening_break: bool = false
+var _shot_callouts: Array[Dictionary] = []
+var _shot_hot_tier_upgraded: bool = false
+var _announced_hot_tier: int = 0
+var _visual_hot_tier: int = 0
 var _aim_idle_timer: float = 0.0
 var _idle_nudge_count: int = 0
 var _idle_next_threshold: float = 20.0
@@ -117,10 +172,15 @@ func _ready() -> void:
 		hud.show_banner("GDExtension 初始化失败: " + sim_bridge.last_error, Color(1.0, 0.35, 0.35), 10.0)
 		return
 
+	var crashed_last := false
+	if DisplayServer.get_name() != "headless":
+		crashed_last = CrashDiag.begin_session(sim_bridge)
+
 	_stages = ChallengeCatalog.get_all_stages()
 	challenge_mode = ChallengeMode.new(progress_store)
 	free_play_mode.setup(sim_bridge)
 	challenge_mode.setup(sim_bridge)
+	match_mode.setup(sim_bridge)
 	active_mode = free_play_mode
 	game_mode = free_play_mode
 
@@ -134,12 +194,25 @@ func _ready() -> void:
 	sand_table.setup(ball_r, geom.get("pockets", []), camera_rig)
 	_build_ball_in_hand_preview(ball_r)
 
-	graphics_mgr.setup(world_env, table_builder, ball_manager, vfx, audio, hud, voice)
+	graphics_mgr.setup(world_env, table_builder, ball_manager, vfx, audio, hud, voice, music, coach_avatar, haptics)
+	if mobile_ctrl != null and haptics != null:
+		mobile_ctrl.haptic_vernier_tick.connect(haptics.play_vernier_tick)
+		mobile_ctrl.haptic_power_bow_tick.connect(haptics.play_power_bow_tick)
+		mobile_ctrl.haptic_power_bow_max.connect(haptics.play_power_bow_max)
+		mobile_ctrl.haptic_cancel_zone.connect(haptics.play_cancel_zone_enter)
+		mobile_ctrl.haptic_ui_tap.connect(haptics.play_ui_tap)
+	music.track_changed.connect(func(_info: Dictionary) -> void:
+		settings_menu.set_current_music_track(music.get_current_track_display())
+	)
 	_sync_ui_scale_index_from_settings()
 	graphics_mgr.apply_all(graphics_settings)
+	music.start_playback()
+	settings_menu.set_current_music_track(music.get_current_track_display())
 
 	replay_ctrl.event_triggered.connect(_on_replay_event)
 	replay_ctrl.playback_finished.connect(_on_playback_finished)
+	if shot_callout_hud != null:
+		shot_callout_hud.callout_activated.connect(_on_shot_callout_activated)
 
 	hud.tip_changed.connect(_on_hud_tip_changed)
 	hud.tip_reset_requested.connect(_reset_tip)
@@ -150,6 +223,8 @@ func _ready() -> void:
 	hud.set_cloth_theme_label(table_builder.get_cloth_theme())
 
 	menu_ctrl.enter_free_play_requested.connect(enter_free_play)
+	menu_ctrl.enter_pve_match_requested.connect(enter_pve_match)
+	menu_ctrl.pve_rematch_requested.connect(enter_pve_match)
 	menu_ctrl.open_stage_select_requested.connect(open_stage_select)
 	menu_ctrl.back_to_main_menu_requested.connect(enter_main_menu)
 	menu_ctrl.stage_selected.connect(func(idx: int) -> void: start_challenge_stage(idx, true))
@@ -158,20 +233,136 @@ func _ready() -> void:
 	menu_ctrl.retry_stage_requested.connect(retry_challenge_stage)
 	menu_ctrl.next_stage_requested.connect(func() -> void: start_challenge_stage(_current_stage_idx + 1, true))
 	menu_ctrl.open_settings_requested.connect(open_settings_menu)
+	menu_ctrl.open_diag_log_requested.connect(func() -> void: open_crash_diag_modal(false))
 	menu_ctrl.replay_briefing_voice_requested.connect(_replay_current_stage_briefing)
+	menu_ctrl.open_glossary_requested.connect(open_stage_glossary)
+	menu_ctrl.open_encyclopedia_requested.connect(func() -> void: open_glossary_encyclopedia(""))
 
 	settings_menu.settings_changed.connect(_on_graphics_settings_changed)
 	settings_menu.closed.connect(_on_settings_menu_closed)
+	settings_menu.next_music_requested.connect(_on_next_music_requested)
+	glossary_modal.closed.connect(_sync_mobile_and_input_state)
+	crash_modal.closed.connect(_sync_mobile_and_input_state)
 
-	enter_main_menu()
+	_connect_input_router()
+	input_router.bind_mobile_controls(mobile_ctrl)
+
+	var want_mobile := GraphicsSettings.is_mobile_platform()
+	if not want_mobile:
+		var all_args := PackedStringArray()
+		all_args.append_array(OS.get_cmdline_args())
+		all_args.append_array(OS.get_cmdline_user_args())
+		for a in all_args:
+			if a == "--mobile-preview":
+				want_mobile = true
+				break
+
+	vr_session = VrSessionManager.new()
+	vr_session.name = "VrSessionManager"
+	add_child(vr_session)
+	vr_session.configure_table_bounds(float(geom.get("length", 2.540)), float(geom.get("width", 1.270)))
+
+	if vr_session.try_activate_vr():
+		_activate_vr_mode()
+	else:
+		enter_main_menu()
+		set_mobile_mode(want_mobile)
+		if crashed_last and DisplayServer.get_name() != "headless":
+			open_crash_diag_modal(true)
+
+
+func _notification(what: int) -> void:
+	match what:
+		NOTIFICATION_WM_CLOSE_REQUEST:
+			CrashDiag.mark_lifecycle("CLEAN_EXIT")
+		NOTIFICATION_APPLICATION_PAUSED:
+			CrashDiag.mark_lifecycle("APP_PAUSED")
+			if music != null:
+				music.set_app_paused(true)
+		NOTIFICATION_APPLICATION_RESUMED:
+			CrashDiag.mark_lifecycle("APP_RESUMED")
+			if music != null:
+				music.set_app_paused(false)
+
+
+func set_mobile_mode(enabled: bool) -> void:
+	is_mobile_mode = enabled
+	if input_router != null:
+		input_router.set_source_mode(InputRouter.SourceMode.MOBILE if enabled else InputRouter.SourceMode.DESKTOP)
+	if mobile_ctrl != null:
+		mobile_ctrl.set_active(enabled)
+		if active_mode != null:
+			mobile_ctrl.apply_capabilities(active_mode.get_hud_capabilities())
+	if hud != null:
+		hud.set_mobile_compact(enabled)
+	_hud_dirty = true
+	_sync_mobile_and_input_state()
+
+
+func _connect_input_router() -> void:
+	if input_router == null:
+		return
+	input_router.aim_yaw_delta.connect(_on_intent_aim_yaw_delta)
+	input_router.aim_point_screen.connect(_on_intent_aim_point_screen)
+	input_router.orbit_drag.connect(_on_intent_orbit_drag)
+	input_router.zoom_delta.connect(_on_intent_zoom_delta)
+	input_router.charge_started.connect(_on_intent_charge_started)
+	input_router.charge_updated.connect(_on_intent_charge_updated)
+	input_router.charge_released.connect(_on_intent_charge_released)
+	input_router.charge_cancelled.connect(_on_intent_charge_cancelled)
+	input_router.tip_delta.connect(_on_intent_tip_delta)
+	input_router.tip_changed.connect(_on_hud_tip_changed)
+	input_router.tip_reset.connect(_reset_tip)
+	input_router.elevation_delta.connect(_on_intent_elevation_delta)
+	input_router.elevation_changed.connect(_on_hud_elevation_changed)
+	input_router.power_delta.connect(_on_intent_power_delta)
+	input_router.action_requested.connect(_on_hud_action)
+	input_router.bih_moved.connect(_on_intent_bih_moved)
+	input_router.bih_confirm.connect(_on_intent_bih_confirm)
+	input_router.bih_cancel.connect(_on_intent_bih_cancel)
 
 
 # ---------------------------------------------------------------------------
 # High-Level App & Mode Transitions
 # ---------------------------------------------------------------------------
 
+func _cleanup_pve_state() -> void:
+	if hud != null:
+		hud.set_match_hud_visible(false)
+	if mobile_ctrl != null:
+		mobile_ctrl.set_ai_turn_locked(false)
+		mobile_ctrl.set_bih_cancel_allowed(true)
+	if coach_avatar != null:
+		coach_avatar.cancel_pve_action(true)
+	_hide_ball_in_hand_visuals()
+	_bih_mandatory = false
+	_ai_think_elapsed = 0.0
+	_ai_aim_elapsed = 0.0
+	_ai_strike_elapsed = 0.0
+	_ai_plan = {}
+	_ai_focus_pos = Vector3.ZERO
+	_ai_turn_result = {}
+	_ai_end_shot_timer = -1.0
+	_ai_end_shot_pending = false
+	_pending_match_over = false
+	_ai_cue_power_ratio = 0.0
+	_ai_shot_in_flight = false
+
+
+func _is_ai_turn_phase() -> bool:
+	return phase == PlayPhase.AI_THINKING or phase == PlayPhase.AI_AIMING or phase == PlayPhase.AI_STRIKING
+
+
+func _get_coach_world_pos() -> Vector3:
+	if coach_avatar != null:
+		return coach_avatar.get_avatar_world_pos()
+	return Vector3.ZERO
+
+
 func enter_main_menu() -> void:
 	_cancel_active_actions()
+	_cleanup_pve_state()
+	_reset_hot_hand_chain(true)
 	voice.stop_voice()
 	_reset_aim_idle_timer()
 	app_mode = AppMode.MENU
@@ -182,6 +373,8 @@ func enter_main_menu() -> void:
 	aim_assist.clear()
 	hud.set_coach_guide(false)
 	hud.set_hud_visible(false)
+	if mobile_ctrl != null:
+		mobile_ctrl.set_coach_guide(false)
 
 	# Show iconic 16-ball rack on live gently orbiting Xingpai table.
 	current_state = free_play_mode.load_preset("chinese_8ball")
@@ -190,11 +383,15 @@ func enter_main_menu() -> void:
 	_sync_ball_contact_ao()
 	camera_rig.update_menu_orbit(0.016)
 	table_builder.set_canopy_visible(camera_rig.global_position.y < 1.20)
-	menu_ctrl.show_main_menu(progress_store.get_summary(_stages.size()))
+	menu_ctrl.show_main_menu(progress_store.get_summary(_stages.size()), progress_store.get_pve_stats())
+	_sync_mobile_and_input_state()
 
 
 func enter_free_play() -> void:
+	CrashDiag.mark("ENTER_FREE_PLAY", "", true)
 	_cancel_active_actions()
+	_cleanup_pve_state()
+	_reset_hot_hand_chain(true)
 	voice.stop_voice()
 	_reset_aim_idle_timer()
 	app_mode = AppMode.FREE_PLAY
@@ -202,19 +399,97 @@ func enter_free_play() -> void:
 	game_mode = free_play_mode
 	sand_table.clear_all()
 	menu_ctrl.hide_all()
+	var caps := free_play_mode.get_hud_capabilities()
 	hud.set_coach_guide(false)
-	hud.apply_capabilities(free_play_mode.get_hud_capabilities())
+	hud.apply_capabilities(caps)
 	hud.set_hud_visible(true)
+	if mobile_ctrl != null:
+		mobile_ctrl.set_coach_guide(false)
+		mobile_ctrl.apply_capabilities(caps)
 
 	camera_rig.set_mode(CameraRig.Mode.AIM)
 	load_rack_preset("chinese_8ball")
 	camera_rig.update_camera(_get_cue_pos(), aim_yaw, 0.016, true, effective_elevation_deg)
-	table_builder.set_canopy_visible(camera_rig.global_position.y < 1.20)
-	hud.show_banner("自由练球模式 — 按住 Space 后拉松手击球", Color(0.45, 0.90, 1.0), 2.4)
+	table_builder.set_canopy_visible(true if is_vr_mode else camera_rig.global_position.y < 1.20)
+	hud.show_banner("自由练球模式 — 下拉右侧力度条出杆" if is_mobile_mode else "自由练球模式 — 按住 Space 后拉松手击球", Color(0.45, 0.90, 1.0), 2.4)
+	_sync_mobile_and_input_state()
+	if is_vr_mode:
+		_enforce_vr_2d_hidden()
+		if vr_session != null:
+			vr_session.snap_behind_cue_ball(_get_cue_pos(), aim_yaw)
+		_notify_vr_banner("高清稳像 90Hz 模式 · 右摇杆瞄准 · 按住右扳机后拉松手出杆 · A键瞬移站位 · B键菜单", Color(0.45, 0.90, 1.0), 4.2)
+
+
+func enter_pve_match(difficulty: String = "medium") -> void:
+	CrashDiag.mark("ENTER_PVE_MATCH", difficulty, true)
+	_cancel_active_actions()
+	_cleanup_pve_state()
+	_reset_hot_hand_chain(true)
+	_reset_aim_idle_timer()
+	voice.stop_voice()
+
+	app_mode = AppMode.PVE_MATCH
+	active_mode = match_mode
+	game_mode = match_mode
+	shot_history.clear()
+	_pending_shot_summary = {}
+	_saved_state_for_replay = {}
+	_pending_result_eval = {}
+	_pending_match_over = false
+	_bih_mandatory = false
+
+	current_state = match_mode.start_match(difficulty, MatchMode.Side.PLAYER)
+	ball_manager.clear_drop_animations()
+	ball_manager.apply_state(current_state, false)
+	_sync_ball_contact_ao()
+
+	aim_yaw = _compute_default_aim_yaw(current_state)
+	preset_power = 7.8
+	tip_x = 0.0
+	tip_y = 0.0
+	user_elevation_deg = 3.0
+	_update_cue_clearance()
+	_preview_dirty = true
+	_last_shot_summary_text = "陪练小妹对战 (%s) — 你先开球" % MatchMode.get_difficulty_display_name(match_mode.difficulty)
+
+	menu_ctrl.hide_all()
+	sand_table.clear_all()
+	var caps := match_mode.get_hud_capabilities()
+	hud.set_coach_guide(false)
+	hud.apply_capabilities(caps)
+	hud.set_hud_visible(true)
+	hud.set_match_hud_visible(true)
+	hud.update_match_hud(match_mode.get_match_snapshot())
+	if mobile_ctrl != null:
+		mobile_ctrl.set_coach_guide(false)
+		mobile_ctrl.apply_capabilities(caps)
+		mobile_ctrl.set_ai_turn_locked(false)
+		mobile_ctrl.set_bih_cancel_allowed(true)
+
+	phase = PlayPhase.AIMING
+	camera_rig.set_mode(CameraRig.Mode.AIM)
+	camera_rig.update_camera(_get_cue_pos(), aim_yaw, 0.016, true, effective_elevation_deg)
+	table_builder.set_canopy_visible(true if is_vr_mode else camera_rig.global_position.y < 1.20)
+	if coach_avatar != null:
+		coach_avatar.cancel_pve_action(true)
+		coach_avatar.set_app_context("aiming")
+		coach_avatar.trigger_reaction("talk")
+	voice.play_pve_start(match_mode.difficulty)
+	var pve_start_txt := "陪练小妹对战 (%s) · 你先开球！" % MatchMode.get_difficulty_display_name(match_mode.difficulty)
+	hud.show_banner(pve_start_txt, Color(0.98, 0.80, 0.28), 2.8)
+	_refresh_hud()
+	_sync_mobile_and_input_state()
+	if is_vr_mode:
+		_enforce_vr_2d_hidden()
+		if vr_session != null:
+			vr_session.snap_behind_cue_ball(_get_cue_pos(), aim_yaw)
+		_notify_vr_banner(pve_start_txt, Color(0.98, 0.80, 0.28), 3.2)
 
 
 func open_stage_select() -> void:
 	_cancel_active_actions()
+	_cleanup_pve_state()
+	_reset_hot_hand_chain(true)
 	voice.stop_voice()
 	_reset_aim_idle_timer()
 	app_mode = AppMode.MENU
@@ -222,16 +497,22 @@ func open_stage_select() -> void:
 	aim_assist.clear()
 	hud.set_coach_guide(false)
 	hud.set_hud_visible(false)
+	if mobile_ctrl != null:
+		mobile_ctrl.set_coach_guide(false)
 	menu_ctrl.show_stage_select(_stages, progress_store)
+	_sync_mobile_and_input_state()
 
 
 func start_challenge_stage(stage_idx: int, show_sand_table: bool = true) -> void:
 	if _stages.is_empty():
 		return
 	_cancel_active_actions()
+	_cleanup_pve_state()
+	_reset_hot_hand_chain(true)
 	_reset_aim_idle_timer()
 	_current_stage_idx = clampi(stage_idx, 0, _stages.size() - 1)
 	var stage: Dictionary = _stages[_current_stage_idx]
+	CrashDiag.mark("ENTER_STAGE", "%s brief=%s" % [str(stage.get("id", "")), str(show_sand_table)], true)
 
 	app_mode = AppMode.CHALLENGE
 	active_mode = challenge_mode
@@ -249,9 +530,13 @@ func start_challenge_stage(stage_idx: int, show_sand_table: bool = true) -> void
 	_update_cue_clearance()
 	_preview_dirty = true
 
+	var ch_caps := challenge_mode.get_hud_capabilities()
 	hud.set_coach_guide(false)
-	hud.apply_capabilities(challenge_mode.get_hud_capabilities())
+	hud.apply_capabilities(ch_caps)
 	hud.update_task_card(challenge_mode.get_task_card_info())
+	if mobile_ctrl != null:
+		mobile_ctrl.set_coach_guide(false)
+		mobile_ctrl.apply_capabilities(ch_caps)
 	_last_shot_summary_text = "准备挑战：%s %s" % [str(stage.get("id", "")), str(stage.get("title", ""))]
 
 	sand_table.configure_stage(challenge_mode.get_sand_table_markers(), show_sand_table)
@@ -263,24 +548,38 @@ func start_challenge_stage(stage_idx: int, show_sand_table: bool = true) -> void
 		camera_rig.update_sand_table(0.016, true)
 		table_builder.set_canopy_visible(camera_rig.global_position.y < 1.20)
 		menu_ctrl.show_sand_table_brief(stage, challenge_mode.get_best_stars())
+		CrashDiag.mark("PLAY_BRIEFING", str(stage.get("id", "")))
 		voice.play_stage_briefing(str(stage.get("id", "")))
+		if coach_avatar != null:
+			coach_avatar.set_app_context("briefing")
+			coach_avatar.trigger_reaction("talk")
+		_sync_mobile_and_input_state()
 	else:
 		voice.stop_voice()
+		menu_ctrl.hide_all()
 		phase = PlayPhase.AIMING
 		hud.set_hud_visible(true)
 		camera_rig.set_mode(CameraRig.Mode.AIM)
 		camera_rig.update_camera(_get_cue_pos(), aim_yaw, 0.016, true, effective_elevation_deg)
-		table_builder.set_canopy_visible(camera_rig.global_position.y < 1.20)
+		table_builder.set_canopy_visible(true if is_vr_mode else camera_rig.global_position.y < 1.20)
 		_refresh_hud()
+		if is_vr_mode:
+			_enforce_vr_2d_hidden()
+			if vr_session != null:
+				vr_session.snap_behind_cue_ball(_get_cue_pos(), aim_yaw)
+			_notify_vr_banner("单球学院：%s %s" % [str(stage.get("id", "")), str(stage.get("title", ""))], Color(0.42, 0.88, 1.0), 3.0)
 
 
 func start_coach_guided() -> void:
 	if _stages.is_empty():
 		return
 	_cancel_active_actions()
+	_cleanup_pve_state()
+	_reset_hot_hand_chain(true)
 	voice.stop_voice()
 	_reset_aim_idle_timer()
 	var stage: Dictionary = _stages[_current_stage_idx]
+	CrashDiag.mark("START_COACH_GUIDED", str(stage.get("id", "")))
 	app_mode = AppMode.CHALLENGE
 	active_mode = challenge_mode
 	game_mode = challenge_mode
@@ -293,23 +592,30 @@ func start_coach_guided() -> void:
 
 	menu_ctrl.hide_all()
 	sand_table.configure_stage(challenge_mode.get_sand_table_markers(), false)
+	var ch_caps := challenge_mode.get_hud_capabilities()
 	hud.set_coach_guide(false)
-	hud.apply_capabilities(challenge_mode.get_hud_capabilities())
+	hud.apply_capabilities(ch_caps)
 	hud.update_task_card(challenge_mode.get_task_card_info())
 	hud.set_hud_visible(true)
+	if mobile_ctrl != null:
+		mobile_ctrl.set_coach_guide(false)
+		mobile_ctrl.apply_capabilities(ch_caps)
 	camera_rig.set_mode(CameraRig.Mode.AIM)
 	camera_rig.update_camera(_get_cue_pos(), aim_yaw, 0.016, true, effective_elevation_deg)
 
 	_begin_coach_demo_step(0)
+	_sync_mobile_and_input_state()
 
 
 func start_challenge_solo() -> void:
 	if _stages.is_empty():
 		return
 	_cancel_active_actions()
+	_cleanup_pve_state()
 	voice.stop_voice()
 	_reset_aim_idle_timer()
 	var stage: Dictionary = _stages[_current_stage_idx]
+	CrashDiag.mark("START_CHALLENGE_SOLO", str(stage.get("id", "")))
 	app_mode = AppMode.CHALLENGE
 	active_mode = challenge_mode
 	game_mode = challenge_mode
@@ -320,15 +626,19 @@ func start_challenge_solo() -> void:
 
 	menu_ctrl.hide_all()
 	sand_table.set_briefing_active(false)
+	var ch_caps := challenge_mode.get_hud_capabilities()
 	hud.set_coach_guide(false)
-	hud.apply_capabilities(challenge_mode.get_hud_capabilities())
+	hud.apply_capabilities(ch_caps)
 	hud.update_task_card(challenge_mode.get_task_card_info())
 	hud.set_hud_visible(true)
+	if mobile_ctrl != null:
+		mobile_ctrl.set_coach_guide(false)
+		mobile_ctrl.apply_capabilities(ch_caps)
 	phase = PlayPhase.AIMING
 	camera_rig.set_mode(CameraRig.Mode.AIM)
 	camera_rig.update_camera(_get_cue_pos(), aim_yaw, 0.016, true, effective_elevation_deg)
 	table_builder.set_canopy_visible(camera_rig.global_position.y < 1.20)
-	hud.show_banner("独立实战：瞄准后按住 Space 后拉松手击球", Color(0.45, 0.94, 0.72), 2.0)
+	hud.show_banner("独立实战：下拉右侧力度条出杆" if is_mobile_mode else "独立实战：瞄准后按住 Space 后拉松手击球", Color(0.45, 0.94, 0.72), 2.0)
 	_refresh_hud()
 
 
@@ -337,9 +647,11 @@ func retry_challenge_stage() -> void:
 		return
 	var keep_guided := challenge_mode.guided_mode
 	_cancel_active_actions()
+	_reset_hot_hand_chain(true)
 	voice.stop_voice()
 	_reset_aim_idle_timer()
 	var stage: Dictionary = _stages[_current_stage_idx]
+	CrashDiag.mark("RETRY_STAGE", str(stage.get("id", "")))
 	current_state = challenge_mode.reset_stage(keep_guided)
 	challenge_mode.set_guided_mode(keep_guided)
 	ball_manager.clear_drop_animations()
@@ -352,9 +664,12 @@ func retry_challenge_stage() -> void:
 
 	menu_ctrl.hide_all()
 	sand_table.configure_stage(challenge_mode.get_sand_table_markers(), false)
-	hud.apply_capabilities(challenge_mode.get_hud_capabilities())
+	var ch_caps := challenge_mode.get_hud_capabilities()
+	hud.apply_capabilities(ch_caps)
 	hud.update_task_card(challenge_mode.get_task_card_info())
 	hud.set_hud_visible(true)
+	if mobile_ctrl != null:
+		mobile_ctrl.apply_capabilities(ch_caps)
 	_apply_guided_markers()
 	phase = PlayPhase.AIMING
 	camera_rig.set_mode(CameraRig.Mode.AIM)
@@ -422,6 +737,8 @@ func _finish_coach_demo_to_player() -> void:
 	_is_coach_demo_playback = false
 	camera_rig.end_shot()
 	audio.stop_rolling()
+	if haptics != null:
+		haptics.stop_rolling()
 	var stage: Dictionary = _stages[_current_stage_idx]
 	current_state = challenge_mode.reset_stage(true)
 	challenge_mode.set_guided_mode(true)
@@ -445,14 +762,16 @@ func _apply_guided_markers() -> void:
 	if app_mode == AppMode.CHALLENGE and challenge_mode != null and challenge_mode.guided_mode:
 		var cshot := challenge_mode.get_active_coach_shot()
 		if not cshot.is_empty():
-			hud.set_coach_guide(
-				true,
-				float(cshot.get("tip_x", 0.0)),
-				float(cshot.get("tip_y", 0.0)),
-				float(cshot.get("speed", 3.0))
-			)
+			var ctx := float(cshot.get("tip_x", 0.0))
+			var cty := float(cshot.get("tip_y", 0.0))
+			var cspd := float(cshot.get("speed", 3.0))
+			hud.set_coach_guide(true, ctx, cty, cspd)
+			if mobile_ctrl != null:
+				mobile_ctrl.set_coach_guide(true, ctx, cty, cspd)
 			return
 	hud.set_coach_guide(false)
+	if mobile_ctrl != null:
+		mobile_ctrl.set_coach_guide(false)
 
 
 func _apply_stage_start_aim(stage: Dictionary) -> void:
@@ -471,6 +790,9 @@ func _apply_stage_start_aim(stage: Dictionary) -> void:
 func _cancel_active_actions() -> void:
 	replay_ctrl.stop()
 	audio.stop_rolling()
+	if haptics != null:
+		haptics.stop_rolling()
+		haptics.stop_power_bow_hold()
 	camera_rig.end_shot()
 	_demo_active = false
 	_is_coach_demo_playback = false
@@ -479,8 +801,9 @@ func _cancel_active_actions() -> void:
 	_settle_timer = 0.0
 	_lmb_dragging = false
 	_rmb_dragging = false
-	if _bih_preview_mesh != null:
-		_bih_preview_mesh.visible = false
+	if input_router != null:
+		input_router.reset_transient_state()
+	_hide_ball_in_hand_visuals()
 
 
 # ---------------------------------------------------------------------------
@@ -491,7 +814,10 @@ func load_rack_preset(preset_name: String) -> void:
 	replay_ctrl.stop()
 	replay_ctrl.duration = 0.0
 	audio.stop_rolling()
+	if haptics != null:
+		haptics.stop_rolling()
 	camera_rig.end_shot()
+	_reset_hot_hand_chain(true)
 	_pending_shot_summary = {}
 	_saved_state_for_replay = {}
 	_has_last_contact_pos = false
@@ -505,7 +831,7 @@ func load_rack_preset(preset_name: String) -> void:
 	ball_manager.clear_drop_animations()
 	ball_manager.apply_state(current_state, false)
 	_sync_ball_contact_ao()
-	_bih_preview_mesh.visible = false
+	_hide_ball_in_hand_visuals()
 
 	aim_yaw = _compute_default_aim_yaw(current_state)
 	tip_x = 0.0
@@ -557,33 +883,62 @@ func build_shot_input(speed_mps: float) -> Dictionary:
 	}
 
 
-func trigger_shot(custom_speed: float = -1.0) -> Dictionary:
+func _begin_ai_turn() -> void:
+	phase = PlayPhase.AI_THINKING
+	_ai_think_elapsed = 0.0
+	_ai_aim_elapsed = 0.0
+	_ai_strike_elapsed = 0.0
+	_ai_plan = {}
+	_ai_cue_power_ratio = 0.0
+	_lmb_dragging = false
+	_reset_aim_idle_timer()
+	aim_assist.clear()
+	_hide_ball_in_hand_visuals()
+	if input_router != null:
+		input_router.reset_transient_state()
+	if mobile_ctrl != null:
+		mobile_ctrl.set_ai_turn_locked(true)
+	hud.update_match_hud(match_mode.get_match_snapshot(), "小妹思考中…")
+	ai_player.begin_think(sim_bridge, current_state, match_mode.get_match_snapshot(), match_mode.difficulty)
+	_refresh_hud()
+
+
+func trigger_shot(custom_speed: float = -1.0, from_ai: bool = false) -> Dictionary:
 	if not sim_bridge.is_ready() or current_state.is_empty():
 		return {}
 	if phase == PlayPhase.SIMULATING or phase == PlayPhase.COACH_DEMO_PREP or phase == PlayPhase.COACH_DEMO_WAIT or phase == PlayPhase.SAND_TABLE_BRIEF or phase == PlayPhase.RESULT:
+		return {}
+	if _is_ai_turn_phase() and not from_ai:
 		return {}
 	if phase == PlayPhase.SETTLING:
 		_finish_settling()
 
 	var speed := preset_power if custom_speed < 0.0 else clampf(custom_speed, MIN_POWER, MAX_POWER)
+	CrashDiag.mark("TRIGGER_SHOT_START", "spd=%.2f yaw=%.3f tx=%.2f ty=%.2f ai=%s" % [speed, aim_yaw, tip_x, tip_y, str(from_ai)], true)
 	_update_cue_clearance()
 	var shot_input := build_shot_input(speed)
 
-	var hist_shot := shot_input.duplicate(true)
-	hist_shot["user_elevation_deg"] = user_elevation_deg
-	shot_history.push(current_state, hist_shot)
+	if not from_ai:
+		var hist_shot := shot_input.duplicate(true)
+		hist_shot["user_elevation_deg"] = user_elevation_deg
+		shot_history.push(current_state, hist_shot)
 	preset_power = speed
 
 	var summary := sim_bridge.simulate_shot(current_state, shot_input)
+	CrashDiag.mark("SIMULATE_SHOT_END", "dur=%.2f err=%s" % [sim_bridge.get_last_shot_duration(), str(summary.get("error", ""))])
 	if summary.is_empty() or summary.has("error"):
 		return summary
 
 	_is_coach_demo_playback = false
+	_ai_shot_in_flight = from_ai
 	_cue_pos_at_shot = _get_cue_pos()
 	var pv := aim_assist.get_last_preview()
 	var preview_target := _cue_pos_at_shot + Vector3(cos(aim_yaw), 0.0, sin(aim_yaw)) * 0.90
 	_last_target_ball_id = -1
-	if not pv.is_empty() and int(pv.get("first_contact_ball_id", -1)) > 0:
+	if from_ai:
+		preview_target = _ai_focus_pos
+		_last_target_ball_id = int(_ai_plan.get("target_ball_id", -1))
+	elif not pv.is_empty() and int(pv.get("first_contact_ball_id", -1)) > 0:
 		_last_target_ball_id = int(pv.get("first_contact_ball_id", -1))
 		var g_arr: Variant = pv.get("ghost_ball_pos", [])
 		if g_arr is Array and (g_arr as Array).size() >= 3:
@@ -593,23 +948,41 @@ func trigger_shot(custom_speed: float = -1.0) -> Dictionary:
 	_has_last_contact_pos = true
 
 	_pending_shot_summary = summary.duplicate(true)
-	voice.stop_voice()
+	_last_shot_input = shot_input.duplicate(true)
+	_shot_pots_in_stroke = 0
+	_shot_had_object_pot = false
+	_shot_scratched = false
+	_shot_callouts.clear()
+	_shot_hot_tier_upgraded = false
+	_shot_is_opening_break = (
+		(app_mode == AppMode.FREE_PLAY and active_mode.shot_count == 0 and free_play_mode.active_preset == "chinese_8ball")
+		or (app_mode == AppMode.PVE_MATCH and match_mode.is_break_shot and not from_ai)
+	)
+	voice.reset_queued_sequence()
+	if not from_ai:
+		voice.stop_voice()
 	_reset_aim_idle_timer()
-	var pull := 0.025 + clampf((speed - MIN_POWER) / (MAX_POWER - MIN_POWER), 0.0, 1.0) * 0.28
-	cue_visual.trigger_strike(pull)
+	if not from_ai:
+		var pull := 0.025 + clampf((speed - MIN_POWER) / (MAX_POWER - MIN_POWER), 0.0, 1.0) * 0.28
+		cue_visual.trigger_strike(pull)
+	CrashDiag.mark("AUDIO_CUE_STRIKE", "spd=%.2f" % speed)
 	audio.play_cue_strike(speed, _cue_pos_at_shot)
+	if haptics != null and not from_ai:
+		haptics.play_cue_strike(speed)
+	CrashDiag.mark("VFX_CHALK")
 	_emit_strike_chalk_vfx(_cue_pos_at_shot, aim_yaw, speed, tip_x, tip_y)
 	aim_assist.clear()
-	_bih_preview_mesh.visible = false
+	_hide_ball_in_hand_visuals()
 	camera_rig.begin_shot(_cue_pos_at_shot, aim_yaw, preview_target)
 	phase = PlayPhase.SIMULATING
+	_sim_hud_accum_t = 0.0
 	replay_ctrl.start(summary, false)
 	_refresh_hud()
 	return summary
 
 
 func start_replay() -> void:
-	if not replay_ctrl.has_recording() or phase == PlayPhase.CHARGING or phase == PlayPhase.COACH_DEMO_PREP:
+	if not replay_ctrl.has_recording() or phase == PlayPhase.CHARGING or phase == PlayPhase.COACH_DEMO_PREP or _is_ai_turn_phase():
 		hud.show_banner("暂无可回放的击球记录", Color(0.98, 0.76, 0.36), 1.5)
 		return
 	var replay_summary := _pending_shot_summary if not _pending_shot_summary.is_empty() else active_mode.last_summary
@@ -621,15 +994,19 @@ func start_replay() -> void:
 	if phase != PlayPhase.SIMULATING:
 		_saved_state_for_replay = current_state.duplicate(true)
 	phase = PlayPhase.SIMULATING
+	_sim_hud_accum_t = 0.0
 	aim_assist.clear()
-	_bih_preview_mesh.visible = false
+	_hide_ball_in_hand_visuals()
 	ball_manager.clear_drop_animations()
 	camera_rig.begin_shot(_cue_pos_at_shot, aim_yaw, _last_contact_pos if _has_last_contact_pos else Vector3.ZERO)
 	replay_ctrl.start(replay_summary, true)
+	_refresh_hud()
 	hud.show_banner("回放上一杆 (%.2fx)" % replay_ctrl.get_speed(), Color(0.55, 0.85, 1.0), 1.5)
 
 
 func undo_last_shot() -> void:
+	if app_mode == AppMode.PVE_MATCH:
+		return
 	if app_mode == AppMode.CHALLENGE:
 		retry_challenge_stage()
 		return
@@ -638,7 +1015,10 @@ func undo_last_shot() -> void:
 		return
 	replay_ctrl.stop()
 	audio.stop_rolling()
+	if haptics != null:
+		haptics.stop_rolling()
 	camera_rig.end_shot()
+	_reset_hot_hand_chain(true)
 	_settle_timer = 0.0
 	var entry := shot_history.pop()
 	current_state = entry.get("state", current_state)
@@ -661,24 +1041,85 @@ func undo_last_shot() -> void:
 	_refresh_hud()
 
 
-func toggle_ball_in_hand() -> void:
-	if not bool(active_mode.get_hud_capabilities().get("allow_ball_in_hand", false)):
-		return
-	if phase == PlayPhase.SIMULATING:
+func _find_valid_bih_fallback(ball_r: float) -> Vector3:
+	var head_spot := Vector2(-0.635, 0.0)
+	if sim_bridge != null:
+		var geom := sim_bridge.get_table_geometry()
+		var arr: Array = geom.get("head_spot", [-0.635, ball_r, 0.0])
+		if arr.size() >= 3:
+			head_spot = Vector2(float(arr[0]), float(arr[2]))
+	var offsets_x := [0.0, -0.10, 0.10, -0.22, 0.22, 0.45, -0.45]
+	var offsets_z := [0.0, 0.12, -0.12, 0.26, -0.26, 0.40, -0.40]
+	for ox in offsets_x:
+		for oz in offsets_z:
+			var cx := head_spot.x + float(ox)
+			var cz := head_spot.y + float(oz)
+			if sim_bridge.is_valid_ball_placement(current_state, 0, cx, cz):
+				return Vector3(cx, ball_r, cz)
+	return Vector3(head_spot.x, ball_r, head_spot.y)
+
+
+func _enter_ball_in_hand(mandatory: bool = false, from_playback_finish: bool = false) -> void:
+	if from_playback_finish:
+		replay_ctrl.stop()
+	elif phase == PlayPhase.SIMULATING or _is_ai_turn_phase():
 		return
 	if phase == PlayPhase.SETTLING:
 		_finish_settling()
-	if phase == PlayPhase.BALL_IN_HAND:
-		phase = PlayPhase.AIMING
-		_bih_preview_mesh.visible = false
-		_preview_dirty = true
-		hud.show_banner("已退出自由摆球模式", Color(0.75, 0.88, 0.96), 1.2)
+	_bih_mandatory = mandatory
+	_bih_pulse_time = 0.0
+	phase = PlayPhase.BALL_IN_HAND
+	aim_assist.clear()
+	if mobile_ctrl != null:
+		mobile_ctrl.set_bih_cancel_allowed(not mandatory)
+
+	var r := sim_bridge.get_ball_radius()
+	var cpos := _get_cue_pos()
+	var clamped_start := _clamp_bih_xz(cpos.x, cpos.z, r)
+	var start_pos := Vector3(clamped_start.x, r, clamped_start.y)
+	var cue_is_pocketed := (ball_manager.get_ball_motion_state(0) == "pocketed")
+	if cue_is_pocketed or not sim_bridge.is_valid_ball_placement(current_state, 0, start_pos.x, start_pos.z):
+		start_pos = _find_valid_bih_fallback(r)
+	var start_valid := sim_bridge.is_valid_ball_placement(current_state, 0, start_pos.x, start_pos.z)
+	_apply_bih_visuals(start_pos, start_valid)
+
+	if mandatory:
+		if is_mobile_mode:
+			hud.show_banner("获得自由球！拖动摆放白球，点击底部「确认摆球」", Color(0.42, 0.96, 0.68), 3.0)
+		else:
+			hud.show_banner("获得自由球！移动鼠标选位，左键点击确认摆放", Color(0.42, 0.96, 0.68), 3.0)
 	else:
-		phase = PlayPhase.BALL_IN_HAND
-		aim_assist.clear()
-		_update_ball_in_hand_cursor(get_viewport().get_mouse_position())
-		hud.show_banner("自由摆球模式：移动鼠标选位，左键确认 (B/Esc取消)", Color(0.45, 0.95, 0.58), 2.5)
+		if is_mobile_mode:
+			hud.show_banner("拖动调整白球位置，点击底部「确认摆球」", Color(0.45, 0.95, 0.58), 2.5)
+		else:
+			if DisplayServer.get_name() != "headless":
+				_update_ball_in_hand_cursor(get_viewport().get_mouse_position())
+			hud.show_banner("自由摆球模式：移动鼠标选位，左键确认 (B/Esc取消)", Color(0.45, 0.95, 0.58), 2.5)
 	_refresh_hud()
+
+
+func _cancel_ball_in_hand() -> void:
+	if phase != PlayPhase.BALL_IN_HAND:
+		return
+	if _bih_mandatory:
+		hud.show_banner("对方犯规！请先点击/确认合法位置摆放自由球", Color(1.0, 0.72, 0.30), 2.2)
+		return
+	phase = PlayPhase.AIMING
+	_hide_ball_in_hand_visuals()
+	ball_manager.apply_state(current_state, false)
+	_sync_ball_contact_ao()
+	_preview_dirty = true
+	hud.show_banner("已退出自由摆球模式", Color(0.75, 0.88, 0.96), 1.2)
+	_refresh_hud()
+
+
+func toggle_ball_in_hand() -> void:
+	if phase == PlayPhase.BALL_IN_HAND:
+		_cancel_ball_in_hand()
+		return
+	if not bool(active_mode.get_hud_capabilities().get("allow_ball_in_hand", false)):
+		return
+	_enter_ball_in_hand(false)
 
 
 func toggle_cloth_theme() -> String:
@@ -708,7 +1149,50 @@ func get_ui_scale() -> float:
 func open_settings_menu() -> void:
 	_lmb_dragging = false
 	_rmb_dragging = false
+	if input_router != null:
+		input_router.reset_transient_state()
 	settings_menu.open(graphics_settings)
+	_sync_mobile_and_input_state()
+
+
+func open_crash_diag_modal(auto_crash_alert: bool = false) -> void:
+	_lmb_dragging = false
+	_rmb_dragging = false
+	if input_router != null:
+		input_router.reset_transient_state()
+	if crash_modal != null:
+		crash_modal.open(CrashDiag.get_display_report(), auto_crash_alert)
+	_sync_mobile_and_input_state()
+
+
+func open_stage_glossary(term_ids: Array = [], focus_term_id: String = "") -> void:
+	_lmb_dragging = false
+	_rmb_dragging = false
+	if input_router != null:
+		input_router.reset_transient_state()
+	var ids := term_ids
+	var st_title := ""
+	if app_mode == AppMode.CHALLENGE and _current_stage_idx >= 0 and _current_stage_idx < _stages.size():
+		var st: Dictionary = _stages[_current_stage_idx]
+		st_title = "%s · %s" % [str(st.get("id", "")), str(st.get("title", ""))]
+		if ids.is_empty():
+			ids = (st.get("glossary_ids", []) as Array).duplicate()
+	if glossary_modal != null:
+		if ids.is_empty():
+			glossary_modal.open_encyclopedia(focus_term_id)
+		else:
+			glossary_modal.open_for_stage(st_title, ids, focus_term_id)
+	_sync_mobile_and_input_state()
+
+
+func open_glossary_encyclopedia(focus_term_id: String = "") -> void:
+	_lmb_dragging = false
+	_rmb_dragging = false
+	if input_router != null:
+		input_router.reset_transient_state()
+	if glossary_modal != null:
+		glossary_modal.open_encyclopedia(focus_term_id)
+	_sync_mobile_and_input_state()
 
 
 func toggle_settings_menu() -> void:
@@ -725,6 +1209,20 @@ func _on_graphics_settings_changed() -> void:
 
 func _on_settings_menu_closed() -> void:
 	graphics_settings.save_settings()
+	_sync_mobile_and_input_state()
+
+
+func _on_next_music_requested() -> void:
+	if music == null:
+		return
+	if not graphics_settings.music_enabled:
+		graphics_settings.set_value("music_enabled", true)
+		graphics_mgr.apply_all(graphics_settings)
+		if settings_menu != null and settings_menu.is_open():
+			settings_menu.refresh_from_settings()
+		graphics_settings.save_settings()
+	music.next_track()
+	hud.show_banner("♪ 正在播放：" + music.get_current_track_display(), Color(0.98, 0.86, 0.50), 2.2)
 
 
 func _sync_ui_scale_index_from_settings() -> void:
@@ -740,7 +1238,8 @@ func _sync_ui_scale_index_from_settings() -> void:
 
 func _sync_ball_contact_ao() -> void:
 	if table_builder != null and ball_manager != null:
-		table_builder.update_ball_contact_ao(ball_manager.get_ball_ao_array())
+		var ao_arr := ball_manager.get_ball_ao_array()
+		table_builder.update_ball_contact_ao(ao_arr, ball_manager.get_ball_ao_active_count())
 
 
 func _emit_strike_chalk_vfx(cue_pos: Vector3, yaw: float, speed: float, tx: float, ty: float) -> void:
@@ -757,14 +1256,31 @@ func _emit_strike_chalk_vfx(cue_pos: Vector3, yaw: float, speed: float, tx: floa
 # ---------------------------------------------------------------------------
 
 func _process(delta: float) -> void:
+	if music != null and voice != null:
+		music.set_voice_ducking(voice.is_speaking())
+	if coach_avatar != null and voice != null:
+		coach_avatar.notify_voice_speaking(voice.is_speaking())
 	if not sim_bridge.is_ready():
 		return
+
+	if is_vr_mode:
+		if vr_session != null and vr_session.consume_pending_first_person_align():
+			vr_session.snap_behind_cue_ball(vr_get_cue_ball_pos(), aim_yaw)
+		if vr_cue_ctrl != null:
+			vr_cue_ctrl.update_vr(delta)
+		_sync_vr_world_ui(delta)
+
+	if haptics != null and phase != PlayPhase.CHARGING:
+		haptics.stop_power_bow_hold()
 
 	if app_mode == AppMode.MENU:
 		audio.stop_rolling()
 		camera_rig.update_menu_orbit(delta)
 		table_builder.set_canopy_visible(camera_rig.global_position.y < 1.20)
 		cue_visual.update_transform(false, _get_cue_pos(), aim_yaw, effective_elevation_deg, tip_x, tip_y, 0.0, delta)
+		if coach_avatar != null:
+			coach_avatar.set_app_context("menu")
+			coach_avatar.update_tracking(camera_rig.global_position, _get_cue_pos(), aim_yaw, Vector3.ZERO, false)
 		return
 
 	if phase == PlayPhase.SAND_TABLE_BRIEF:
@@ -772,6 +1288,9 @@ func _process(delta: float) -> void:
 		camera_rig.update_sand_table(delta, false)
 		table_builder.set_canopy_visible(camera_rig.global_position.y < 1.20)
 		cue_visual.update_transform(false, _get_cue_pos(), aim_yaw, effective_elevation_deg, tip_x, tip_y, 0.0, delta)
+		if coach_avatar != null:
+			coach_avatar.set_app_context("briefing")
+			coach_avatar.update_tracking(camera_rig.global_position, _get_cue_pos(), aim_yaw, Vector3.ZERO, false)
 		return
 
 	if phase == PlayPhase.COACH_DEMO_PREP:
@@ -810,32 +1329,174 @@ func _process(delta: float) -> void:
 
 	if phase == PlayPhase.RESULT:
 		audio.stop_rolling()
-		camera_rig.update_shot_camera(delta, _last_contact_pos if _has_last_contact_pos else Vector3.ZERO)
-		table_builder.set_canopy_visible(camera_rig.global_position.y < 1.20)
+		if not is_vr_mode:
+			camera_rig.update_shot_camera(delta, _last_contact_pos if _has_last_contact_pos else Vector3.ZERO)
+		table_builder.set_canopy_visible(true if is_vr_mode else camera_rig.global_position.y < 1.20)
 		cue_visual.update_transform(false, _get_cue_pos(), aim_yaw, effective_elevation_deg, tip_x, tip_y, 0.0, delta)
+		if coach_avatar != null:
+			coach_avatar.set_app_context("result")
+			coach_avatar.update_tracking(_get_active_viewer_pos(), _get_cue_pos(), aim_yaw, _last_contact_pos if _has_last_contact_pos else Vector3.ZERO, false)
 		return
 
-	_process_continuous_keys(delta)
+	if phase == PlayPhase.AI_THINKING:
+		audio.stop_rolling()
+		_sync_input_router_context()
+		_ai_think_elapsed += delta
+		var think_done := ai_player.step_think(4)
+		var cue_pos_t := _get_cue_pos()
+		var coach_w_t := _get_coach_world_pos()
+		if not is_vr_mode:
+			camera_rig.update_ai_watch(coach_w_t, cue_pos_t, aim_yaw, delta)
+			table_builder.set_canopy_visible(camera_rig.global_position.y < 1.20)
+		cue_visual.update_transform(false, cue_pos_t, aim_yaw, effective_elevation_deg, tip_x, tip_y, 0.0, delta)
+		if coach_avatar != null:
+			coach_avatar.update_tracking(_get_active_viewer_pos(), cue_pos_t, aim_yaw, cue_pos_t, false)
+		if think_done and _ai_think_elapsed >= 0.55:
+			_ai_plan = ai_player.get_result()
+			if bool(_ai_plan.get("used_ball_in_hand", false)):
+				current_state = (_ai_plan.get("updated_state", current_state) as Dictionary).duplicate(true)
+				match_mode.current_state = current_state.duplicate(true)
+				match_mode.ball_in_hand_required = false
+				ball_manager.apply_state(current_state, false)
+				_sync_ball_contact_ao()
+			var shot_in: Dictionary = _ai_plan.get("shot_input", {})
+			aim_yaw = float(shot_in.get("aim_yaw", aim_yaw))
+			tip_x = float(shot_in.get("tip_x", 0.0))
+			tip_y = float(shot_in.get("tip_y", 0.0))
+			user_elevation_deg = clampf(float(shot_in.get("elevation_deg", 3.0)), 3.0, 65.0)
+			preset_power = clampf(float(shot_in.get("cue_speed_mps", shot_in.get("speed", 3.0))), MIN_POWER, MAX_POWER)
+			_update_cue_clearance()
+			var cue_pos_now := _get_cue_pos()
+			var tgt_id := int(_ai_plan.get("target_ball_id", -1))
+			if tgt_id > 0 and ball_manager.get_ball_motion_state(tgt_id) != "pocketed":
+				_ai_focus_pos = ball_manager.get_ball_position(tgt_id)
+			else:
+				_ai_focus_pos = cue_pos_now + Vector3(cos(aim_yaw), 0.0, sin(aim_yaw)) * 0.8
+			if coach_avatar != null:
+				coach_avatar.start_pve_approach(cue_pos_now, aim_yaw, _ai_focus_pos)
+			hud.show_banner("小妹：" + str(_ai_plan.get("plan_summary", "准备出杆")), Color(0.98, 0.78, 0.36), 2.2)
+			hud.update_match_hud(match_mode.get_match_snapshot(), "小妹走位中")
+			_ai_aim_elapsed = 0.0
+			_ai_cue_power_ratio = 0.0
+			phase = PlayPhase.AI_AIMING
+			_refresh_hud()
+		elif _hud_dirty:
+			_refresh_hud()
+		return
 
-	if phase == PlayPhase.CHARGING:
-		_charge_hold_time += delta
-		if not _charge_mouse_moved and _charge_hold_time > 0.14:
-			var ramp_rate := 2.8 if charge_power < 4.5 else 5.2
-			charge_power = minf(MAX_POWER, charge_power + ramp_rate * delta)
-			_preview_dirty = true
+	if phase == PlayPhase.AI_AIMING:
+		audio.stop_rolling()
+		_sync_input_router_context()
+		var cue_pos_a := _get_cue_pos()
+		var coach_w_a := _get_coach_world_pos()
+		if not is_vr_mode:
+			camera_rig.update_ai_watch(coach_w_a, cue_pos_a, aim_yaw, delta)
+			table_builder.set_canopy_visible(camera_rig.global_position.y < 1.20)
+		var ready_to_aim := (coach_avatar == null or not coach_avatar.is_avatar_enabled() or coach_avatar.is_pve_ready_to_aim())
+		if ready_to_aim:
+			if _ai_aim_elapsed <= 0.0:
+				hud.update_match_hud(match_mode.get_match_snapshot(), "小妹出杆中")
+			_ai_aim_elapsed += delta
+			if _ai_aim_elapsed <= 0.95:
+				_ai_cue_power_ratio = 0.14 + 0.10 * sin(_ai_aim_elapsed * TAU / 0.55)
+			else:
+				var pull_t := clampf((_ai_aim_elapsed - 0.95) / 0.50, 0.0, 1.0)
+				var target_ratio := clampf((preset_power - MIN_POWER) / (MAX_POWER - MIN_POWER), 0.18, 0.92)
+				var base_ratio := 0.14 + 0.10 * sin(0.95 * TAU / 0.55)
+				_ai_cue_power_ratio = lerpf(base_ratio, target_ratio, pull_t * pull_t * (3.0 - 2.0 * pull_t))
+			cue_visual.update_transform(true, cue_pos_a, aim_yaw, effective_elevation_deg, tip_x, tip_y, _ai_cue_power_ratio, delta)
+			if coach_avatar != null:
+				coach_avatar.set_pve_cue_ray(
+					cue_visual.get_tip_world_pos(),
+					cue_visual.get_shaft_back_dir(),
+					_ai_focus_pos,
+					true
+				)
+				coach_avatar.update_tracking(_get_active_viewer_pos(), cue_pos_a, aim_yaw, _ai_focus_pos, false)
+			if _ai_aim_elapsed >= 1.45:
+				phase = PlayPhase.AI_STRIKING
+				_ai_strike_elapsed = 0.0
+				if coach_avatar != null:
+					coach_avatar.trigger_pve_shoot()
+				cue_visual.trigger_strike(0.025 + _ai_cue_power_ratio * 0.28)
+				_refresh_hud()
+		else:
+			cue_visual.update_transform(false, cue_pos_a, aim_yaw, effective_elevation_deg, tip_x, tip_y, 0.0, delta)
+			if coach_avatar != null:
+				coach_avatar.update_tracking(_get_active_viewer_pos(), cue_pos_a, aim_yaw, _ai_focus_pos, false)
+		if _hud_dirty:
+			_refresh_hud()
+		return
+
+	if phase == PlayPhase.AI_STRIKING:
+		audio.stop_rolling()
+		_sync_input_router_context()
+		_ai_strike_elapsed += delta
+		var cue_pos_s := _get_cue_pos()
+		var coach_w_s := _get_coach_world_pos()
+		if not is_vr_mode:
+			camera_rig.update_ai_watch(coach_w_s, cue_pos_s, aim_yaw, delta)
+			table_builder.set_canopy_visible(camera_rig.global_position.y < 1.20)
+		cue_visual.update_transform(true, cue_pos_s, aim_yaw, effective_elevation_deg, tip_x, tip_y, _ai_cue_power_ratio, delta)
+		if coach_avatar != null:
+			coach_avatar.set_pve_cue_ray(
+				cue_visual.get_tip_world_pos(),
+				cue_visual.get_shaft_back_dir(),
+				_ai_focus_pos,
+				true
+			)
+			coach_avatar.update_tracking(_get_active_viewer_pos(), cue_pos_s, aim_yaw, _ai_focus_pos, false)
+		if _ai_strike_elapsed >= 0.085:
+			_ai_end_shot_timer = 0.35
+			_ai_end_shot_pending = true
+			trigger_shot(preset_power, true)
+		elif _hud_dirty:
+			_refresh_hud()
+		return
+
+	_sync_input_router_context()
+	if not is_vr_mode:
+		input_router.process_continuous_input(delta)
+
+	if phase == PlayPhase.CHARGING and haptics != null:
+		var bow_ratio := 0.0
+		if is_mobile_mode and mobile_ctrl != null:
+			bow_ratio = mobile_ctrl.get_active_bow_pull_ratio()
+		else:
+			bow_ratio = clampf((charge_power - MIN_POWER) / (MAX_POWER - MIN_POWER), 0.0, 1.0)
+		haptics.update_power_bow_hold(bow_ratio, delta)
+	elif haptics != null:
+		haptics.stop_power_bow_hold()
 
 	var aiming_now := (phase == PlayPhase.AIMING or phase == PlayPhase.CHARGING)
-	if (app_mode == AppMode.FREE_PLAY or app_mode == AppMode.CHALLENGE) and phase == PlayPhase.AIMING and not _demo_active and (settings_menu == null or not settings_menu.is_open()):
+	var modal_open := (settings_menu != null and settings_menu.is_open()) or (glossary_modal != null and glossary_modal.is_open()) or (crash_modal != null and crash_modal.is_open())
+	var player_can_idle := (
+		app_mode == AppMode.FREE_PLAY
+		or app_mode == AppMode.CHALLENGE
+		or (app_mode == AppMode.PVE_MATCH and match_mode.current_turn == MatchMode.Side.PLAYER)
+	)
+	if player_can_idle and phase == PlayPhase.AIMING and not _demo_active and not modal_open:
 		_aim_idle_timer += delta
 		if _idle_nudge_count < 3 and _aim_idle_timer >= _idle_next_threshold and not voice.is_speaking():
 			if voice.play_idle_nudge():
+				if coach_avatar != null:
+					coach_avatar.trigger_reaction("nudge")
 				_idle_nudge_count += 1
 				_idle_next_threshold = _aim_idle_timer + (28.0 if _idle_nudge_count == 1 else 32.0)
 
 	if aiming_now and _preview_dirty:
 		_update_cue_clearance()
+		_hud_dirty = true
 
+	var coach_focus := _get_cue_pos()
+	var cue_speed_now := 0.0
 	if phase == PlayPhase.SIMULATING:
+		if _ai_end_shot_pending and _ai_end_shot_timer > 0.0:
+			_ai_end_shot_timer -= delta
+			if _ai_end_shot_timer <= 0.0:
+				_ai_end_shot_pending = false
+				if coach_avatar != null:
+					coach_avatar.end_pve_shot()
 		var t := replay_ctrl.advance(delta)
 		if phase == PlayPhase.SIMULATING:
 			var sample := sim_bridge.sample_last_shot(t)
@@ -843,23 +1504,42 @@ func _process(delta: float) -> void:
 				ball_manager.apply_state(sample, aim_assist.shows_spin_arrow(), true, delta * replay_ctrl.get_speed())
 				_sync_ball_contact_ao()
 				var metrics := _compute_active_focus_and_speed(sample)
+				coach_focus = metrics["focus"] as Vector3
+				cue_speed_now = float(metrics.get("cue_speed", 0.0))
 				audio.update_rolling(float(metrics["total_speed"]), replay_ctrl.get_speed())
-				camera_rig.update_shot_camera(delta, metrics["focus"] as Vector3)
+				if haptics != null and not replay_ctrl.is_replay and not _is_coach_demo_playback:
+					haptics.update_rolling(float(metrics["total_speed"]), delta)
+				camera_rig.update_shot_camera(delta, coach_focus)
 			else:
-				camera_rig.update_shot_camera(delta, _last_contact_pos if _has_last_contact_pos else Vector3.ZERO)
+				coach_focus = _last_contact_pos if _has_last_contact_pos else Vector3.ZERO
+				camera_rig.update_shot_camera(delta, coach_focus)
 	else:
 		audio.stop_rolling()
+		if haptics != null:
+			haptics.stop_rolling()
 		if phase == PlayPhase.SETTLING:
 			_settle_timer -= delta
-			camera_rig.update_shot_camera(delta, _last_contact_pos if _has_last_contact_pos else Vector3.ZERO)
+			coach_focus = _last_contact_pos if _has_last_contact_pos else Vector3.ZERO
+			camera_rig.update_shot_camera(delta, coach_focus)
 			if _settle_timer <= 0.0:
 				_finish_settling()
 		else:
-			camera_rig.update_camera(_get_cue_pos(), aim_yaw, delta, false, effective_elevation_deg)
+			var cam_cue_pos := _bih_pos if phase == PlayPhase.BALL_IN_HAND else _get_cue_pos()
+			camera_rig.update_camera(cam_cue_pos, aim_yaw, delta, false, effective_elevation_deg)
 
-	table_builder.set_canopy_visible(camera_rig.global_position.y < 1.20)
+	if phase == PlayPhase.BALL_IN_HAND and _bih_ring_mesh != null and _bih_ring_mesh.visible:
+		_bih_pulse_time += delta
+		var pulse := 1.0 + 0.08 * sin(_bih_pulse_time * 5.0)
+		_bih_ring_mesh.scale = Vector3(pulse, 0.22, pulse)
 
-	var cue_pos := _get_cue_pos()
+	table_builder.set_canopy_visible(true if is_vr_mode else (camera_rig.mode != CameraRig.Mode.TOP_DOWN and camera_rig.global_position.y < 1.20))
+
+	var cue_pos := _bih_pos if phase == PlayPhase.BALL_IN_HAND else _get_cue_pos()
+	if vfx != null and vfx.get_cue_hot_tier() > 0:
+		vfx.update_cue_fire_position(cue_pos, cue_speed_now)
+	if coach_avatar != null:
+		coach_avatar.set_app_context("simulating" if (phase == PlayPhase.SIMULATING or phase == PlayPhase.SETTLING) else "aiming")
+		coach_avatar.update_tracking(_get_active_viewer_pos(), cue_pos, aim_yaw, coach_focus, aiming_now)
 	var active_power := charge_power if phase == PlayPhase.CHARGING else preset_power
 	var power_ratio := clampf((active_power - MIN_POWER) / (MAX_POWER - MIN_POWER), 0.0, 1.0)
 	cue_visual.update_transform(aiming_now, cue_pos, aim_yaw, effective_elevation_deg, tip_x, tip_y, power_ratio, delta)
@@ -873,13 +1553,21 @@ func _process(delta: float) -> void:
 			if bool(pv.get("will_scratch", false)):
 				hud.show_banner("⚠ 警告：当前线路母球可能摔袋!", Color(1.0, 0.36, 0.36), 0.35)
 
-	_refresh_hud()
+	if phase == PlayPhase.SIMULATING:
+		if not is_mobile_mode:
+			_sim_hud_accum_t += delta
+			if _sim_hud_accum_t >= 0.10:
+				_sim_hud_accum_t = 0.0
+				_refresh_hud()
+	elif _hud_dirty:
+		_refresh_hud()
 
 
 func _compute_active_focus_and_speed(sample: Dictionary) -> Dictionary:
 	var weighted_sum := Vector3.ZERO
 	var total_w := 0.0
 	var total_speed := 0.0
+	var cue_speed := 0.0
 	for b_var in sample.get("balls", []):
 		if not (b_var is Dictionary):
 			continue
@@ -889,8 +1577,10 @@ func _compute_active_focus_and_speed(sample: Dictionary) -> Dictionary:
 		var vel_arr: Array = b.get("vel", [0.0, 0.0, 0.0])
 		var spd := Vector2(float(vel_arr[0]), float(vel_arr[2])).length()
 		total_speed += spd
+		var bid := int(b.get("id", -1))
+		if bid == 0:
+			cue_speed = spd
 		if spd > 0.06:
-			var bid := int(b.get("id", -1))
 			var pos_arr: Array = b.get("pos", [0.0, 0.0, 0.0])
 			var bp := Vector3(float(pos_arr[0]), float(pos_arr[1]), float(pos_arr[2]))
 			var w := (1.0 if bid == 0 else 2.0) * clampf(spd, 0.2, 3.0)
@@ -902,285 +1592,199 @@ func _compute_active_focus_and_speed(sample: Dictionary) -> Dictionary:
 		focus = weighted_sum / total_w
 	elif _has_last_contact_pos:
 		focus = _last_contact_pos
-	return {"focus": focus, "total_speed": total_speed}
+	return {"focus": focus, "total_speed": total_speed, "cue_speed": cue_speed}
 
 
 # ---------------------------------------------------------------------------
-# Input Handlers
+# Unified Input Routing & Semantic Intent Handlers
 # ---------------------------------------------------------------------------
-
-func _process_continuous_keys(delta: float) -> void:
-	if settings_menu != null and settings_menu.is_open():
-		return
-	if phase != PlayPhase.AIMING and phase != PlayPhase.CHARGING and phase != PlayPhase.SETTLING:
-		return
-	var fine := Input.is_key_pressed(KEY_SHIFT)
-	var aim_speed := (0.20 if fine else 1.25) * delta
-
-	if phase == PlayPhase.SETTLING:
-		if Input.is_key_pressed(KEY_A) or Input.is_key_pressed(KEY_D) or Input.is_key_pressed(KEY_W) or Input.is_key_pressed(KEY_S) or Input.is_key_pressed(KEY_Q) or Input.is_key_pressed(KEY_Z) or Input.is_key_pressed(KEY_I) or Input.is_key_pressed(KEY_J) or Input.is_key_pressed(KEY_K) or Input.is_key_pressed(KEY_L):
-			_finish_settling()
-
-	if phase == PlayPhase.AIMING or phase == PlayPhase.CHARGING:
-		if Input.is_key_pressed(KEY_A):
-			aim_yaw -= aim_speed
-			_preview_dirty = true
-		if Input.is_key_pressed(KEY_D):
-			aim_yaw += aim_speed
-			_preview_dirty = true
-
-		var spin_rate := 0.85 * delta
-		var changed_spin := false
-		if Input.is_key_pressed(KEY_I):
-			tip_y += spin_rate
-			changed_spin = true
-		if Input.is_key_pressed(KEY_K):
-			tip_y -= spin_rate
-			changed_spin = true
-		if Input.is_key_pressed(KEY_J):
-			tip_x -= spin_rate
-			changed_spin = true
-		if Input.is_key_pressed(KEY_L):
-			tip_x += spin_rate
-			changed_spin = true
-		if changed_spin:
-			_clamp_tip()
-			_preview_dirty = true
-
-		if Input.is_key_pressed(KEY_Q):
-			var base_elev := maxf(user_elevation_deg, effective_elevation_deg)
-			user_elevation_deg = clampf(base_elev + 28.0 * delta, 3.0, 65.0)
-			_preview_dirty = true
-		if Input.is_key_pressed(KEY_Z):
-			user_elevation_deg = clampf(user_elevation_deg - 28.0 * delta, 3.0, 65.0)
-			_preview_dirty = true
-
-		if phase == PlayPhase.AIMING:
-			if Input.is_key_pressed(KEY_W):
-				preset_power = clampf(preset_power + 3.8 * delta, MIN_POWER, MAX_POWER)
-				_preview_dirty = true
-			if Input.is_key_pressed(KEY_S):
-				preset_power = clampf(preset_power - 3.8 * delta, MIN_POWER, MAX_POWER)
-				_preview_dirty = true
-
 
 func _unhandled_input(event: InputEvent) -> void:
+	if is_vr_mode:
+		return
+	_sync_input_router_context()
 	if event is InputEventKey:
-		_handle_key_event(event as InputEventKey)
-	elif event is InputEventMouseButton:
-		_handle_mouse_button(event as InputEventMouseButton)
-	elif event is InputEventMouseMotion:
-		_handle_mouse_motion(event as InputEventMouseMotion)
+		var kev := event as InputEventKey
+		if kev.pressed and not kev.echo and kev.keycode == KEY_ESCAPE:
+			var modal_open := (settings_menu != null and settings_menu.is_open()) or (glossary_modal != null and glossary_modal.is_open()) or (crash_modal != null and crash_modal.is_open())
+			if not modal_open and _is_ai_turn_phase():
+				open_settings_menu()
+				var vp := get_viewport()
+				if vp != null:
+					vp.set_input_as_handled()
+				return
+	if input_router != null:
+		input_router.process_raw_input(event)
 
 
-func _handle_key_event(ev: InputEventKey) -> void:
-	if ev.echo:
+func _sync_input_router_context() -> void:
+	if input_router == null:
 		return
+	var settings_open := (settings_menu != null and settings_menu.is_open()) or (glossary_modal != null and glossary_modal.is_open()) or (crash_modal != null and crash_modal.is_open())
+	input_router.update_context(
+		app_mode == AppMode.MENU,
+		phase == PlayPhase.SAND_TABLE_BRIEF,
+		phase == PlayPhase.RESULT,
+		phase == PlayPhase.COACH_DEMO_PREP or phase == PlayPhase.COACH_DEMO_WAIT or _demo_active,
+		settings_open,
+		phase == PlayPhase.AIMING,
+		phase == PlayPhase.CHARGING,
+		phase == PlayPhase.SETTLING,
+		phase == PlayPhase.BALL_IN_HAND,
+		camera_rig.mode == CameraRig.Mode.AIM
+	)
 
-	if ev.pressed and ev.keycode == KEY_F10:
-		toggle_settings_menu()
-		get_viewport().set_input_as_handled()
+
+func _sync_mobile_and_input_state() -> void:
+	_sync_input_router_context()
+	if mobile_ctrl == null:
 		return
+	var settings_open := (settings_menu != null and settings_menu.is_open()) or (glossary_modal != null and glossary_modal.is_open()) or (crash_modal != null and crash_modal.is_open())
+	var gameplay_visible := (
+		(app_mode == AppMode.FREE_PLAY or app_mode == AppMode.CHALLENGE or app_mode == AppMode.PVE_MATCH)
+		and phase != PlayPhase.SAND_TABLE_BRIEF
+		and phase != PlayPhase.RESULT
+		and not settings_open
+	)
+	var can_shoot := (
+		gameplay_visible
+		and not _demo_active
+		and not _is_ai_turn_phase()
+		and not _pending_match_over
+		and not (app_mode == AppMode.PVE_MATCH and match_mode.current_turn == MatchMode.Side.AI)
+		and (
+			phase == PlayPhase.AIMING
+			or phase == PlayPhase.CHARGING
+			or (phase == PlayPhase.SETTLING and _pending_result_eval.is_empty())
+		)
+	)
+	var is_bih := gameplay_visible and phase == PlayPhase.BALL_IN_HAND
+	mobile_ctrl.set_phase_state(
+		gameplay_visible,
+		can_shoot,
+		is_bih,
+		camera_rig.mode == CameraRig.Mode.AIM,
+		camera_rig.get_mode_name(),
+		aim_assist.get_level_name(),
+		free_play_mode.get_preset_display_name()
+	)
 
-	if settings_menu != null and settings_menu.is_open():
-		if ev.pressed and ev.keycode == KEY_ESCAPE:
-			settings_menu.close(true)
-			get_viewport().set_input_as_handled()
+
+func _on_intent_aim_yaw_delta(delta_rad: float) -> void:
+	if phase == PlayPhase.SETTLING:
+		_finish_settling()
+	if phase == PlayPhase.AIMING or phase == PlayPhase.CHARGING:
+		aim_yaw += delta_rad
+		_preview_dirty = true
+
+
+func _on_intent_aim_point_screen(screen_pos: Vector2) -> void:
+	if phase == PlayPhase.SETTLING:
+		_finish_settling()
+	if phase == PlayPhase.AIMING:
+		_point_aim_at_screen_pos(screen_pos)
+
+
+func _on_intent_orbit_drag(relative: Vector2) -> void:
+	camera_rig.handle_orbit_drag(relative)
+
+
+func _on_intent_zoom_delta(steps: float) -> void:
+	camera_rig.handle_zoom(steps)
+
+
+func _on_intent_charge_started(initial_power: float) -> void:
+	if phase == PlayPhase.COACH_DEMO_PREP or phase == PlayPhase.COACH_DEMO_WAIT or phase == PlayPhase.SIMULATING or phase == PlayPhase.SAND_TABLE_BRIEF or phase == PlayPhase.RESULT or phase == PlayPhase.BALL_IN_HAND:
 		return
+	if phase == PlayPhase.SETTLING:
+		_finish_settling()
+	if phase == PlayPhase.AIMING:
+		phase = PlayPhase.CHARGING
+		_reset_aim_idle_timer()
+		_charge_mouse_moved = is_mobile_mode
+		_charge_hold_time = 0.0
+		charge_power = clampf(initial_power, MIN_POWER, MAX_POWER)
+		_preview_dirty = true
+		_refresh_hud()
 
-	if app_mode == AppMode.MENU or phase == PlayPhase.SAND_TABLE_BRIEF:
+
+func _on_intent_charge_updated(power_mps: float, manual_drag: bool) -> void:
+	if phase != PlayPhase.CHARGING:
 		return
+	_charge_mouse_moved = manual_drag
+	charge_power = clampf(power_mps, MIN_POWER, MAX_POWER)
+	_preview_dirty = true
+	_refresh_hud()
 
-	if phase == PlayPhase.RESULT:
-		if ev.pressed and ev.keycode == KEY_R and app_mode == AppMode.CHALLENGE:
-			retry_challenge_stage()
+
+func _on_intent_charge_released(power_mps: float) -> void:
+	if phase != PlayPhase.CHARGING:
 		return
+	var pwr := clampf(power_mps, MIN_POWER, MAX_POWER)
+	phase = PlayPhase.AIMING
+	trigger_shot(pwr)
 
-	if ev.keycode == KEY_SPACE:
-		if phase == PlayPhase.COACH_DEMO_PREP or phase == PlayPhase.COACH_DEMO_WAIT:
-			return
-		if ev.pressed:
-			if phase == PlayPhase.SETTLING:
-				_finish_settling()
-			if phase == PlayPhase.AIMING:
-				phase = PlayPhase.CHARGING
-				_reset_aim_idle_timer()
-				_charge_mouse_moved = false
-				_charge_hold_time = 0.0
-				charge_power = 0.8
-				_preview_dirty = true
-		else:
-			if phase == PlayPhase.CHARGING:
-				var pwr := charge_power
-				phase = PlayPhase.AIMING
-				trigger_shot(pwr)
+
+func _on_intent_charge_cancelled() -> void:
+	if phase != PlayPhase.CHARGING:
 		return
-
-	if not ev.pressed:
-		return
-
-	var caps := active_mode.get_hud_capabilities()
-
-	match ev.keycode:
-		KEY_ENTER, KEY_KP_ENTER:
-			if phase == PlayPhase.SETTLING:
-				_finish_settling()
-			if phase == PlayPhase.AIMING:
-				trigger_shot(preset_power)
-		KEY_ESCAPE:
-			if _demo_active:
-				_finish_coach_demo_to_player()
-			elif phase == PlayPhase.CHARGING:
-				phase = PlayPhase.AIMING
-				_charge_mouse_moved = false
-				_charge_hold_time = 0.0
-				_preview_dirty = true
-				hud.show_banner("已取消出杆蓄力", Color(0.85, 0.90, 0.95), 1.2)
-			elif phase == PlayPhase.BALL_IN_HAND:
-				toggle_ball_in_hand()
-			elif phase == PlayPhase.SETTLING:
-				_finish_settling()
-		KEY_TAB:
-			if phase == PlayPhase.SETTLING:
-				_finish_settling()
-			camera_rig.toggle_aim_topdown()
-			table_builder.set_canopy_visible(camera_rig.mode != CameraRig.Mode.TOP_DOWN and camera_rig.global_position.y < 1.20)
-			hud.show_banner(camera_rig.get_mode_name(), Color(0.55, 0.88, 1.0), 1.1)
-			get_viewport().set_input_as_handled()
-		KEY_V:
-			if phase == PlayPhase.SETTLING:
-				_finish_settling()
-			camera_rig.cycle_post_shot_policy()
-			hud.show_banner("击球后镜头：" + camera_rig.get_post_shot_policy_name(), Color(0.55, 0.88, 1.0), 1.3)
-		KEY_1:
-			if phase == PlayPhase.SETTLING:
-				_finish_settling()
-			camera_rig.set_mode(CameraRig.Mode.AIM)
-			hud.show_banner(camera_rig.get_mode_name(), Color(0.55, 0.88, 1.0), 1.1)
-		KEY_2:
-			if phase == PlayPhase.SETTLING:
-				_finish_settling()
-			camera_rig.set_mode(CameraRig.Mode.TOP_DOWN)
-			table_builder.set_canopy_visible(false)
-			hud.show_banner(camera_rig.get_mode_name(), Color(0.55, 0.88, 1.0), 1.1)
-		KEY_3:
-			if phase == PlayPhase.SETTLING:
-				_finish_settling()
-			camera_rig.set_mode(CameraRig.Mode.ORBIT)
-			hud.show_banner(camera_rig.get_mode_name(), Color(0.55, 0.88, 1.0), 1.1)
-		KEY_C:
-			if phase == PlayPhase.SETTLING:
-				_finish_settling()
-			_reset_tip()
-		KEY_R:
-			undo_last_shot()
-		KEY_T:
-			start_replay()
-		KEY_BRACKETLEFT:
-			var sp_d := replay_ctrl.cycle_speed_down()
-			hud.show_banner("回放倍速：%.2fx" % sp_d, Color(0.55, 0.88, 1.0), 1.2)
-		KEY_BRACKETRIGHT:
-			var sp_u := replay_ctrl.cycle_speed_up()
-			hud.show_banner("回放倍速：%.2fx" % sp_u, Color(0.55, 0.88, 1.0), 1.2)
-		KEY_G:
-			if bool(caps.get("allow_aim_assist_cycle", true)):
-				if phase == PlayPhase.SETTLING:
-					_finish_settling()
-				aim_assist.cycle_level()
-				_preview_dirty = true
-				hud.show_banner("辅助线：" + aim_assist.get_level_name(), Color(0.55, 0.95, 0.72), 1.4)
-		KEY_B:
-			if bool(caps.get("allow_ball_in_hand", false)):
-				toggle_ball_in_hand()
-		KEY_M:
-			toggle_cloth_theme()
-		KEY_F1:
-			if bool(caps.get("allow_rack_presets", false)):
-				load_rack_preset("chinese_8ball")
-		KEY_F2:
-			if bool(caps.get("allow_rack_presets", false)):
-				load_rack_preset("practice_cuts")
-		KEY_F3:
-			if bool(caps.get("allow_rack_presets", false)):
-				load_rack_preset("sandbox_two_ball")
-		KEY_F5:
-			if bool(caps.get("allow_coach_demo", false)):
-				start_coach_guided()
-		KEY_H:
-			hud.toggle_help()
+	phase = PlayPhase.AIMING
+	if haptics != null:
+		haptics.stop_power_bow_hold()
+	_charge_mouse_moved = false
+	_charge_hold_time = 0.0
+	_preview_dirty = true
+	hud.show_banner("已取消出杆蓄力", Color(0.85, 0.90, 0.95), 1.2)
+	_refresh_hud()
 
 
-func _handle_mouse_button(mb: InputEventMouseButton) -> void:
-	if settings_menu != null and settings_menu.is_open():
-		return
-	if app_mode == AppMode.MENU or phase == PlayPhase.SAND_TABLE_BRIEF or phase == PlayPhase.RESULT:
-		return
-	if mb.button_index == MOUSE_BUTTON_WHEEL_UP and mb.pressed:
-		camera_rig.handle_zoom(1.0)
-		return
-	if mb.button_index == MOUSE_BUTTON_WHEEL_DOWN and mb.pressed:
-		camera_rig.handle_zoom(-1.0)
-		return
-
-	if mb.button_index == MOUSE_BUTTON_RIGHT:
-		if mb.pressed and phase == PlayPhase.CHARGING:
-			phase = PlayPhase.AIMING
-			_charge_mouse_moved = false
-			_charge_hold_time = 0.0
-			_preview_dirty = true
-			hud.show_banner("已取消出杆蓄力", Color(0.85, 0.90, 0.95), 1.2)
-			return
-		_rmb_dragging = mb.pressed
-		return
-
-	if mb.button_index == MOUSE_BUTTON_LEFT:
-		if mb.pressed and phase == PlayPhase.SETTLING:
-			_finish_settling()
-		if phase == PlayPhase.BALL_IN_HAND and mb.pressed:
-			_update_ball_in_hand_cursor(mb.position)
-			if _bih_valid:
-				_commit_ball_in_hand(_bih_pos)
-			else:
-				hud.show_banner("此处不可摆球（重叠或靠近库边/袋口）", Color(1.0, 0.42, 0.36), 1.3)
-			return
-		_lmb_dragging = mb.pressed
-		if mb.pressed and phase == PlayPhase.AIMING and (camera_rig.mode == CameraRig.Mode.TOP_DOWN or camera_rig.mode == CameraRig.Mode.ORBIT):
-			_point_aim_at_screen_pos(mb.position)
-
-
-func _handle_mouse_motion(mm: InputEventMouseMotion) -> void:
-	if settings_menu != null and settings_menu.is_open():
-		return
-	if app_mode == AppMode.MENU or phase == PlayPhase.SAND_TABLE_BRIEF or phase == PlayPhase.RESULT:
-		return
-	if phase == PlayPhase.BALL_IN_HAND:
-		_update_ball_in_hand_cursor(mm.position)
-
-	if _rmb_dragging:
-		camera_rig.handle_orbit_drag(mm.relative)
-		return
-
-	if Input.is_key_pressed(KEY_E) and (phase == PlayPhase.AIMING or phase == PlayPhase.CHARGING):
-		tip_x += mm.relative.x * 0.005
-		tip_y -= mm.relative.y * 0.005
+func _on_intent_tip_delta(dx: float, dy: float) -> void:
+	if phase == PlayPhase.SETTLING:
+		_finish_settling()
+	if phase == PlayPhase.AIMING or phase == PlayPhase.CHARGING:
+		tip_x += dx
+		tip_y += dy
 		_clamp_tip()
 		_preview_dirty = true
-		return
 
-	if phase == PlayPhase.CHARGING:
-		if absf(mm.relative.y) > 0.5:
-			_charge_mouse_moved = true
-		charge_power = clampf(charge_power + mm.relative.y * 0.028, MIN_POWER, MAX_POWER)
-		_preview_dirty = true
-		return
 
-	if _lmb_dragging and phase == PlayPhase.AIMING:
-		if camera_rig.mode == CameraRig.Mode.TOP_DOWN or camera_rig.mode == CameraRig.Mode.ORBIT:
-			_point_aim_at_screen_pos(mm.position)
+func _on_intent_elevation_delta(delta_deg: float) -> void:
+	if phase == PlayPhase.SETTLING:
+		_finish_settling()
+	if phase == PlayPhase.AIMING or phase == PlayPhase.CHARGING:
+		if delta_deg > 0.0:
+			var base_elev := maxf(user_elevation_deg, effective_elevation_deg)
+			user_elevation_deg = clampf(base_elev + delta_deg, 3.0, 65.0)
 		else:
-			var fine := 0.15 if Input.is_key_pressed(KEY_SHIFT) else 1.0
-			aim_yaw += mm.relative.x * 0.0042 * fine
-			_preview_dirty = true
+			user_elevation_deg = clampf(user_elevation_deg + delta_deg, 3.0, 65.0)
+		_preview_dirty = true
+
+
+func _on_intent_power_delta(delta_mps: float) -> void:
+	if phase == PlayPhase.SETTLING:
+		_finish_settling()
+	if phase == PlayPhase.AIMING:
+		preset_power = clampf(preset_power + delta_mps, MIN_POWER, MAX_POWER)
+		_preview_dirty = true
+
+
+func _on_intent_bih_moved(screen_pos: Vector2) -> void:
+	if phase == PlayPhase.BALL_IN_HAND:
+		_update_ball_in_hand_cursor(screen_pos)
+
+
+func _on_intent_bih_confirm() -> void:
+	if phase != PlayPhase.BALL_IN_HAND:
+		return
+	if _bih_valid:
+		_commit_ball_in_hand(_bih_pos)
+	else:
+		hud.show_banner("此处不可摆球（重叠或靠近库边/袋口）", Color(1.0, 0.42, 0.36), 1.3)
+
+
+func _on_intent_bih_cancel() -> void:
+	if phase == PlayPhase.BALL_IN_HAND:
+		_cancel_ball_in_hand()
 
 
 func _point_aim_at_screen_pos(screen_pos: Vector2) -> void:
@@ -1200,18 +1804,73 @@ func _point_aim_at_screen_pos(screen_pos: Vector2) -> void:
 
 func _build_ball_in_hand_preview(ball_r: float) -> void:
 	var sphere := SphereMesh.new()
-	sphere.radius = ball_r * 1.02
-	sphere.height = ball_r * 2.04
+	sphere.radius = ball_r * 1.05
+	sphere.height = ball_r * 2.10
 	_bih_preview_mat = StandardMaterial3D.new()
 	_bih_preview_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
 	_bih_preview_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
-	_bih_preview_mat.albedo_color = Color(0.25, 0.95, 0.45, 0.55)
+	_bih_preview_mat.albedo_color = Color(1.0, 0.22, 0.22, 0.52)
 	_bih_preview_mesh = MeshInstance3D.new()
 	_bih_preview_mesh.name = "BallInHandPreview"
 	_bih_preview_mesh.mesh = sphere
 	_bih_preview_mesh.material_override = _bih_preview_mat
+	_bih_preview_mesh.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	_bih_preview_mesh.visible = false
 	add_child(_bih_preview_mesh)
+
+	var ring := TorusMesh.new()
+	ring.outer_radius = ball_r * 2.15
+	ring.inner_radius = ball_r * 1.55
+	ring.rings = 32
+	ring.ring_segments = 12
+	_bih_ring_mat = StandardMaterial3D.new()
+	_bih_ring_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	_bih_ring_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	_bih_ring_mat.albedo_color = Color(0.18, 1.0, 0.56, 0.92)
+	_bih_ring_mesh = MeshInstance3D.new()
+	_bih_ring_mesh.name = "BallInHandRing"
+	_bih_ring_mesh.mesh = ring
+	_bih_ring_mesh.material_override = _bih_ring_mat
+	_bih_ring_mesh.scale = Vector3(1.0, 0.22, 1.0)
+	_bih_ring_mesh.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	_bih_ring_mesh.visible = false
+	add_child(_bih_ring_mesh)
+
+
+func _hide_ball_in_hand_visuals() -> void:
+	if _bih_preview_mesh != null:
+		_bih_preview_mesh.visible = false
+	if _bih_ring_mesh != null:
+		_bih_ring_mesh.visible = false
+
+
+func _clamp_bih_xz(x: float, z: float, ball_r: float) -> Vector2:
+	var geom := sim_bridge.get_table_geometry() if sim_bridge != null else {}
+	var half_len := float(geom.get("table_half_length", float(geom.get("length", 2.540)) * 0.5))
+	var half_wid := float(geom.get("table_half_width", float(geom.get("width", 1.270)) * 0.5))
+	var margin := ball_r + 0.004
+	var max_x := maxf(0.05, half_len - margin)
+	var max_z := maxf(0.05, half_wid - margin)
+	return Vector2(clampf(x, -max_x, max_x), clampf(z, -max_z, max_z))
+
+
+func _apply_bih_visuals(pos: Vector3, valid: bool) -> void:
+	_bih_pos = pos
+	_bih_valid = valid
+	ball_manager.set_cue_ball_preview_transform(_bih_pos, true)
+	_sync_ball_contact_ao()
+	if _bih_ring_mesh != null:
+		_bih_ring_mesh.position = Vector3(_bih_pos.x, 0.004, _bih_pos.z)
+		_bih_ring_mesh.visible = true
+		if _bih_ring_mat != null:
+			_bih_ring_mat.albedo_color = Color(0.18, 1.0, 0.56, 0.92) if _bih_valid else Color(1.0, 0.24, 0.24, 0.95)
+	if _bih_preview_mesh != null:
+		_bih_preview_mesh.position = _bih_pos
+		_bih_preview_mesh.visible = not _bih_valid
+		if _bih_preview_mat != null:
+			_bih_preview_mat.albedo_color = Color(1.0, 0.22, 0.22, 0.52)
+	if mobile_ctrl != null:
+		mobile_ctrl.set_bih_valid(_bih_valid)
 
 
 func _update_ball_in_hand_cursor(screen_pos: Vector2) -> void:
@@ -1220,16 +1879,22 @@ func _update_ball_in_hand_cursor(screen_pos: Vector2) -> void:
 	var origin := camera_rig.project_ray_origin(screen_pos)
 	var dir := camera_rig.project_ray_normal(screen_pos)
 	var hit: Variant = plane.intersects_ray(origin, dir)
+	var target_xz: Vector2
 	if hit is Vector3:
 		var hp := hit as Vector3
-		_bih_pos = Vector3(hp.x, r, hp.z)
-		_bih_valid = sim_bridge.is_valid_ball_placement(current_state, 0, hp.x, hp.z)
-		_bih_preview_mesh.position = _bih_pos
-		_bih_preview_mesh.visible = true
-		_bih_preview_mat.albedo_color = Color(0.25, 0.95, 0.45, 0.55) if _bih_valid else Color(1.0, 0.25, 0.25, 0.58)
+		target_xz = _clamp_bih_xz(hp.x, hp.z, r)
 	else:
-		_bih_preview_mesh.visible = false
-		_bih_valid = false
+		var far_pt := origin + Vector3(dir.x, 0.0, dir.z) * 4.0
+		target_xz = _clamp_bih_xz(far_pt.x, far_pt.z, r)
+	var prev_valid := _bih_valid
+	var new_pos := Vector3(target_xz.x, r, target_xz.y)
+	var new_valid := sim_bridge.is_valid_ball_placement(current_state, 0, new_pos.x, new_pos.z)
+	_apply_bih_visuals(new_pos, new_valid)
+	if is_mobile_mode and new_valid and not prev_valid and haptics != null:
+		var now_ms := Time.get_ticks_msec()
+		if now_ms - _bih_last_haptic_ms >= 90:
+			_bih_last_haptic_ms = now_ms
+			haptics.play_ui_tap()
 
 
 func _commit_ball_in_hand(pos: Vector3) -> void:
@@ -1247,10 +1912,23 @@ func _commit_ball_in_hand(pos: Vector3) -> void:
 	active_mode.current_state = current_state.duplicate(true)
 	ball_manager.apply_state(current_state, false)
 	_sync_ball_contact_ao()
+	var was_mandatory := _bih_mandatory
+	_bih_mandatory = false
 	phase = PlayPhase.AIMING
-	_bih_preview_mesh.visible = false
+	_hide_ball_in_hand_visuals()
+	if app_mode == AppMode.PVE_MATCH:
+		match_mode.ball_in_hand_required = false
+		if mobile_ctrl != null:
+			mobile_ctrl.set_bih_cancel_allowed(true)
+		hud.update_match_hud(match_mode.get_match_snapshot())
+		var next_yaw: Variant = _compute_nearest_legal_target_yaw(MatchMode.Side.PLAYER)
+		if next_yaw != null:
+			aim_yaw = float(next_yaw)
+		if was_mandatory:
+			camera_rig.set_mode(CameraRig.Mode.AIM)
 	_update_cue_clearance()
 	_preview_dirty = true
+	_refresh_hud()
 	hud.show_banner("已摆放母球", Color(0.45, 0.95, 0.58), 1.2)
 
 
@@ -1270,21 +1948,53 @@ func _on_replay_event(ev: Dictionary) -> void:
 			_last_contact_pos = pos
 			_has_last_contact_pos = true
 
+	var live_haptics := (haptics != null and not replay_ctrl.is_replay and not _is_coach_demo_playback)
+	var vr_haptics := (is_vr_mode and vr_session != null and not replay_ctrl.is_replay and not _is_coach_demo_playback)
 	match ev_type:
 		"ball_ball":
 			audio.play_ball_hit(imp, pos)
+			if live_haptics:
+				haptics.play_ball_hit(imp)
+			if vr_haptics and imp >= 0.08:
+				vr_session.pulse_hand("both", 165.0, clampf(imp * 0.45, 0.12, 0.72), 0.035)
 			if vfx != null and imp >= 0.48:
 				vfx.emit_impact_burst(pos, imp)
+			if vfx != null and not replay_ctrl.is_replay and not _is_coach_demo_playback and not _ai_shot_in_flight and _visual_hot_tier >= 2:
+				var ba := int(ev.get("ball_a", -1))
+				var bb := int(ev.get("ball_b", -1))
+				if ba == 0 or bb == 0:
+					vfx.emit_hot_impact_burst(pos, _visual_hot_tier)
 		"ball_cushion":
 			audio.play_cushion(imp, pos)
+			if live_haptics:
+				haptics.play_cushion(imp)
+			if vr_haptics and imp >= 0.10:
+				vr_session.pulse_hand("right", 110.0, clampf(imp * 0.32, 0.10, 0.48), 0.030)
 		"ball_jaw":
 			audio.play_jaw(imp, pos)
+			if live_haptics:
+				haptics.play_jaw(imp)
+			if vr_haptics and imp >= 0.10:
+				vr_session.pulse_hand("right", 150.0, clampf(imp * 0.35, 0.10, 0.50), 0.025)
 		"ball_pocketed":
+			var p_ball := int(ev.get("ball_a", -1))
+			var p_idx := int(ev.get("pocket_index", -1))
+			var p_time := float(ev.get("time", replay_ctrl.current_time))
+			CrashDiag.mark("EVENT_POCKET", "ball=%d,pocket=%d" % [p_ball, p_idx])
 			audio.play_pocket(pos)
+			if live_haptics:
+				haptics.play_pocket(p_ball == 0)
+			if vr_haptics:
+				vr_session.pulse_hand("both", 95.0 if p_ball == 0 else 185.0, 0.65 if p_ball == 0 else 0.45, 0.080 if p_ball == 0 else 0.055)
+			if not replay_ctrl.is_replay and not _is_coach_demo_playback:
+				_handle_live_ball_pocketed_callout(p_ball, p_idx, p_time)
 
 
 func _on_playback_finished(was_replay: bool) -> void:
+	CrashDiag.mark("PLAYBACK_FINISHED_START", "replay=%s coach=%s" % [str(was_replay), str(_is_coach_demo_playback)], true)
 	audio.stop_rolling()
+	if haptics != null:
+		haptics.stop_rolling()
 	if was_replay:
 		if not _saved_state_for_replay.is_empty():
 			current_state = _saved_state_for_replay.duplicate(true)
@@ -1293,6 +2003,7 @@ func _on_playback_finished(was_replay: bool) -> void:
 		camera_rig.end_shot()
 		phase = PlayPhase.AIMING
 		_preview_dirty = true
+		_refresh_hud()
 		hud.show_banner("回放结束", Color(0.75, 0.88, 0.96), 1.1)
 		return
 
@@ -1316,6 +2027,12 @@ func _on_playback_finished(was_replay: bool) -> void:
 			_finish_coach_demo_to_player()
 		return
 
+	if _ai_end_shot_pending:
+		_ai_end_shot_pending = false
+		_ai_end_shot_timer = -1.0
+		if coach_avatar != null:
+			coach_avatar.end_pve_shot()
+
 	var summary := _pending_shot_summary if not _pending_shot_summary.is_empty() else active_mode.last_summary
 	var final_state: Dictionary = summary.get("final_state", {})
 	if final_state.is_empty():
@@ -1323,16 +2040,102 @@ func _on_playback_finished(was_replay: bool) -> void:
 	if final_state.is_empty():
 		final_state = current_state
 
+	var was_ai_shot := _ai_shot_in_flight or (app_mode == AppMode.PVE_MATCH and match_mode.current_turn == MatchMode.Side.AI)
 	current_state = active_mode.on_shot_completed(summary, final_state)
+	CrashDiag.mark("ON_SHOT_COMPLETED_DONE")
 	ball_manager.apply_state(current_state, false)
+	CrashDiag.mark("BALL_APPLY_FINAL_DONE")
 	_sync_ball_contact_ao()
 	_build_shot_summary_text(summary)
 
+	# Cool down the Hot-Hand combo fireball cleanly if player didn't pot an object ball or scratched.
+	if not (app_mode == AppMode.PVE_MATCH and was_ai_shot):
+		if not _shot_had_object_pot or _shot_scratched or active_mode.last_scratched:
+			_reset_hot_hand_chain(false)
+
+	if app_mode == AppMode.PVE_MATCH:
+		_ai_shot_in_flight = false
+		var turn_res: Dictionary = match_mode.last_turn_result
+		_ai_turn_result = turn_res.duplicate(true)
+		var shooter := int(turn_res.get("shooter", MatchMode.Side.PLAYER))
+		var next_turn := int(turn_res.get("next_turn", MatchMode.Side.PLAYER))
+		var foul := bool(turn_res.get("foul", false))
+		var match_over := bool(turn_res.get("match_over", false))
+		var snap := match_mode.get_match_snapshot()
+
+		hud.update_match_hud(snap)
+		var b_text := str(turn_res.get("banner_text", ""))
+		if not b_text.is_empty():
+			var b_col: Color = turn_res.get("banner_color", Color(0.42, 0.90, 0.98))
+			hud.show_banner(b_text, b_col, 2.8)
+			_notify_vr_banner(b_text, b_col, 3.0)
+
+		if match_over:
+			var player_won := (int(turn_res.get("winner_side", -1)) == MatchMode.Side.PLAYER)
+			progress_store.record_pve_result(match_mode.difficulty, player_won)
+			if mobile_ctrl != null:
+				mobile_ctrl.set_ai_turn_locked(false)
+				mobile_ctrl.set_bih_cancel_allowed(true)
+			if coach_avatar != null:
+				coach_avatar.end_pve_shot()
+				coach_avatar.trigger_reaction("celebrate" if not player_won else "cheer")
+			voice.play_pve_result(player_won)
+			_pending_match_over = true
+			phase = PlayPhase.SETTLING
+			_settle_timer = 1.25
+			_refresh_hud()
+			return
+
+		if next_turn == MatchMode.Side.PLAYER:
+			if mobile_ctrl != null:
+				mobile_ctrl.set_ai_turn_locked(false)
+			if shooter == MatchMode.Side.PLAYER:
+				_queue_coach_pot_reaction(summary, false)
+			else:
+				if coach_avatar != null:
+					coach_avatar.end_pve_shot()
+					coach_avatar.trigger_reaction("tease")
+				voice.play_pve_ai_miss()
+
+			camera_rig.end_shot()
+			if bool(turn_res.get("ball_in_hand_required", false)):
+				replay_ctrl.stop()
+				phase = PlayPhase.AIMING
+				if not is_vr_mode:
+					camera_rig.set_mode(CameraRig.Mode.TOP_DOWN)
+					table_builder.set_canopy_visible(false)
+				_enter_ball_in_hand(true, true)
+				if is_vr_mode:
+					_notify_vr_banner("获得自由球！射线选位，按扳机确认摆放", Color(0.42, 0.96, 0.68), 4.0)
+			else:
+				phase = PlayPhase.AIMING
+				_reset_aim_idle_timer()
+				var next_yaw_p: Variant = _compute_nearest_legal_target_yaw(MatchMode.Side.PLAYER)
+				if next_yaw_p != null:
+					aim_yaw = float(next_yaw_p)
+				_update_cue_clearance()
+				_preview_dirty = true
+				_refresh_hud()
+		else:
+			if shooter == MatchMode.Side.PLAYER and foul:
+				voice.play_pve_player_foul()
+			elif shooter == MatchMode.Side.PLAYER and not foul:
+				voice.play_pve_ai_turn()
+			else:
+				voice.queue_pve_ai_pot()
+			camera_rig.end_shot()
+			_begin_ai_turn()
+		return
+
 	if app_mode == AppMode.CHALLENGE:
+		CrashDiag.mark("CHALLENGE_EVAL_START")
 		var eval_res := challenge_mode.evaluate_player_shot(summary, final_state)
 		var outcome := str(eval_res.get("outcome", "failed"))
+		CrashDiag.mark("CHALLENGE_EVAL_DONE", "outcome=%s,stars=%d" % [outcome, int(eval_res.get("stars", 0))])
 		if outcome == "next_step":
-			voice.play_pot()
+			CrashDiag.mark("VOICE_EVENT_START", "next_step_pot")
+			_queue_coach_pot_reaction(summary, false)
+			CrashDiag.mark("VOICE_EVENT_DONE", "next_step_pot")
 			current_state = (eval_res.get("next_state", final_state) as Dictionary).duplicate(true)
 			ball_manager.apply_state(current_state, false)
 			_sync_ball_contact_ao()
@@ -1352,25 +2155,34 @@ func _on_playback_finished(was_replay: bool) -> void:
 				or bool(stage_now.get("require_combo", false))
 				or str(stage_now.get("tier", "")) == "legendary"
 			)
-			if is_great_stage:
-				voice.play_great()
-			else:
-				voice.play_pot()
+			CrashDiag.mark("VOICE_EVENT_START", "passed_great" if is_great_stage else "passed_pot")
+			_queue_coach_pot_reaction(summary, is_great_stage)
+			CrashDiag.mark("VOICE_EVENT_DONE", "passed_great" if is_great_stage else "passed_pot")
 		else:
 			var analysis: Dictionary = eval_res.get("analysis", ShotEvaluator.analyze(summary, final_state))
 			if bool(analysis.get("scratched", false)):
+				CrashDiag.mark("VOICE_EVENT_START", "scratch")
 				voice.play_scratch()
+				if coach_avatar != null:
+					coach_avatar.trigger_reaction("tease")
+				CrashDiag.mark("VOICE_EVENT_DONE", "scratch")
 			else:
 				var jaw_hit := not (analysis.get("jaw_hit_ball_ids", []) as Array).is_empty()
 				var whiff := int(analysis.get("first_hit_ball_id", -1)) < 0
+				CrashDiag.mark("VOICE_EVENT_START", "miss")
 				voice.play_miss(jaw_hit, whiff)
+				if coach_avatar != null:
+					coach_avatar.trigger_reaction("tease")
+				CrashDiag.mark("VOICE_EVENT_DONE", "miss")
 		_pending_result_eval = eval_res
 		phase = PlayPhase.SETTLING
 		_settle_timer = SETTLE_DURATION
 		_refresh_hud()
 		return
 
+	CrashDiag.mark("VOICE_EVENT_START", "free_play")
 	_trigger_free_play_post_shot_voice(summary, final_state)
+	CrashDiag.mark("VOICE_EVENT_DONE", "free_play")
 	phase = PlayPhase.SETTLING
 	_settle_timer = SETTLE_DURATION
 	if active_mode.last_scratched:
@@ -1381,7 +2193,26 @@ func _on_playback_finished(was_replay: bool) -> void:
 func _finish_settling() -> void:
 	if phase != PlayPhase.SETTLING:
 		return
+	CrashDiag.mark("SETTLE_FINISH", "app_mode=%d has_pending=%s" % [app_mode, str(not _pending_result_eval.is_empty())])
 	_settle_timer = 0.0
+
+	if app_mode == AppMode.PVE_MATCH and _pending_match_over:
+		_pending_match_over = false
+		phase = PlayPhase.RESULT
+		if mobile_ctrl != null:
+			mobile_ctrl.set_ai_turn_locked(false)
+			mobile_ctrl.set_bih_cancel_allowed(true)
+		hud.set_match_hud_visible(false)
+		if is_vr_mode:
+			var snap_over := match_mode.get_match_snapshot()
+			var won := int(snap_over.get("winner_side", -1)) == MatchMode.Side.PLAYER
+			_notify_vr_banner("★ 恭喜获胜！按 B/Y 或从菜单再来一局" if won else "◆ 小妹险胜！按 B/Y 或从菜单再战", Color(0.36, 0.98, 0.68) if won else Color(1.0, 0.66, 0.30), 6.0)
+			if vr_world_ui != null and vr_session != null:
+				vr_world_ui.open_menu(vr_session.get_head_world_transform())
+		else:
+			menu_ctrl.show_match_result(match_mode.get_match_snapshot(), progress_store.get_pve_stats())
+		_sync_mobile_and_input_state()
+		return
 
 	if app_mode == AppMode.CHALLENGE and not _pending_result_eval.is_empty():
 		var eval_res := _pending_result_eval
@@ -1390,7 +2221,19 @@ func _finish_settling() -> void:
 		hud.update_task_card(challenge_mode.get_task_card_info())
 		var stage: Dictionary = _stages[_current_stage_idx]
 		var has_next := (_current_stage_idx + 1) < _stages.size()
-		menu_ctrl.show_stage_result(stage, eval_res, has_next)
+		if is_vr_mode:
+			var passed := str(eval_res.get("outcome", "")) == "passed"
+			var stars := int(eval_res.get("stars", 0))
+			_notify_vr_banner(
+				"★ 挑战过关！评分 %d 星 · 按 B/Y 打开菜单" % stars if passed else "◆ 挑战未达标 · 按 B/Y 菜单重试",
+				Color(0.36, 0.98, 0.68) if passed else Color(1.0, 0.62, 0.34),
+				5.5
+			)
+		else:
+			CrashDiag.mark("SHOW_STAGE_RESULT_START", str(stage.get("id", "")))
+			menu_ctrl.show_stage_result(stage, eval_res, has_next)
+			CrashDiag.mark("SHOW_STAGE_RESULT_END", str(stage.get("id", "")))
+		_sync_mobile_and_input_state()
 		return
 
 	phase = PlayPhase.AIMING
@@ -1438,37 +2281,68 @@ func _build_shot_summary_text(summary: Dictionary) -> void:
 # ---------------------------------------------------------------------------
 
 func _on_hud_tip_changed(tx: float, ty: float) -> void:
+	if _is_ai_turn_phase():
+		return
 	if phase == PlayPhase.SETTLING:
 		_finish_settling()
 	tip_x = tx
 	tip_y = ty
 	_clamp_tip()
 	_preview_dirty = true
+	_hud_dirty = true
 
 
 func _reset_tip() -> void:
+	if _is_ai_turn_phase():
+		return
 	tip_x = 0.0
 	tip_y = 0.0
 	_preview_dirty = true
+	_hud_dirty = true
 	hud.show_banner("击球点已回中", Color(0.75, 0.90, 1.0), 0.9)
 
 
 func _on_hud_elevation_changed(deg: float) -> void:
+	if _is_ai_turn_phase():
+		return
 	if phase == PlayPhase.SETTLING:
 		_finish_settling()
 	user_elevation_deg = clampf(deg, 3.0, 65.0)
 	_preview_dirty = true
+	_hud_dirty = true
 
 
 func _on_hud_power_changed(speed_mps: float) -> void:
+	if _is_ai_turn_phase():
+		return
 	if phase == PlayPhase.SETTLING:
 		_finish_settling()
 	preset_power = clampf(speed_mps, MIN_POWER, MAX_POWER)
 	_preview_dirty = true
+	_hud_dirty = true
 
 
 func _on_hud_action(action: String) -> void:
+	var caps := active_mode.get_hud_capabilities() if active_mode != null else {}
 	match action:
+		"toggle_settings":
+			toggle_settings_menu()
+		"open_glossary":
+			open_stage_glossary()
+		"close_settings":
+			if glossary_modal != null and glossary_modal.is_open():
+				glossary_modal.close()
+			elif settings_menu != null and settings_menu.is_open():
+				settings_menu.close(true)
+		"retry_result":
+			if app_mode == AppMode.CHALLENGE:
+				retry_challenge_stage()
+		"skip_coach_demo":
+			if _demo_active:
+				_finish_coach_demo_to_player()
+		"skip_settling":
+			if phase == PlayPhase.SETTLING:
+				_finish_settling()
 		"shoot":
 			if phase == PlayPhase.SETTLING:
 				_finish_settling()
@@ -1480,35 +2354,210 @@ func _on_hud_action(action: String) -> void:
 			camera_rig.toggle_aim_topdown()
 			table_builder.set_canopy_visible(camera_rig.mode != CameraRig.Mode.TOP_DOWN and camera_rig.global_position.y < 1.20)
 			hud.show_banner(camera_rig.get_mode_name(), Color(0.55, 0.88, 1.0), 1.1)
+			_hud_dirty = true
+			_sync_mobile_and_input_state()
+		"cam_aim":
+			if phase == PlayPhase.SETTLING:
+				_finish_settling()
+			camera_rig.set_mode(CameraRig.Mode.AIM)
+			hud.show_banner(camera_rig.get_mode_name(), Color(0.55, 0.88, 1.0), 1.1)
+			_hud_dirty = true
+			_sync_mobile_and_input_state()
+		"cam_top_down":
+			if phase == PlayPhase.SETTLING:
+				_finish_settling()
+			camera_rig.set_mode(CameraRig.Mode.TOP_DOWN)
+			table_builder.set_canopy_visible(false)
+			hud.show_banner(camera_rig.get_mode_name(), Color(0.55, 0.88, 1.0), 1.1)
+			_hud_dirty = true
+			_sync_mobile_and_input_state()
+		"cam_orbit":
+			if phase == PlayPhase.SETTLING:
+				_finish_settling()
+			camera_rig.set_mode(CameraRig.Mode.ORBIT)
+			hud.show_banner(camera_rig.get_mode_name(), Color(0.55, 0.88, 1.0), 1.1)
+			_hud_dirty = true
+			_sync_mobile_and_input_state()
 		"cycle_shot_cam":
 			if phase == PlayPhase.SETTLING:
 				_finish_settling()
 			camera_rig.cycle_post_shot_policy()
+			_hud_dirty = true
 			hud.show_banner("击球后镜头：" + camera_rig.get_post_shot_policy_name(), Color(0.55, 0.88, 1.0), 1.3)
 		"undo": undo_last_shot()
 		"replay": start_replay()
 		"speed_down":
 			var sp := replay_ctrl.cycle_speed_down()
+			_hud_dirty = true
 			hud.show_banner("回放倍速：%.2fx" % sp, Color(0.55, 0.88, 1.0), 1.1)
 		"speed_up":
 			var sp := replay_ctrl.cycle_speed_up()
+			_hud_dirty = true
 			hud.show_banner("回放倍速：%.2fx" % sp, Color(0.55, 0.88, 1.0), 1.1)
 		"assist":
-			if phase == PlayPhase.SETTLING:
-				_finish_settling()
-			aim_assist.cycle_level()
-			_preview_dirty = true
-			hud.show_banner("辅助线：" + aim_assist.get_level_name(), Color(0.55, 0.95, 0.72), 1.2)
-		"ball_in_hand": toggle_ball_in_hand()
+			if bool(caps.get("allow_aim_assist_cycle", true)):
+				if phase == PlayPhase.SETTLING:
+					_finish_settling()
+				aim_assist.cycle_level()
+				_preview_dirty = true
+				_hud_dirty = true
+				hud.show_banner("辅助线：" + aim_assist.get_level_name(), Color(0.55, 0.95, 0.72), 1.2)
+				_sync_mobile_and_input_state()
+		"ball_in_hand":
+			if bool(caps.get("allow_ball_in_hand", false)):
+				toggle_ball_in_hand()
 		"toggle_cloth": toggle_cloth_theme()
+		"next_music": _on_next_music_requested()
 		"ui_scale": cycle_ui_scale()
 		"open_settings": open_settings_menu()
-		"preset_8ball": load_rack_preset("chinese_8ball")
-		"preset_cuts": load_rack_preset("practice_cuts")
-		"preset_two": load_rack_preset("sandbox_two_ball")
-		"coach_demo": start_coach_guided()
+		"toggle_help":
+			if not is_mobile_mode:
+				hud.toggle_help()
+		"preset_8ball":
+			if bool(caps.get("allow_rack_presets", false)):
+				load_rack_preset("chinese_8ball")
+		"preset_cuts":
+			if bool(caps.get("allow_rack_presets", false)):
+				load_rack_preset("practice_cuts")
+		"preset_two":
+			if bool(caps.get("allow_rack_presets", false)):
+				load_rack_preset("sandbox_two_ball")
+		"cycle_free_preset":
+			if bool(caps.get("allow_rack_presets", false)):
+				var idx := FREE_PRESET_CYCLE.find(free_play_mode.active_preset)
+				var next_preset := FREE_PRESET_CYCLE[(idx + 1) % FREE_PRESET_CYCLE.size()]
+				load_rack_preset(next_preset)
+		"coach_demo":
+			if bool(caps.get("allow_coach_demo", false)):
+				start_coach_guided()
 		"stage_select": open_stage_select()
 		"main_menu": enter_main_menu()
+
+
+# ---------------------------------------------------------------------------
+# Forza-Style Shot Callouts & NBA-Jam "Hot Hand" Combo Fireball
+# ---------------------------------------------------------------------------
+
+func _reset_hot_hand_chain(clear_hud: bool = true) -> void:
+	var prev_visual_tier := _visual_hot_tier
+	_announced_hot_tier = 0
+	_visual_hot_tier = 0
+	if clear_hud:
+		_shot_callouts.clear()
+		_shot_hot_tier_upgraded = false
+	if not clear_hud and prev_visual_tier >= 2 and audio != null:
+		audio.play_hot_cooldown_stinger()
+	if music != null:
+		music.set_hot_tier(0, clear_hud)
+	if shot_callout_hud != null:
+		if clear_hud:
+			shot_callout_hud.reset_chain()
+		else:
+			shot_callout_hud.break_streak_silently()
+	if ball_manager != null:
+		ball_manager.set_cue_hot_level(0.0, clear_hud)
+	if vfx != null:
+		vfx.set_cue_hot_tier(0)
+
+
+func _handle_live_ball_pocketed_callout(ball_id: int, pocket_index: int, pocket_time: float) -> void:
+	if shot_callout_hud == null:
+		return
+	if app_mode == AppMode.PVE_MATCH and (_ai_shot_in_flight or match_mode.current_turn == MatchMode.Side.AI):
+		return
+	if ball_id == 0:
+		_shot_scratched = true
+		_shot_hot_tier_upgraded = false
+		var scratch_co := ShotCalloutClassifier.classify_pocket_event(
+			_pending_shot_summary, 0, pocket_index, pocket_time, _last_shot_input, false, 0
+		)
+		shot_callout_hud.push_callout(scratch_co)
+		if _visual_hot_tier >= 2 and audio != null:
+			audio.play_hot_cooldown_stinger()
+		_announced_hot_tier = 0
+		_visual_hot_tier = 0
+		if ball_manager != null:
+			ball_manager.set_cue_hot_level(0.0)
+		if vfx != null:
+			vfx.set_cue_hot_tier(0)
+		if music != null:
+			music.set_hot_tier(0, false)
+		return
+
+	if ball_id <= 0:
+		return
+
+	_shot_pots_in_stroke += 1
+	_shot_had_object_pot = true
+
+	var callout := ShotCalloutClassifier.classify_pocket_event(
+		_pending_shot_summary,
+		ball_id,
+		pocket_index,
+		pocket_time,
+		_last_shot_input,
+		_shot_is_opening_break,
+		_shot_pots_in_stroke
+	)
+	_shot_callouts.append(callout)
+	shot_callout_hud.push_callout(callout)
+
+	# Enqueue announcer voice immediately in strict pot order (so announcer ALWAYS finishes
+	# cleanly before the female coach reaction queued at shot completion!).
+	var vid := str(callout.get("voice_id", ""))
+	if not vid.is_empty():
+		voice.enqueue_callout(vid)
+
+	# Check Hot-Hand tier milestone based on projected streak (handles rapid 2-3 ball multi-pots!).
+	var proj_streak := shot_callout_hud.get_projected_streak_count()
+	var proj_tier := ShotCalloutHud.compute_hot_tier(proj_streak)
+	if proj_tier > _announced_hot_tier:
+		if proj_tier == 2:
+			voice.enqueue_callout("callout_on_fire")
+		elif proj_tier >= 3:
+			voice.enqueue_callout("callout_unstoppable")
+		if proj_tier >= 2:
+			_shot_hot_tier_upgraded = true
+		_announced_hot_tier = proj_tier
+
+
+func _on_shot_callout_activated(callout: Dictionary, streak: int, hot_tier: int) -> void:
+	if is_vr_mode and vr_world_ui != null:
+		vr_world_ui.show_callout(callout, streak, hot_tier)
+	if callout.is_empty():
+		return
+	var is_scratch := bool(callout.get("is_scratch", false))
+	if is_scratch:
+		if _visual_hot_tier >= 2 and audio != null:
+			audio.play_hot_cooldown_stinger()
+		_visual_hot_tier = 0
+		if ball_manager != null:
+			ball_manager.set_cue_hot_level(0.0)
+		if vfx != null:
+			vfx.set_cue_hot_tier(0)
+		if music != null:
+			music.set_hot_tier(0, false)
+		return
+
+	if audio != null:
+		audio.play_callout_chime(int(callout.get("tier", 1)), streak)
+		if hot_tier > _visual_hot_tier:
+			audio.play_hot_ignition_stinger(hot_tier)
+
+	var cue_pos := _get_cue_pos()
+	if ball_manager != null:
+		ball_manager.set_cue_hot_level(float(hot_tier))
+	if vfx != null:
+		vfx.set_cue_hot_tier(hot_tier, cue_pos)
+		if hot_tier > _visual_hot_tier and hot_tier >= 2:
+			vfx.emit_hot_impact_burst(cue_pos, hot_tier)
+	if haptics != null and hot_tier > _visual_hot_tier and hot_tier >= 2:
+		haptics.play_hot_ignition(hot_tier)
+	if is_vr_mode and vr_session != null and hot_tier > _visual_hot_tier and hot_tier >= 2:
+		vr_session.pulse_hand("both", 200.0, 0.72 if hot_tier == 2 else 0.90, 0.14)
+	if music != null:
+		music.set_hot_tier(hot_tier, false)
+	_visual_hot_tier = hot_tier
 
 
 # ---------------------------------------------------------------------------
@@ -1528,12 +2577,33 @@ func _replay_current_stage_briefing() -> void:
 	var sid := str(stage.get("id", ""))
 	if not sid.is_empty():
 		voice.play_stage_briefing(sid)
+		if coach_avatar != null:
+			coach_avatar.trigger_reaction("talk")
+
+
+func _resolve_shot_callouts(summary: Dictionary) -> Array[Dictionary]:
+	if not _shot_callouts.is_empty():
+		return _shot_callouts
+	return ShotCalloutClassifier.classify_shot_pockets(summary, _last_shot_input, _shot_is_opening_break)
+
+
+func _queue_coach_pot_reaction(summary: Dictionary, force_great: bool = false) -> String:
+	var callouts := _resolve_shot_callouts(summary)
+	var cat := ShotCalloutClassifier.select_coach_pot_category(callouts, force_great, _shot_hot_tier_upgraded)
+	if cat.is_empty():
+		cat = "great" if force_great else "generic"
+	voice.queue_pot_for_category(cat)
+	if coach_avatar != null:
+		coach_avatar.trigger_reaction("celebrate" if cat in ["great", "bank", "combo", "hot"] else "cheer")
+	return cat
 
 
 func _trigger_free_play_post_shot_voice(summary: Dictionary, final_state: Dictionary) -> void:
 	var analysis := ShotEvaluator.analyze(summary, final_state)
 	if bool(analysis.get("scratched", false)):
 		voice.play_scratch()
+		if coach_avatar != null:
+			coach_avatar.trigger_reaction("tease")
 		return
 
 	var pocketed_ids: Array = analysis.get("pocketed_ids", [])
@@ -1543,19 +2613,8 @@ func _trigger_free_play_post_shot_voice(summary: Dictionary, final_state: Dictio
 		if pid > 0:
 			obj_pocketed.append(pid)
 
-	var pre_banked: Array = analysis.get("pre_pocket_banked_ids", [])
-	var combo_pocketed: Array = analysis.get("combo_pocketed_ids", [])
-	var special_pot := false
-	for pid in obj_pocketed:
-		if pre_banked.has(pid) or combo_pocketed.has(pid):
-			special_pot = true
-			break
-
-	if obj_pocketed.size() >= 2 or special_pot:
-		voice.play_great()
-		return
-	if obj_pocketed.size() == 1:
-		voice.play_pot()
+	if not obj_pocketed.is_empty():
+		_queue_coach_pot_reaction(summary, false)
 		return
 
 	# Skip teasing on the opening break in standard 8-ball.
@@ -1569,14 +2628,20 @@ func _trigger_free_play_post_shot_voice(summary: Dictionary, final_state: Dictio
 	if whiff:
 		if voice.play_miss(false, true):
 			_last_miss_voice_time_sec = now_sec
+			if coach_avatar != null:
+				coach_avatar.trigger_reaction("tease")
 	elif jaw_hit:
 		if now_sec - _last_miss_voice_time_sec >= 7.0:
 			if voice.play_miss(true, false):
 				_last_miss_voice_time_sec = now_sec
+				if coach_avatar != null:
+					coach_avatar.trigger_reaction("tease")
 	else:
 		if now_sec - _last_miss_voice_time_sec >= 12.0 and randf() < 0.45:
 			if voice.play_miss(false, false):
 				_last_miss_voice_time_sec = now_sec
+				if coach_avatar != null:
+					coach_avatar.trigger_reaction("tease")
 
 
 # ---------------------------------------------------------------------------
@@ -1650,7 +2715,52 @@ func _compute_nearest_object_ball_yaw(state: Dictionary) -> Variant:
 	return atan2(d.y, d.x)
 
 
+func _compute_nearest_legal_target_yaw(side: int) -> Variant:
+	if match_mode == null:
+		return _compute_nearest_object_ball_yaw(current_state)
+	var legal_ids := match_mode.get_remaining_balls(side)
+	if legal_ids.is_empty():
+		return _compute_nearest_object_ball_yaw(current_state)
+	var cue_pos := Vector2.ZERO
+	var found_cue := false
+	for b_var in current_state.get("balls", []):
+		if not (b_var is Dictionary):
+			continue
+		var b := b_var as Dictionary
+		if str(b.get("state", "stationary")) == "pocketed":
+			continue
+		if int(b.get("id", -1)) == 0:
+			var p: Array = b.get("pos", [0.0, 0.0, 0.0])
+			cue_pos = Vector2(float(p[0]), float(p[2]))
+			found_cue = true
+			break
+	if not found_cue:
+		return null
+	var best_pt := Vector2.ZERO
+	var best_dist_sq := INF
+	for b_var in current_state.get("balls", []):
+		if not (b_var is Dictionary):
+			continue
+		var b := b_var as Dictionary
+		if str(b.get("state", "stationary")) == "pocketed":
+			continue
+		var bid := int(b.get("id", -1))
+		if not legal_ids.has(bid):
+			continue
+		var p: Array = b.get("pos", [0.0, 0.0, 0.0])
+		var pt := Vector2(float(p[0]), float(p[2]))
+		var d2 := cue_pos.distance_squared_to(pt)
+		if d2 > 1e-6 and d2 < best_dist_sq:
+			best_dist_sq = d2
+			best_pt = pt
+	if best_dist_sq == INF:
+		return _compute_nearest_object_ball_yaw(current_state)
+	var d := best_pt - cue_pos
+	return atan2(d.y, d.x)
+
+
 func _refresh_hud() -> void:
+	_hud_dirty = false
 	var activity := ""
 	if phase == PlayPhase.BALL_IN_HAND:
 		activity = "状态：自由摆球中（左键放置）"
@@ -1658,6 +2768,12 @@ func _refresh_hud() -> void:
 		activity = "状态：教练准备示范中…"
 	elif phase == PlayPhase.COACH_DEMO_WAIT:
 		activity = "状态：教练示范衔接下一杆…"
+	elif phase == PlayPhase.AI_THINKING:
+		activity = "状态：陪练小妹思考中…"
+	elif phase == PlayPhase.AI_AIMING:
+		activity = "状态：陪练小妹走位瞄准中…"
+	elif phase == PlayPhase.AI_STRIKING:
+		activity = "状态：陪练小妹出杆中…"
 	elif phase == PlayPhase.SIMULATING:
 		if _is_coach_demo_playback:
 			activity = "状态：教练示范回放 %.2f / %.2fs" % [replay_ctrl.current_time, replay_ctrl.duration]
@@ -1685,3 +2801,346 @@ func _refresh_hud() -> void:
 	elif phase == PlayPhase.CHARGING:
 		pwr_label = "手动拉杆中 " if _charge_mouse_moved else "蓄力中 "
 	hud.update_controls_state(tip_x, tip_y, effective_elevation_deg, disp_power, phase == PlayPhase.CHARGING, pwr_label, min_elevation_deg, _blocker_type, _blocker_ball_id)
+	if mobile_ctrl != null:
+		mobile_ctrl.update_controls_state(tip_x, tip_y, effective_elevation_deg, disp_power, phase == PlayPhase.CHARGING, min_elevation_deg, _blocker_type, _blocker_ball_id)
+	_sync_mobile_and_input_state()
+
+
+# ---------------------------------------------------------------------------
+# Quest 2 VR OpenXR Integration & Gameplay Bridge
+# ---------------------------------------------------------------------------
+
+func _activate_vr_mode() -> void:
+	is_vr_mode = true
+	is_mobile_mode = false
+	if camera_rig != null:
+		camera_rig.current = false
+	_enforce_vr_2d_hidden()
+
+	vr_world_ui = VrWorldUi.new()
+	vr_world_ui.name = "VrWorldUi"
+	add_child(vr_world_ui)
+	vr_world_ui.set_target_refresh_rate(vr_session.target_refresh_rate)
+	vr_world_ui.menu_action_requested.connect(_on_vr_menu_action)
+
+	vr_cue_ctrl = VrCueController.new()
+	vr_cue_ctrl.name = "VrCueController"
+	add_child(vr_cue_ctrl)
+	vr_cue_ctrl.setup(vr_session, vr_world_ui, self)
+
+	# Default 3D coach avatar OFF in VR low-spec mode (saves 42k skinned triangles for 90Hz).
+	graphics_mgr.set_vr_coach_enabled(false)
+	vr_world_ui.set_coach_avatar_enabled(false)
+	graphics_mgr.apply_all(graphics_settings)
+	enter_free_play()
+	_enforce_vr_2d_hidden()
+
+
+func _enforce_vr_2d_hidden() -> void:
+	if not is_vr_mode:
+		return
+	if hud != null:
+		hud.visible = false
+	if mobile_ctrl != null:
+		mobile_ctrl.set_active(false)
+		mobile_ctrl.visible = false
+	if menu_ctrl != null:
+		menu_ctrl.visible = false
+	if settings_menu != null:
+		settings_menu.visible = false
+	if glossary_modal != null:
+		glossary_modal.visible = false
+	if shot_callout_hud != null:
+		shot_callout_hud.visible = false
+	if crash_modal != null:
+		crash_modal.visible = false
+	if camera_rig != null:
+		camera_rig.current = false
+	if vr_session != null and vr_session.xr_camera != null:
+		vr_session.xr_camera.current = true
+
+
+func _get_active_viewer_pos() -> Vector3:
+	if is_vr_mode and vr_session != null:
+		return vr_session.get_head_world_position()
+	return camera_rig.global_position
+
+
+func _notify_vr_banner(text: String, col: Color = Color(0.45, 0.92, 1.0), duration: float = 2.6) -> void:
+	if is_vr_mode and vr_world_ui != null:
+		vr_world_ui.show_banner(text, col, duration)
+
+
+func _sync_vr_world_ui(delta: float) -> void:
+	if vr_world_ui == null:
+		return
+	if vr_session != null:
+		vr_world_ui.update_viewer_side(vr_session.get_head_world_position())
+		vr_world_ui.set_input_mode_label(vr_session.get_input_mode_label())
+		vr_world_ui.set_quick_labels(vr_get_spin_short_label(), vr_session.get_height_preset_short_label())
+	var disp_power := charge_power if phase == PlayPhase.CHARGING else preset_power
+	var mode_cn := "自由练球"
+	var match_line := ""
+	if app_mode == AppMode.PVE_MATCH and match_mode != null:
+		mode_cn = "AI 实战对局"
+		var snap := match_mode.get_match_snapshot()
+		var turn_cn := "我方回合" if int(snap.get("current_turn", 0)) == MatchMode.Side.PLAYER else "小妹回合"
+		var p_rem: int = (snap.get("player_remaining", []) as Array).size()
+		var ai_rem: int = (snap.get("ai_remaining", []) as Array).size()
+		match_line = "◆ %s  ·  我方剩 %d 球  |  小妹剩 %d 球" % [turn_cn, p_rem, ai_rem]
+	elif app_mode == AppMode.CHALLENGE:
+		mode_cn = "单球学院挑战"
+		if _current_stage_idx >= 0 and _current_stage_idx < _stages.size():
+			var st: Dictionary = _stages[_current_stage_idx]
+			match_line = "◆ %s · %s" % [str(st.get("id", "")), str(st.get("title", ""))]
+	vr_world_ui.update_telemetry(
+		mode_cn,
+		active_mode.shot_count if active_mode != null else 0,
+		disp_power,
+		phase == PlayPhase.CHARGING,
+		tip_x,
+		tip_y,
+		effective_elevation_deg,
+		aim_assist.get_level_name(),
+		table_builder.get_cloth_theme(),
+		match_line
+	)
+	vr_world_ui.tick(delta)
+
+
+func vr_get_spin_short_label() -> String:
+	if tip_y > 0.12:
+		return "高杆"
+	if tip_y < -0.12:
+		return "低杆"
+	if tip_x < -0.12:
+		return "左塞"
+	if tip_x > 0.12:
+		return "右塞"
+	return "中杆"
+
+
+func vr_cycle_spin_preset() -> String:
+	if phase == PlayPhase.SETTLING:
+		_finish_settling()
+	_vr_spin_preset_idx = (_vr_spin_preset_idx + 1) % VR_SPIN_PRESETS.size()
+	var preset: Dictionary = VR_SPIN_PRESETS[_vr_spin_preset_idx]
+	tip_x = float(preset.get("tx", 0.0))
+	tip_y = float(preset.get("ty", 0.0))
+	_clamp_tip()
+	_preview_dirty = true
+	_hud_dirty = true
+	var lbl := str(preset.get("label", "中杆"))
+	_notify_vr_banner("击球点切换为：%s" % lbl, Color(1.0, 0.82, 0.32), 1.8)
+	return lbl
+
+
+func _on_vr_menu_action(action_id: String) -> void:
+	if action_id == "toggle_menu":
+		if vr_world_ui != null and vr_session != null:
+			vr_world_ui.toggle_menu(vr_session.get_head_world_transform())
+		return
+
+	if vr_world_ui != null and vr_world_ui.is_menu_open():
+		vr_world_ui.close_menu()
+
+	match action_id:
+		"quick_snap":
+			if vr_session != null:
+				vr_session.snap_behind_cue_ball(vr_get_cue_ball_pos(), aim_yaw)
+			_notify_vr_banner("已站位到母球后方", Color(0.32, 0.94, 0.78), 1.6)
+		"quick_turn_left":
+			if vr_session != null:
+				vr_session.orbit_around_cue_ball(vr_get_cue_ball_pos(), deg_to_rad(30.0))
+			_notify_vr_banner("向左绕台 30°", Color(0.45, 0.88, 1.0), 1.4)
+		"quick_turn_right":
+			if vr_session != null:
+				vr_session.orbit_around_cue_ball(vr_get_cue_ball_pos(), deg_to_rad(-30.0))
+			_notify_vr_banner("向右绕台 30°", Color(0.45, 0.88, 1.0), 1.4)
+		"quick_cycle_spin":
+			vr_cycle_spin_preset()
+		"quick_cycle_height":
+			if vr_session != null:
+				var h_lbl := vr_session.cycle_height_preset()
+				_notify_vr_banner("站姿切换：%s" % h_lbl, Color(0.72, 0.86, 1.0), 1.8)
+		"free_play":
+			enter_free_play()
+		"pve_medium":
+			enter_pve_match("medium")
+		"pve_hard":
+			enter_pve_match("hard")
+		"challenge_0":
+			start_challenge_stage(0, false)
+		"toggle_cloth":
+			var next := toggle_cloth_theme()
+			_notify_vr_banner("台呢切换为：%s" % ("星牌经典翠绿" if next == "green" else "乔氏赛场湖蓝"), Color(0.42, 0.94, 0.72), 2.2)
+		"toggle_coach":
+			var next_coach := not graphics_mgr.is_vr_coach_enabled()
+			graphics_mgr.set_vr_coach_enabled(next_coach)
+			graphics_mgr.apply_all(graphics_settings)
+			if vr_world_ui != null:
+				vr_world_ui.set_coach_avatar_enabled(next_coach)
+			_notify_vr_banner("3D陪练已开启" if next_coach else "3D陪练已关闭（流畅90Hz）", Color(0.45, 0.92, 1.0), 2.2)
+		"rerack":
+			vr_quick_rerack()
+		"reset_height":
+			if vr_session != null:
+				vr_session.reset_height_offset()
+				vr_session.snap_behind_cue_ball(vr_get_cue_ball_pos(), aim_yaw)
+			_notify_vr_banner("第一人称视角高度已重置 (+0.56m)", Color(0.55, 0.88, 1.0), 2.0)
+		"close_menu":
+			pass
+
+
+func vr_can_player_aim() -> bool:
+	if app_mode == AppMode.MENU:
+		return false
+	if _demo_active or _is_ai_turn_phase() or _pending_match_over:
+		return false
+	if app_mode == AppMode.PVE_MATCH and match_mode != null and match_mode.current_turn == MatchMode.Side.AI:
+		return false
+	return phase == PlayPhase.AIMING or phase == PlayPhase.CHARGING or (phase == PlayPhase.SETTLING and _pending_result_eval.is_empty())
+
+
+func vr_is_ball_in_hand() -> bool:
+	return phase == PlayPhase.BALL_IN_HAND
+
+
+func vr_get_cue_ball_pos() -> Vector3:
+	return _bih_pos if phase == PlayPhase.BALL_IN_HAND else _get_cue_pos()
+
+
+func vr_get_aim_yaw() -> float:
+	return aim_yaw
+
+
+func vr_get_ball_radius() -> float:
+	return sim_bridge.get_ball_radius() if sim_bridge != null else 0.028575
+
+
+func vr_set_aim(new_yaw: float, new_elev_deg: float = -1.0) -> void:
+	if phase == PlayPhase.SETTLING:
+		_finish_settling()
+	if phase != PlayPhase.AIMING:
+		return
+	aim_yaw = new_yaw
+	if new_elev_deg >= 0.0:
+		user_elevation_deg = clampf(new_elev_deg, 3.0, 25.0)
+	_preview_dirty = true
+
+
+func vr_adjust_tip(dx: float, dy: float) -> Vector2:
+	if phase == PlayPhase.SETTLING:
+		_finish_settling()
+	if phase == PlayPhase.AIMING or phase == PlayPhase.CHARGING:
+		tip_x += dx
+		tip_y += dy
+		_clamp_tip()
+		_preview_dirty = true
+		_hud_dirty = true
+	return Vector2(tip_x, tip_y)
+
+
+func vr_reset_tip() -> void:
+	_reset_tip()
+	_notify_vr_banner("击球点已回中", Color(0.68, 0.90, 1.0), 1.4)
+
+
+func vr_begin_charge(initial_speed: float) -> bool:
+	if not vr_can_player_aim():
+		return false
+	if phase == PlayPhase.SETTLING:
+		_finish_settling()
+	if phase != PlayPhase.AIMING:
+		return false
+	phase = PlayPhase.CHARGING
+	_reset_aim_idle_timer()
+	_charge_mouse_moved = true
+	_charge_hold_time = 0.0
+	charge_power = clampf(initial_speed, MIN_POWER, MAX_POWER)
+	_preview_dirty = true
+	_hud_dirty = true
+	return true
+
+
+func vr_update_charge(speed_mps: float) -> void:
+	if phase != PlayPhase.CHARGING:
+		return
+	charge_power = clampf(speed_mps, MIN_POWER, MAX_POWER)
+	_preview_dirty = true
+	_hud_dirty = true
+
+
+func vr_fire_shot(speed_mps: float) -> Dictionary:
+	if phase == PlayPhase.CHARGING:
+		phase = PlayPhase.AIMING
+	return trigger_shot(clampf(speed_mps, MIN_POWER, MAX_POWER))
+
+
+func vr_cancel_charge() -> void:
+	if phase != PlayPhase.CHARGING:
+		return
+	phase = PlayPhase.AIMING
+	_charge_mouse_moved = false
+	_charge_hold_time = 0.0
+	_preview_dirty = true
+	_hud_dirty = true
+	_notify_vr_banner("已取消出杆", Color(0.80, 0.88, 0.96), 1.2)
+
+
+func vr_update_ball_in_hand_world(world_pos: Vector3) -> bool:
+	if phase != PlayPhase.BALL_IN_HAND:
+		return false
+	var r := vr_get_ball_radius()
+	var clamped_xz := _clamp_bih_xz(world_pos.x, world_pos.z, r)
+	var new_pos := Vector3(clamped_xz.x, r, clamped_xz.y)
+	var valid := sim_bridge.is_valid_ball_placement(current_state, 0, new_pos.x, new_pos.z)
+	_apply_bih_visuals(new_pos, valid)
+	return valid
+
+
+func vr_confirm_ball_in_hand() -> bool:
+	if phase != PlayPhase.BALL_IN_HAND:
+		return false
+	if _bih_valid:
+		_commit_ball_in_hand(_bih_pos)
+		_notify_vr_banner("自由球已摆放", Color(0.42, 0.96, 0.68), 1.6)
+		return true
+	_notify_vr_banner("此处不可摆球（重叠或靠近库边）", Color(1.0, 0.42, 0.36), 1.6)
+	return false
+
+
+func vr_cancel_ball_in_hand() -> void:
+	if phase != PlayPhase.BALL_IN_HAND:
+		return
+	_cancel_ball_in_hand()
+	if not _bih_mandatory:
+		_notify_vr_banner("已退出自由摆球", Color(0.75, 0.88, 0.96), 1.4)
+
+
+func vr_cycle_aim_assist() -> String:
+	if phase == PlayPhase.SETTLING:
+		_finish_settling()
+	aim_assist.cycle_level()
+	_preview_dirty = true
+	_hud_dirty = true
+	var nm := aim_assist.get_level_name()
+	_notify_vr_banner("辅助线：" + nm, Color(0.55, 0.95, 0.72), 1.8)
+	return nm
+
+
+func vr_quick_rerack() -> void:
+	if app_mode == AppMode.CHALLENGE:
+		retry_challenge_stage()
+		if is_vr_mode:
+			_enforce_vr_2d_hidden()
+			if vr_session != null:
+				vr_session.snap_behind_cue_ball(_get_cue_pos(), aim_yaw)
+			_notify_vr_banner("已重置当前关卡", Color(0.98, 0.86, 0.42), 1.8)
+	elif app_mode == AppMode.PVE_MATCH:
+		enter_pve_match(match_mode.difficulty)
+	else:
+		load_rack_preset(free_play_mode.active_preset)
+		if is_vr_mode and vr_session != null:
+			vr_session.snap_behind_cue_ball(_get_cue_pos(), aim_yaw)
+		_notify_vr_banner("已重新摆球", Color(0.45, 0.94, 0.72), 1.8)

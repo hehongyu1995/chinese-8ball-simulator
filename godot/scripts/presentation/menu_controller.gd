@@ -5,6 +5,8 @@ extends CanvasLayer
 ## bottom-docked Sand-Table Briefing Panel, and Result/Coach Review Modal.
 
 signal enter_free_play_requested()
+signal enter_pve_match_requested(difficulty: String)
+signal pve_rematch_requested(difficulty: String)
 signal open_stage_select_requested()
 signal back_to_main_menu_requested()
 signal stage_selected(stage_index: int)
@@ -13,7 +15,10 @@ signal solo_start_requested()
 signal retry_stage_requested()
 signal next_stage_requested()
 signal open_settings_requested()
+signal open_diag_log_requested()
 signal replay_briefing_voice_requested()
+signal open_glossary_requested(term_ids: Array, focus_term_id: String)
+signal open_encyclopedia_requested()
 
 var _ui_font: Font = null
 var _root: Control = null
@@ -21,6 +26,7 @@ var _main_menu_view: Control = null
 var _stage_select_view: Control = null
 var _briefing_view: Control = null
 var _result_view: Control = null
+var _match_result_view: Control = null
 
 var _tier_filter: String = "all"
 var _cached_stages: Array = []
@@ -29,21 +35,32 @@ var _current_stage_idx: int = -1
 
 # Dynamic widgets updated on open
 var _hero_progress_lbl: Label = null
+var _hero_pve_stats_lbl: Label = null
 var _stage_summary_lbl: Label = null
 var _stage_grid: GridContainer = null
 var _tier_buttons: Dictionary = {}
 
+var _brief_dock: PanelContainer = null
 var _brief_badge_lbl: Label = null
 var _brief_stars_lbl: Label = null
+var _brief_terms_row: HBoxContainer = null
 var _brief_story_lbl: Label = null
-var _brief_tactical_lbl: Label = null
 var _brief_recipe_lbl: Label = null
+var _current_stage_glossary_ids: Array = []
 
 var _res_title_lbl: Label = null
 var _res_stars_lbl: Label = null
 var _res_checklist_box: VBoxContainer = null
 var _res_feedback_lbl: Label = null
 var _res_btn_row: HBoxContainer = null
+
+var _mres_title_lbl: Label = null
+var _mres_meta_lbl: Label = null
+var _mres_reason_lbl: Label = null
+var _mres_player_summary_lbl: Label = null
+var _mres_ai_summary_lbl: Label = null
+var _mres_record_lbl: Label = null
+var _mres_btn_row: HBoxContainer = null
 
 
 func _init() -> void:
@@ -62,6 +79,11 @@ func _ready() -> void:
 	_build_stage_select()
 	_build_sand_table_brief()
 	_build_result_modal()
+	_build_match_result_modal()
+	var vp := get_viewport()
+	if vp != null:
+		vp.size_changed.connect(_update_responsive_layout)
+	_update_responsive_layout()
 	hide_all()
 
 
@@ -74,6 +96,8 @@ func hide_all() -> void:
 		_briefing_view.visible = false
 	if _result_view != null:
 		_result_view.visible = false
+	if _match_result_view != null:
+		_match_result_view.visible = false
 
 
 func is_main_menu_visible() -> bool:
@@ -92,7 +116,15 @@ func is_result_visible() -> bool:
 	return _result_view != null and _result_view.visible
 
 
-func show_main_menu(progress_summary: Dictionary) -> void:
+func is_match_result_visible() -> bool:
+	return _match_result_view != null and _match_result_view.visible
+
+
+func is_blocking_input() -> bool:
+	return is_main_menu_visible() or is_stage_select_visible() or is_result_visible() or is_match_result_visible()
+
+
+func show_main_menu(progress_summary: Dictionary, pve_stats: Dictionary = {}) -> void:
 	hide_all()
 	var comp := int(progress_summary.get("completed_count", 0))
 	var tot := int(progress_summary.get("total_stages", 15))
@@ -100,6 +132,10 @@ func show_main_menu(progress_summary: Dictionary) -> void:
 	var max_s := int(progress_summary.get("max_stars", 45))
 	if _hero_progress_lbl != null:
 		_hero_progress_lbl.text = "已完成 %d / %d 关   ★ %d / %d" % [comp, tot, stars, max_s]
+	if _hero_pve_stats_lbl != null:
+		var wins := int(pve_stats.get("wins", 0))
+		var losses := int(pve_stats.get("losses", 0))
+		_hero_pve_stats_lbl.text = "对战战绩：%d 胜 · %d 负" % [wins, losses]
 	if _main_menu_view != null:
 		_main_menu_view.visible = true
 
@@ -109,6 +145,7 @@ func show_stage_select(stages: Array, store: ProgressStore) -> void:
 	_cached_stages = stages
 	_cached_store = store
 	_tier_filter = "all"
+	_update_responsive_layout()
 	_rebuild_stage_grid()
 	if _stage_select_view != null:
 		_stage_select_view.visible = true
@@ -116,7 +153,9 @@ func show_stage_select(stages: Array, store: ProgressStore) -> void:
 
 func show_sand_table_brief(stage: Dictionary, best_stars: int) -> void:
 	hide_all()
+	_update_responsive_layout()
 	_current_stage_idx = int(stage.get("index", 0))
+	_current_stage_glossary_ids = (stage.get("glossary_ids", []) as Array).duplicate()
 	if _brief_badge_lbl != null:
 		_brief_badge_lbl.text = "%s · %s %s" % [
 			str(stage.get("tier_label", "")),
@@ -125,16 +164,52 @@ func show_sand_table_brief(stage: Dictionary, best_stars: int) -> void:
 		]
 	if _brief_stars_lbl != null:
 		_brief_stars_lbl.text = _format_stars(best_stars)
+	_rebuild_brief_term_pills()
 	var story := str(stage.get("story_hook", ""))
 	if _brief_story_lbl != null:
 		_brief_story_lbl.visible = not story.is_empty()
-		_brief_story_lbl.text = story
-	if _brief_tactical_lbl != null:
-		_brief_tactical_lbl.text = str(stage.get("tactical_analysis", ""))
+		_brief_story_lbl.text = "目标：" + story
 	if _brief_recipe_lbl != null:
-		_brief_recipe_lbl.text = str(stage.get("coach_recipe", ""))
+		_brief_recipe_lbl.text = "打法：" + str(stage.get("coach_recipe", ""))
 	if _briefing_view != null:
 		_briefing_view.visible = true
+
+
+func _rebuild_brief_term_pills() -> void:
+	if _brief_terms_row == null:
+		return
+	for ch in _brief_terms_row.get_children():
+		ch.queue_free()
+	var entries := BilliardGlossary.get_entries_for_ids(_current_stage_glossary_ids)
+	_brief_terms_row.visible = not entries.is_empty()
+	if entries.is_empty():
+		return
+	_brief_terms_row.add_child(_make_label("本关黑话（点开秒懂）：", 13, Color(1.0, 0.84, 0.40)))
+	for entry in entries:
+		var tid := str(entry.get("id", ""))
+		var stitle := str(entry.get("short_title", tid))
+		var captured_ids := _current_stage_glossary_ids.duplicate()
+		var captured_tid := tid
+		var pill := _make_std_button("◆ 什么是「%s」？" % stitle, func() -> void:
+			open_glossary_requested.emit(captured_ids, captured_tid)
+		)
+		pill.add_theme_font_size_override("font_size", 13)
+		pill.add_theme_color_override("font_color", Color(1.0, 0.94, 0.76))
+		var pst := StyleBoxFlat.new()
+		pst.bg_color = Color(0.22, 0.16, 0.06, 0.94)
+		pst.border_color = Color(0.98, 0.78, 0.30, 0.82)
+		pst.set_border_width_all(1)
+		pst.set_corner_radius_all(14)
+		pst.content_margin_left = 12
+		pst.content_margin_right = 12
+		pst.content_margin_top = 4
+		pst.content_margin_bottom = 4
+		pill.add_theme_stylebox_override("normal", pst)
+		var phv := pst.duplicate() as StyleBoxFlat
+		phv.bg_color = pst.bg_color.lightened(0.14)
+		pill.add_theme_stylebox_override("hover", phv)
+		pill.add_theme_stylebox_override("pressed", phv)
+		_brief_terms_row.add_child(pill)
 
 
 func show_stage_result(stage: Dictionary, eval_res: Dictionary, has_next: bool) -> void:
@@ -158,7 +233,7 @@ func show_stage_result(stage: Dictionary, eval_res: Dictionary, has_next: bool) 
 			if c_var is Dictionary:
 				var c := c_var as Dictionary
 				var ok := bool(c.get("ok", false))
-				var prefix := "✓ " if ok else "✗ "
+				var prefix := "✓ " if ok else "× "
 				var col := Color(0.38, 0.95, 0.65) if ok else Color(1.0, 0.45, 0.42)
 				_res_checklist_box.add_child(_make_label(prefix + str(c.get("text", "")), 14, col))
 
@@ -181,6 +256,85 @@ func show_stage_result(stage: Dictionary, eval_res: Dictionary, has_next: bool) 
 
 	if _result_view != null:
 		_result_view.visible = true
+
+
+func show_match_result(match_snapshot: Dictionary, pve_stats: Dictionary) -> void:
+	hide_all()
+	var winner_side := int(match_snapshot.get("winner_side", -1))
+	var player_won := (winner_side == MatchMode.Side.PLAYER)
+	var diff := str(match_snapshot.get("difficulty", "medium"))
+	var diff_label := str(match_snapshot.get("difficulty_label", MatchMode.get_difficulty_display_name(diff)))
+	var win_reason := str(match_snapshot.get("win_reason", ""))
+	var rounds := maxi(1, int(match_snapshot.get("turn_index", 1)) - 1)
+
+	if _mres_title_lbl != null:
+		_mres_title_lbl.text = "◆ 本局胜利！" if player_won else "小妹拿下本局"
+		_mres_title_lbl.add_theme_color_override("font_color", Color(0.32, 0.96, 0.68) if player_won else Color(1.0, 0.72, 0.34))
+	if _mres_meta_lbl != null:
+		_mres_meta_lbl.text = "难度：%s   ·   总杆回合：%d" % [diff_label, rounds]
+	if _mres_reason_lbl != null:
+		_mres_reason_lbl.text = win_reason
+		_mres_reason_lbl.add_theme_color_override("font_color", Color(0.92, 0.97, 0.94) if player_won else Color(1.0, 0.86, 0.72))
+
+	if _mres_player_summary_lbl != null:
+		var p_grp := str(match_snapshot.get("player_group_label", "未分色"))
+		var p_shots := int(match_snapshot.get("player_shots", 0))
+		var p_fouls := int(match_snapshot.get("player_fouls", 0))
+		_mres_player_summary_lbl.text = "球组：%s\n击球：%d 杆\n犯规：%d 次" % [p_grp, p_shots, p_fouls]
+
+	if _mres_ai_summary_lbl != null:
+		var a_grp := str(match_snapshot.get("ai_group_label", "未分色"))
+		var a_shots := int(match_snapshot.get("ai_shots", 0))
+		var a_fouls := int(match_snapshot.get("ai_fouls", 0))
+		_mres_ai_summary_lbl.text = "球组：%s\n击球：%d 杆\n犯规：%d 次" % [a_grp, a_shots, a_fouls]
+
+	if _mres_record_lbl != null:
+		var diff_w := 0
+		var diff_l := 0
+		var by_diff: Variant = pve_stats.get("by_difficulty", null)
+		if by_diff is Dictionary and (by_diff as Dictionary).has(diff):
+			var entry := (by_diff as Dictionary)[diff] as Dictionary
+			diff_w = int(entry.get("wins", 0))
+			diff_l = int(entry.get("losses", 0))
+		else:
+			diff_w = int(pve_stats.get("wins", 0))
+			diff_l = int(pve_stats.get("losses", 0))
+		_mres_record_lbl.text = "本难度战绩：%d 胜 · %d 负" % [diff_w, diff_l]
+
+	if _mres_btn_row != null:
+		for ch in _mres_btn_row.get_children():
+			ch.queue_free()
+		var rematch_btn := _make_accent_button("再来一局", Color(0.14, 0.58, 0.42), func() -> void:
+			pve_rematch_requested.emit(diff)
+		)
+		_mres_btn_row.add_child(rematch_btn)
+
+		var alt_defs := [
+			["easy", "切换轻松"],
+			["medium", "挑战进阶"],
+			["hard", "挑战大师"],
+		]
+		for alt in alt_defs:
+			var alt_diff: String = alt[0]
+			if alt_diff == diff:
+				continue
+			var alt_label: String = alt[1]
+			var captured_diff := alt_diff
+			var alt_col := Color(0.16, 0.46, 0.62)
+			if alt_diff == "medium":
+				alt_col = Color(0.62, 0.44, 0.14)
+			elif alt_diff == "hard":
+				alt_col = Color(0.58, 0.22, 0.24)
+			_mres_btn_row.add_child(_make_accent_button(alt_label, alt_col, func() -> void:
+				pve_rematch_requested.emit(captured_diff)
+			))
+
+		_mres_btn_row.add_child(_make_std_button("返回主菜单", func() -> void:
+			back_to_main_menu_requested.emit()
+		))
+
+	if _match_result_view != null:
+		_match_result_view.visible = true
 
 
 func _build_main_menu() -> void:
@@ -220,58 +374,105 @@ func _build_main_menu() -> void:
 	sub.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	title_box.add_child(sub)
 
-	# Two prominent dark-glass mode cards.
+	# Three equal-height dark-glass mode cards.
 	var cards_row := HBoxContainer.new()
 	cards_row.alignment = BoxContainer.ALIGNMENT_CENTER
-	cards_row.add_theme_constant_override("separation", 28)
+	cards_row.add_theme_constant_override("separation", 18)
 	vbox.add_child(cards_row)
 
 	# Card 1: Academy Challenges.
-	var card_ch := _make_glass_panel(Color(0.048, 0.078, 0.112, 0.90), Color(0.28, 0.84, 0.72, 0.65), 14, 24)
-	card_ch.custom_minimum_size = Vector2(360, 224)
+	var card_ch := _make_glass_panel(Color(0.048, 0.078, 0.112, 0.90), Color(0.28, 0.84, 0.72, 0.65), 14, 18)
+	card_ch.custom_minimum_size = Vector2(316, 250)
 	cards_row.add_child(card_ch)
 	var ch_v := VBoxContainer.new()
-	ch_v.add_theme_constant_override("separation", 12)
+	ch_v.add_theme_constant_override("separation", 9)
 	card_ch.add_child(ch_v)
-	ch_v.add_child(_make_label("🎯 单球教学挑战（含传奇名局）", 21, Color(0.98, 0.99, 1.0)))
-	var ch_desc := _make_label("初级基本杆法 · 吃库加塞 · 贴库抬杆\n翻袋组合 · 三大经典中式八球绝杀名场面", 14, Color(0.76, 0.86, 0.92))
+	ch_v.add_child(_make_label("◎ 单球教学挑战", 20, Color(0.98, 0.99, 1.0)))
+	var ch_desc := _make_label("初级基本杆法 · 吃库加塞 · 贴库抬杆\n翻袋组合 · 三大经典绝杀名场面", 13, Color(0.76, 0.86, 0.92))
 	ch_desc.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	ch_v.add_child(ch_desc)
-	_hero_progress_lbl = _make_label("已完成 0 / 15 关   ★ 0 / 45", 16, Color(1.0, 0.84, 0.28))
+	_hero_progress_lbl = _make_label("已完成 0 / 15 关   ★ 0 / 45", 15, Color(1.0, 0.84, 0.28))
 	ch_v.add_child(_hero_progress_lbl)
 	var spacer1 := Control.new()
 	spacer1.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	ch_v.add_child(spacer1)
 	var btn_ch := _make_accent_button("进入课程路线", Color(0.14, 0.58, 0.44), func() -> void: open_stage_select_requested.emit())
-	btn_ch.custom_minimum_size = Vector2(0, 44)
+	btn_ch.custom_minimum_size = Vector2(0, 42)
 	ch_v.add_child(btn_ch)
 
-	# Card 2: Free Play.
-	var card_fp := _make_glass_panel(Color(0.048, 0.078, 0.112, 0.90), Color(0.32, 0.68, 0.94, 0.65), 14, 24)
-	card_fp.custom_minimum_size = Vector2(360, 224)
+	# Card 2 (Center Highlight): PVE Coach Match.
+	var card_pve := _make_glass_panel(Color(0.068, 0.060, 0.044, 0.92), Color(0.98, 0.78, 0.28, 0.85), 14, 16)
+	var pve_style := card_pve.get_theme_stylebox("panel") as StyleBoxFlat
+	if pve_style != null:
+		pve_style.set_border_width_all(2)
+	card_pve.custom_minimum_size = Vector2(316, 250)
+	cards_row.add_child(card_pve)
+	var pve_v := VBoxContainer.new()
+	pve_v.add_theme_constant_override("separation", 6)
+	card_pve.add_child(pve_v)
+	pve_v.add_child(_make_label("◆ 陪练小妹对战", 20, Color(1.0, 0.92, 0.62)))
+	var pve_desc := _make_label("标准中式八球双人对局 · 三档物理 AI\n自动分色 · 自由球 · 小妹亲自上台执杆", 13, Color(0.90, 0.86, 0.76))
+	pve_desc.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	pve_v.add_child(pve_desc)
+	_hero_pve_stats_lbl = _make_label("对战战绩：0 胜 · 0 负", 14, Color(1.0, 0.82, 0.34))
+	pve_v.add_child(_hero_pve_stats_lbl)
+	var pve_btns := VBoxContainer.new()
+	pve_btns.add_theme_constant_override("separation", 5)
+	pve_v.add_child(pve_btns)
+	var diff_defs := [
+		["easy", "● 轻松 · 周末陪练", Color(0.14, 0.48, 0.34)],
+		["medium", "◆ 进阶 · 球房高手", Color(0.66, 0.44, 0.12)],
+		["hard", "★ 大师 · 职业赛级", Color(0.58, 0.20, 0.22)],
+	]
+	for dd in diff_defs:
+		var d_key: String = dd[0]
+		var d_btn := _make_accent_button(dd[1], dd[2], func() -> void:
+			enter_pve_match_requested.emit(d_key)
+		)
+		d_btn.custom_minimum_size = Vector2(0, 32)
+		var d_st := d_btn.get_theme_stylebox("normal") as StyleBoxFlat
+		if d_st != null:
+			d_st.content_margin_top = 4
+			d_st.content_margin_bottom = 4
+			var d_hv := d_st.duplicate() as StyleBoxFlat
+			d_hv.bg_color = (dd[2] as Color).lightened(0.12)
+			d_btn.add_theme_stylebox_override("hover", d_hv)
+			d_btn.add_theme_stylebox_override("pressed", d_hv)
+		pve_btns.add_child(d_btn)
+
+	# Card 3: Free Play.
+	var card_fp := _make_glass_panel(Color(0.048, 0.078, 0.112, 0.90), Color(0.32, 0.68, 0.94, 0.65), 14, 18)
+	card_fp.custom_minimum_size = Vector2(316, 250)
 	cards_row.add_child(card_fp)
 	var fp_v := VBoxContainer.new()
-	fp_v.add_theme_constant_override("separation", 12)
+	fp_v.add_theme_constant_override("separation", 9)
 	card_fp.add_child(fp_v)
-	fp_v.add_child(_make_label("🎱 自由练球模式", 21, Color(0.98, 0.99, 1.0)))
-	var fp_desc := _make_label("16 球标准开球阵 / 切球与加塞练习\n双球沙盒 / 自由摆球 / 慢放复盘", 14, Color(0.76, 0.86, 0.92))
+	fp_v.add_child(_make_label("◉ 自由练球模式", 20, Color(0.98, 0.99, 1.0)))
+	var fp_desc := _make_label("16 球标准开球阵 / 切球与加塞练习\n双球沙盒 / 自由摆球 / 慢放复盘", 13, Color(0.76, 0.86, 0.92))
 	fp_desc.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	fp_v.add_child(fp_desc)
-	fp_v.add_child(_make_label("完全自由物理沙盒 · 实时预览轨迹", 15, Color(0.46, 0.86, 1.0)))
+	fp_v.add_child(_make_label("完全自由物理沙盒 · 实时预览轨迹", 14, Color(0.46, 0.86, 1.0)))
 	var spacer2 := Control.new()
 	spacer2.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	fp_v.add_child(spacer2)
 	var btn_fp := _make_accent_button("进入自由练球", Color(0.16, 0.46, 0.72), func() -> void: enter_free_play_requested.emit())
-	btn_fp.custom_minimum_size = Vector2(0, 44)
+	btn_fp.custom_minimum_size = Vector2(0, 42)
 	fp_v.add_child(btn_fp)
 
-	# Sleek graphics & audio settings entry directly below the two mode cards.
+	# Sleek graphics, audio & crash diagnostics entries directly below the two mode cards.
 	var util_row := HBoxContainer.new()
 	util_row.alignment = BoxContainer.ALIGNMENT_CENTER
+	util_row.add_theme_constant_override("separation", 12)
 	vbox.add_child(util_row)
-	var btn_settings := _make_accent_button("⚙ 图形与系统设置 (F10)", Color(0.11, 0.17, 0.24), func() -> void: open_settings_requested.emit())
+	var btn_settings := _make_accent_button("◆ 图形与系统设置 (F10)", Color(0.11, 0.17, 0.24), func() -> void: open_settings_requested.emit())
 	btn_settings.custom_minimum_size = Vector2(246, 40)
 	util_row.add_child(btn_settings)
+	var btn_glossary_home := _make_accent_button("◆ 台球黑话图鉴", Color(0.12, 0.26, 0.34), func() -> void: open_encyclopedia_requested.emit())
+	btn_glossary_home.custom_minimum_size = Vector2(168, 40)
+	util_row.add_child(btn_glossary_home)
+	var btn_diag := _make_accent_button("⚠ 诊断日志", Color(0.18, 0.14, 0.20), func() -> void: open_diag_log_requested.emit())
+	btn_diag.custom_minimum_size = Vector2(142, 40)
+	util_row.add_child(btn_diag)
 
 
 func _build_stage_select() -> void:
@@ -310,6 +511,8 @@ func _build_stage_select() -> void:
 	top_bar.add_child(sp)
 	_stage_summary_lbl = _make_label("已完成 0/15 · ★ 0/45", 17, Color(1.0, 0.84, 0.28))
 	top_bar.add_child(_stage_summary_lbl)
+	var btn_enc := _make_accent_button("◆ 台球黑话图鉴", Color(0.14, 0.38, 0.50), func() -> void: open_encyclopedia_requested.emit())
+	top_bar.add_child(btn_enc)
 	top_bar.add_child(_make_std_button("返回主菜单", func() -> void: back_to_main_menu_requested.emit()))
 
 	# Tier filter tabs.
@@ -318,10 +521,10 @@ func _build_stage_select() -> void:
 	vbox.add_child(tabs)
 	var tier_defs := [
 		["all", "全部 15 关"],
-		["beginner", "🟢 初级 (L1-L4)"],
-		["intermediate", "🟡 中级 (L5-L8)"],
-		["advanced", "🔴 高级 (L9-L12)"],
-		["legendary", "🏆 传奇名局 (H1-H3)"],
+		["beginner", "● 初级 (L1-L4)"],
+		["intermediate", "● 中级 (L5-L8)"],
+		["advanced", "● 高级 (L9-L12)"],
+		["legendary", "★ 传奇名局 (H1-H3)"],
 	]
 	for td in tier_defs:
 		var tkey: String = td[0]
@@ -337,6 +540,7 @@ func _build_stage_select() -> void:
 	var scroll := ScrollContainer.new()
 	scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	scroll.vertical_scroll_mode = ScrollContainer.SCROLL_MODE_AUTO
 	vbox.add_child(scroll)
 
 	_stage_grid = GridContainer.new()
@@ -470,7 +674,7 @@ func _make_stage_card(stage: Dictionary, stage_idx: int, stars: int, is_recommen
 		var rec := _make_label("★ 推荐下一关", 12, Color(0.32, 0.98, 0.82))
 		inner.add_child(rec)
 	elif tier == "legendary":
-		var leg := _make_label("🏆 传奇名局复刻", 12, Color(1.0, 0.80, 0.26))
+		var leg := _make_label("★ 传奇名局复刻", 12, Color(1.0, 0.80, 0.26))
 		inner.add_child(leg)
 	else:
 		inner.add_child(_make_label("点击进入沙盘", 12, Color(0.58, 0.72, 0.82)))
@@ -486,6 +690,7 @@ func _build_sand_table_brief() -> void:
 
 	# Docked cleanly along the bottom edge so the ENTIRE central 3D table stays unobstructed!
 	var dock := _make_glass_panel(Color(0.042, 0.068, 0.098, 0.93), Color(0.30, 0.78, 0.88, 0.65), 12, 16)
+	_brief_dock = dock
 	dock.anchor_left = 0.5
 	dock.anchor_right = 0.5
 	dock.anchor_top = 1.0
@@ -501,16 +706,16 @@ func _build_sand_table_brief() -> void:
 	hbox.add_theme_constant_override("separation", 20)
 	dock.add_child(hbox)
 
-	# Left text briefing column.
+	# Left text briefing column (clean, spacious, zero jargon overload!).
 	var text_col := VBoxContainer.new()
 	text_col.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	text_col.add_theme_constant_override("separation", 5)
+	text_col.add_theme_constant_override("separation", 8)
 	hbox.add_child(text_col)
 
 	var hdr_row := HBoxContainer.new()
 	hdr_row.add_theme_constant_override("separation", 12)
 	text_col.add_child(hdr_row)
-	_brief_badge_lbl = _make_label("", 18, Color(0.98, 0.99, 1.0))
+	_brief_badge_lbl = _make_label("", 19, Color(0.98, 0.99, 1.0))
 	hdr_row.add_child(_brief_badge_lbl)
 	_brief_stars_lbl = _make_label("☆☆☆", 16, Color(1.0, 0.84, 0.24))
 	hdr_row.add_child(_brief_stars_lbl)
@@ -518,8 +723,8 @@ func _build_sand_table_brief() -> void:
 	hdr_sp.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	hdr_sp.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	hdr_row.add_child(hdr_sp)
-	var btn_replay_voice := _make_std_button("🔊 重听讲解", func() -> void: replay_briefing_voice_requested.emit())
-	btn_replay_voice.add_theme_font_size_override("font_size", 12)
+	var btn_replay_voice := _make_std_button("♫ 重听讲解", func() -> void: replay_briefing_voice_requested.emit())
+	btn_replay_voice.add_theme_font_size_override("font_size", 13)
 	btn_replay_voice.add_theme_color_override("font_color", Color(0.92, 0.98, 1.0))
 	var rv_style := StyleBoxFlat.new()
 	rv_style.bg_color = Color(0.10, 0.28, 0.38, 0.94)
@@ -537,49 +742,46 @@ func _build_sand_table_brief() -> void:
 	btn_replay_voice.add_theme_stylebox_override("pressed", rv_hover)
 	hdr_row.add_child(btn_replay_voice)
 
-	_brief_story_lbl = _make_label("", 13, Color(1.0, 0.82, 0.42))
+	# Interactive clickable slang pills row ("本关黑话（点开秒懂）").
+	_brief_terms_row = HBoxContainer.new()
+	_brief_terms_row.add_theme_constant_override("separation", 8)
+	text_col.add_child(_brief_terms_row)
+
+	# Concise 2-line plain-language briefing (easy to read at a glance!).
+	_brief_story_lbl = _make_label("", 14, Color(0.86, 0.94, 0.98))
 	_brief_story_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	text_col.add_child(_brief_story_lbl)
 
-	var grid := HBoxContainer.new()
-	grid.add_theme_constant_override("separation", 18)
-	text_col.add_child(grid)
-
-	var col1 := VBoxContainer.new()
-	col1.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	col1.add_theme_constant_override("separation", 2)
-	grid.add_child(col1)
-	col1.add_child(_make_label("战局特点", 13, Color(0.46, 0.88, 1.0)))
-	_brief_tactical_lbl = _make_label("", 13, Color(0.86, 0.92, 0.96))
-	_brief_tactical_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	col1.add_child(_brief_tactical_lbl)
-
-	var col2 := VBoxContainer.new()
-	col2.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	col2.add_theme_constant_override("separation", 2)
-	grid.add_child(col2)
-	col2.add_child(_make_label("教练打法", 13, Color(0.36, 0.96, 0.68)))
-	_brief_recipe_lbl = _make_label("", 13, Color(0.86, 0.92, 0.96))
+	_brief_recipe_lbl = _make_label("", 14, Color(0.46, 0.96, 0.74))
 	_brief_recipe_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	col2.add_child(_brief_recipe_lbl)
+	text_col.add_child(_brief_recipe_lbl)
 
 	# Right action button column.
 	var btn_col := VBoxContainer.new()
 	btn_col.alignment = BoxContainer.ALIGNMENT_CENTER
-	btn_col.custom_minimum_size = Vector2(218, 0)
+	btn_col.custom_minimum_size = Vector2(224, 0)
 	btn_col.add_theme_constant_override("separation", 8)
 	hbox.add_child(btn_col)
 
-	var btn_coach := _make_accent_button("👨‍🏫 教练带我打", Color(0.68, 0.46, 0.14), func() -> void: coach_guided_requested.emit())
-	btn_coach.custom_minimum_size = Vector2(0, 40)
+	var btn_coach := _make_accent_button("▶ 教练带我打", Color(0.68, 0.46, 0.14), func() -> void: coach_guided_requested.emit())
+	btn_coach.custom_minimum_size = Vector2(0, 38)
 	btn_col.add_child(btn_coach)
 
-	var btn_solo := _make_accent_button("🎱 我自己直接打", Color(0.14, 0.56, 0.42), func() -> void: solo_start_requested.emit())
-	btn_solo.custom_minimum_size = Vector2(0, 40)
+	var btn_solo := _make_accent_button("◉ 我自己直接打", Color(0.14, 0.56, 0.42), func() -> void: solo_start_requested.emit())
+	btn_solo.custom_minimum_size = Vector2(0, 38)
 	btn_col.add_child(btn_solo)
 
+	var sub_btn_row := HBoxContainer.new()
+	sub_btn_row.add_theme_constant_override("separation", 8)
+	btn_col.add_child(sub_btn_row)
+	var btn_terms := _make_std_button("◆ 名词精讲", func() -> void:
+		open_glossary_requested.emit(_current_stage_glossary_ids.duplicate(), "")
+	)
+	btn_terms.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	sub_btn_row.add_child(btn_terms)
 	var btn_back := _make_std_button("返回目录", func() -> void: open_stage_select_requested.emit())
-	btn_col.add_child(btn_back)
+	btn_back.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	sub_btn_row.add_child(btn_back)
 
 
 func _build_result_modal() -> void:
@@ -631,6 +833,85 @@ func _build_result_modal() -> void:
 	_res_btn_row.alignment = BoxContainer.ALIGNMENT_CENTER
 	_res_btn_row.add_theme_constant_override("separation", 10)
 	vbox.add_child(_res_btn_row)
+
+
+func _build_match_result_modal() -> void:
+	_match_result_view = Control.new()
+	_match_result_view.name = "MatchResultModal"
+	_match_result_view.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	_match_result_view.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_root.add_child(_match_result_view)
+
+	var scrim := ColorRect.new()
+	scrim.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	scrim.color = Color(0.02, 0.03, 0.05, 0.58)
+	scrim.mouse_filter = Control.MOUSE_FILTER_STOP
+	_match_result_view.add_child(scrim)
+
+	var center := CenterContainer.new()
+	center.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	center.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_match_result_view.add_child(center)
+
+	var card := _make_glass_panel(Color(0.045, 0.072, 0.105, 0.96), Color(0.96, 0.78, 0.30, 0.78), 14, 24)
+	var c_st := card.get_theme_stylebox("panel") as StyleBoxFlat
+	if c_st != null:
+		c_st.set_border_width_all(2)
+	card.custom_minimum_size = Vector2(560, 0)
+	center.add_child(card)
+
+	var vbox := VBoxContainer.new()
+	vbox.add_theme_constant_override("separation", 12)
+	card.add_child(vbox)
+
+	_mres_title_lbl = _make_label("◆ 本局胜利！", 28, Color(0.32, 0.96, 0.68))
+	_mres_title_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	vbox.add_child(_mres_title_lbl)
+
+	_mres_meta_lbl = _make_label("", 14, Color(0.76, 0.88, 0.95))
+	_mres_meta_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	vbox.add_child(_mres_meta_lbl)
+
+	_mres_reason_lbl = _make_label("", 15, Color(0.94, 0.97, 1.0))
+	_mres_reason_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_mres_reason_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	vbox.add_child(_mres_reason_lbl)
+
+	var compare_row := HBoxContainer.new()
+	compare_row.add_theme_constant_override("separation", 14)
+	vbox.add_child(compare_row)
+
+	var p_box := _make_glass_panel(Color(0.04, 0.09, 0.08, 0.90), Color(0.28, 0.88, 0.64, 0.55), 10, 14)
+	p_box.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	compare_row.add_child(p_box)
+	var p_v := VBoxContainer.new()
+	p_v.add_theme_constant_override("separation", 6)
+	p_box.add_child(p_v)
+	p_v.add_child(_make_label("我", 16, Color(0.36, 0.96, 0.72)))
+	_mres_player_summary_lbl = _make_label("", 14, Color(0.90, 0.96, 0.94))
+	p_v.add_child(_mres_player_summary_lbl)
+
+	var a_box := _make_glass_panel(Color(0.09, 0.07, 0.04, 0.90), Color(0.96, 0.74, 0.28, 0.55), 10, 14)
+	a_box.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	compare_row.add_child(a_box)
+	var a_v := VBoxContainer.new()
+	a_v.add_theme_constant_override("separation", 6)
+	a_box.add_child(a_v)
+	a_v.add_child(_make_label("陪练小妹", 16, Color(1.0, 0.82, 0.36)))
+	_mres_ai_summary_lbl = _make_label("", 14, Color(0.96, 0.93, 0.88))
+	a_v.add_child(_mres_ai_summary_lbl)
+
+	_mres_record_lbl = _make_label("本难度战绩：0 胜 · 0 负", 15, Color(1.0, 0.84, 0.30))
+	_mres_record_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	vbox.add_child(_mres_record_lbl)
+
+	var sep := HSeparator.new()
+	vbox.add_child(sep)
+
+	_mres_btn_row = HBoxContainer.new()
+	_mres_btn_row.alignment = BoxContainer.ALIGNMENT_CENTER
+	_mres_btn_row.add_theme_constant_override("separation", 10)
+	vbox.add_child(_mres_btn_row)
 
 
 func _format_stars(stars: int) -> String:
@@ -695,15 +976,20 @@ func _make_accent_button(text: String, base_col: Color, cb: Callable) -> Button:
 	return btn
 
 
+func _update_responsive_layout() -> void:
+	var vp := get_viewport()
+	if vp == null:
+		return
+	var vp_w := vp.get_visible_rect().size.x
+	if vp_w < 100.0:
+		return
+	if _brief_dock != null:
+		var dock_w := minf(1180.0, vp_w - 84.0)
+		_brief_dock.offset_left = -dock_w * 0.5
+		_brief_dock.offset_right = dock_w * 0.5
+	if _stage_grid != null:
+		_stage_grid.columns = 5 if vp_w >= 1200.0 else 4
+
+
 func _create_cjk_font() -> Font:
-	var sys := SystemFont.new()
-	sys.font_names = PackedStringArray([
-		"Hiragino Sans GB",
-		"Heiti SC",
-		"STHeiti",
-		"PingFang SC",
-		"Noto Sans CJK SC",
-		"Microsoft YaHei",
-		"Helvetica Neue",
-	])
-	return sys
+	return UiFont.get_font()

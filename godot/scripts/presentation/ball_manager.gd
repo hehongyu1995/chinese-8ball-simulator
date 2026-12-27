@@ -19,6 +19,10 @@ var _drop_anims: Dictionary = {}      # id (int) -> Dictionary
 var _completed_drops: Dictionary = {} # id (int) -> bool
 var _shared_sphere: SphereMesh = null
 var _wear_strength: float = 1.0
+var _cue_hot_level: float = 0.0
+var _target_cue_hot_level: float = 0.0
+var _ao_buffer: PackedVector4Array = PackedVector4Array()
+var _ao_active_count: int = 0
 var _spin_arrow_root: Node3D = null
 var _spin_shaft: MeshInstance3D = null
 var _spin_head: MeshInstance3D = null
@@ -43,11 +47,17 @@ func setup(ball_radius: float, pockets: Array = []) -> void:
 	_ball_states.clear()
 	clear_drop_animations()
 
+	_ao_buffer.resize(16)
+	for i in range(16):
+		_ao_buffer[i] = Vector4(0.0, -1.0, 0.0, 0.0)
+	_ao_active_count = 0
+
+	var is_mobile := GraphicsSettings.is_mobile_platform()
 	_shared_sphere = SphereMesh.new()
 	_shared_sphere.radius = ball_radius
 	_shared_sphere.height = ball_radius * 2.0
-	_shared_sphere.radial_segments = 64
-	_shared_sphere.rings = 32
+	_shared_sphere.radial_segments = 32 if is_mobile else 64
+	_shared_sphere.rings = 16 if is_mobile else 32
 
 	var shader: Shader = load("res://shaders/ball_pbr.gdshader")
 	var wear_norm: Texture2D = load(BALL_TEX_DIR + "ball_wear_normal.png")
@@ -94,21 +104,58 @@ func get_wear_strength() -> float:
 	return _wear_strength
 
 
+func set_cue_hot_level(level: float, instant: bool = false) -> void:
+	_target_cue_hot_level = clampf(level, 0.0, 3.0)
+	if instant:
+		_cue_hot_level = _target_cue_hot_level
+		_apply_cue_hot_uniform()
+
+
+func get_cue_hot_level() -> float:
+	return _target_cue_hot_level
+
+
+func _apply_cue_hot_uniform() -> void:
+	if _materials.has(0):
+		var mat: ShaderMaterial = _materials[0]
+		if mat != null:
+			mat.set_shader_parameter("hot_level", _cue_hot_level)
+
+
+func _process(delta: float) -> void:
+	if absf(_cue_hot_level - _target_cue_hot_level) > 0.002:
+		var dt := clampf(delta, 0.0001, 0.1)
+		_cue_hot_level = lerpf(_cue_hot_level, _target_cue_hot_level, 1.0 - exp(-6.5 * dt))
+		if absf(_cue_hot_level - _target_cue_hot_level) <= 0.005:
+			_cue_hot_level = _target_cue_hot_level
+		_apply_cue_hot_uniform()
+
+
 func get_ball_ao_array() -> PackedVector4Array:
-	var arr := PackedVector4Array()
-	arr.resize(16)
+	if _ao_buffer.size() != 16:
+		_ao_buffer.resize(16)
+	var count := 0
+	var inv_h_span := 1.0 / maxf(_ball_radius * 2.5, 0.001)
+	var inv_drop_span := 1.0 / maxf(_ball_radius + 0.015, 0.001)
 	for bid in range(16):
 		if _nodes.has(bid):
 			var mi: MeshInstance3D = _nodes[bid]
 			if mi.visible:
 				var p := mi.position
-				var active_alpha := clampf((p.y + 0.015) / maxf(_ball_radius + 0.015, 0.001), 0.0, 1.0)
-				arr[bid] = Vector4(p.x, p.y, p.z, active_alpha)
-			else:
-				arr[bid] = Vector4(0.0, -1.0, 0.0, 0.0)
-		else:
-			arr[bid] = Vector4(0.0, -1.0, 0.0, 0.0)
-	return arr
+				var drop_fade := clampf((p.y + 0.015) * inv_drop_span, 0.0, 1.0)
+				var lift_fade := clampf(1.0 - maxf(0.0, p.y - _ball_radius) * inv_h_span, 0.0, 1.0)
+				var combined_w := lift_fade * drop_fade * drop_fade
+				if combined_w > 0.01:
+					_ao_buffer[count] = Vector4(p.x, p.y, p.z, combined_w)
+					count += 1
+	for i in range(count, 16):
+		_ao_buffer[i] = Vector4(0.0, -1.0, 0.0, 0.0)
+	_ao_active_count = count
+	return _ao_buffer
+
+
+func get_ball_ao_active_count() -> int:
+	return _ao_active_count
 
 
 func clear_drop_animations() -> void:
@@ -249,6 +296,14 @@ func apply_state(state: Dictionary, show_spin_arrow: bool = false, animate_drops
 			(_nodes[bid] as MeshInstance3D).visible = false
 
 	_update_spin_arrow(show_spin_arrow and cue_active, cue_pos, cue_omega)
+
+
+func set_cue_ball_preview_transform(pos: Vector3, visible_now: bool = true) -> void:
+	if not _nodes.has(0):
+		return
+	var mi: MeshInstance3D = _nodes[0]
+	mi.position = pos
+	mi.visible = visible_now
 
 
 func get_ball_position(ball_id: int) -> Vector3:

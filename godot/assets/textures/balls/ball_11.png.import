@@ -3,20 +3,22 @@
 importer="texture"
 type="CompressedTexture2D"
 uid="uid://bwi2fst8lsagq"
-path="res://.godot/imported/ball_11.png-05e5265a02bc589d8a432df8876cc093.ctex"
+path.bptc="res://.godot/imported/ball_11.png-05e5265a02bc589d8a432df8876cc093.bptc.ctex"
+path.astc="res://.godot/imported/ball_11.png-05e5265a02bc589d8a432df8876cc093.astc.ctex"
 metadata={
-"vram_texture": false
+"imported_formats": ["s3tc_bptc", "etc2_astc"],
+"vram_texture": true
 }
 
 [deps]
 
 source_file="res://assets/textures/balls/ball_11.png"
-dest_files=["res://.godot/imported/ball_11.png-05e5265a02bc589d8a432df8876cc093.ctex"]
+dest_files=["res://.godot/imported/ball_11.png-05e5265a02bc589d8a432df8876cc093.bptc.ctex", "res://.godot/imported/ball_11.png-05e5265a02bc589d8a432df8876cc093.astc.ctex"]
 
 [params]
 
-compress/mode=0
-compress/high_quality=false
+compress/mode=2
+compress/high_quality=true
 compress/lossy_quality=0.7
 compress/uastc_level=0
 compress/rdo_quality_loss=0.0

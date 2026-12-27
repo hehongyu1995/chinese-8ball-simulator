@@ -108,6 +108,12 @@ func compute_cue_clearance(state: Dictionary, shot_input: Dictionary) -> Diction
 	return _parse_dict(_engine.call(&"compute_cue_clearance_json", JSON.stringify(state), JSON.stringify(shot_input)))
 
 
+func install_crash_logger(log_path: String) -> bool:
+	if _engine == null or not _engine.has_method(&"install_crash_logger"):
+		return false
+	return bool(_engine.call(&"install_crash_logger", log_path))
+
+
 func get_ball_radius() -> float:
 	return float(geometry.get("ball_radius", 0.028575))
 

@@ -1,9 +1,16 @@
 build/
 godot/.godot/
+godot/android/
+godot/addons/godotopenxrvendors/
 godot/bin/*.dylib
 godot/bin/*.so
 godot/bin/*.dll
+tools/__pycache__/
+*.pyc
 .DS_Store
 .env
 .env.*
+dist/
+*.apk
+*.aab
 

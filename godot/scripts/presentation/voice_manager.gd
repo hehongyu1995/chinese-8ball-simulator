@@ -33,6 +33,21 @@ const EXPECTED_FILES: Array[String] = [
 	"pot_4.ogg",
 	"pot_5.ogg",
 	"pot_6.ogg",
+	# Contextual pot reactions aligned with ShotCalloutClassifier (14)
+	"pot_jaw_kiss_1.ogg",
+	"pot_jaw_kiss_2.ogg",
+	"pot_jaw_kiss_3.ogg",
+	"pot_jaw_rattle_1.ogg",
+	"pot_jaw_rattle_2.ogg",
+	"pot_jaw_rattle_3.ogg",
+	"pot_bank_1.ogg",
+	"pot_bank_2.ogg",
+	"pot_combo_1.ogg",
+	"pot_combo_2.ogg",
+	"pot_break_1.ogg",
+	"pot_break_2.ogg",
+	"pot_hot_1.ogg",
+	"pot_hot_2.ogg",
 	# Great shot (5)
 	"great_1.ogg",
 	"great_2.ogg",
@@ -56,21 +71,63 @@ const EXPECTED_FILES: Array[String] = [
 	"idle_3.ogg",
 	"idle_4.ogg",
 	"idle_5.ogg",
+	# Tournament Announcer Shot Callouts & Hot-Hand Milestones (13)
+	"callout_clean_swish.ogg",
+	"callout_jaw_kiss.ogg",
+	"callout_jaw_rattle.ogg",
+	"callout_bank.ogg",
+	"callout_multi_bank.ogg",
+	"callout_combo.ogg",
+	"callout_carom.ogg",
+	"callout_masse.ogg",
+	"callout_break_pot.ogg",
+	"callout_double.ogg",
+	"callout_triple.ogg",
+	"callout_on_fire.ogg",
+	"callout_unstoppable.ogg",
+	# PVE Match Mode Coach Reactions (12)
+	"pve_start_easy.ogg",
+	"pve_start_medium.ogg",
+	"pve_start_hard.ogg",
+	"pve_ai_turn_1.ogg",
+	"pve_ai_turn_2.ogg",
+	"pve_ai_pot_1.ogg",
+	"pve_ai_pot_2.ogg",
+	"pve_ai_miss_1.ogg",
+	"pve_ai_miss_2.ogg",
+	"pve_player_foul_1.ogg",
+	"pve_win_player.ogg",
+	"pve_win_ai.ogg",
 ]
 
 const POT_POOL: Array[String] = ["pot_1", "pot_2", "pot_3", "pot_4", "pot_5", "pot_6"]
+const POT_CLEAN_POOL: Array[String] = ["pot_1", "pot_2", "pot_3", "pot_4", "pot_5", "pot_6"]
+const POT_GENERIC_POOL: Array[String] = ["pot_2", "pot_4", "pot_5"]
+const POT_JAW_KISS_POOL: Array[String] = ["pot_jaw_kiss_1", "pot_jaw_kiss_2", "pot_jaw_kiss_3"]
+const POT_JAW_RATTLE_POOL: Array[String] = ["pot_jaw_rattle_1", "pot_jaw_rattle_2", "pot_jaw_rattle_3"]
+const POT_BANK_POOL: Array[String] = ["pot_bank_1", "pot_bank_2"]
+const POT_COMBO_POOL: Array[String] = ["pot_combo_1", "pot_combo_2"]
+const POT_BREAK_POOL: Array[String] = ["pot_break_1", "pot_break_2"]
+const POT_HOT_POOL: Array[String] = ["pot_hot_1", "pot_hot_2"]
 const GREAT_POOL: Array[String] = ["great_1", "great_2", "great_3", "great_4", "great_5"]
 const SCRATCH_POOL: Array[String] = ["scratch_1", "scratch_2", "scratch_3", "scratch_4"]
 const MISS_JAW_POOL: Array[String] = ["miss_1", "miss_2", "miss_4"]
 const MISS_WHIFF_POOL: Array[String] = ["miss_3", "miss_5"]
 const MISS_GENERIC_POOL: Array[String] = ["miss_1", "miss_3", "miss_4", "miss_5"]
 const IDLE_POOL: Array[String] = ["idle_1", "idle_2", "idle_3", "idle_4", "idle_5"]
+const PVE_AI_TURN_POOL: Array[String] = ["pve_ai_turn_1", "pve_ai_turn_2"]
+const PVE_AI_POT_POOL: Array[String] = ["pve_ai_pot_1", "pve_ai_pot_2"]
+const PVE_AI_MISS_POOL: Array[String] = ["pve_ai_miss_1", "pve_ai_miss_2"]
+const PVE_PLAYER_FOUL_POOL: Array[String] = ["pve_player_foul_1"]
 
 const INTERRUPT_FADE_SEC := 0.045
+const QUEUE_GAP_SEC := 0.16
+const MAX_VOICE_QUEUE := 5
 const SILENT_DB := -60.0
 
 var loaded_sample_count: int = 0
 var last_played_id: String = ""
+var last_queued_sequence: Array[String] = []
 
 var _audio_available: bool = true
 var _voice_enabled: bool = true
@@ -87,6 +144,8 @@ var _fade_elapsed: float = 0.0
 var _fade_duration: float = 0.14
 var _fade_start_db: float = 0.0
 var _pending_clip_id: String = ""
+var _voice_queue: Array[String] = []
+var _queue_gap_timer: float = 0.0
 
 
 func _ready() -> void:
@@ -108,21 +167,41 @@ func _ready() -> void:
 
 
 func _process(delta: float) -> void:
-	if not _audio_available or _player == null or not _fading_out:
+	if not _audio_available or _player == null:
 		return
 
-	_fade_elapsed += delta
-	var frac := clampf(_fade_elapsed / maxf(0.001, _fade_duration), 0.0, 1.0)
-	_player.volume_db = lerpf(_fade_start_db, SILENT_DB, frac)
+	if _fading_out:
+		_fade_elapsed += delta
+		var frac := clampf(_fade_elapsed / maxf(0.001, _fade_duration), 0.0, 1.0)
+		_player.volume_db = lerpf(_fade_start_db, SILENT_DB, frac)
 
-	if frac >= 1.0:
-		_fading_out = false
-		_player.stop()
-		_player.volume_db = 0.0
-		var next_id := _pending_clip_id
-		_pending_clip_id = ""
-		if not next_id.is_empty() and _voice_enabled and _voice_volume > 0.001:
-			_start_player(next_id)
+		if frac >= 1.0:
+			_fading_out = false
+			_player.stop()
+			_player.volume_db = 0.0
+			var next_id := _pending_clip_id
+			_pending_clip_id = ""
+			if not next_id.is_empty() and _voice_enabled and _voice_volume > 0.001:
+				_start_player(next_id)
+		return
+
+	# Sequential FIFO voice queue: announcer shot callout finishes cleanly (+0.16s pause),
+	# then the next queued callout or coach celebration plays automatically without overlap!
+	if not _voice_queue.is_empty() and not _player.playing and _pending_clip_id.is_empty():
+		if _queue_gap_timer > 0.0:
+			_queue_gap_timer = maxf(0.0, _queue_gap_timer - delta)
+			return
+		if _voice_enabled and _voice_volume > 0.001:
+			var next_q: String = _voice_queue.pop_front()
+			last_played_id = next_q
+			_start_player(next_q)
+			if not _voice_queue.is_empty():
+				_queue_gap_timer = QUEUE_GAP_SEC
+		else:
+			_voice_queue.clear()
+			_queue_gap_timer = 0.0
+	elif _player.playing and not _voice_queue.is_empty():
+		_queue_gap_timer = QUEUE_GAP_SEC
 
 
 func get_loaded_sample_count() -> int:
@@ -157,13 +236,23 @@ func get_voice_settings() -> Dictionary:
 func is_speaking() -> bool:
 	if not _audio_available or _player == null:
 		return false
-	if _fading_out and _pending_clip_id.is_empty():
+	if _fading_out and _pending_clip_id.is_empty() and _voice_queue.is_empty():
 		return false
-	return _player.playing or not _pending_clip_id.is_empty()
+	return _player.playing or not _pending_clip_id.is_empty() or not _voice_queue.is_empty() or _queue_gap_timer > 0.0
+
+
+func get_queue_size() -> int:
+	return _voice_queue.size()
+
+
+func reset_queued_sequence() -> void:
+	last_queued_sequence.clear()
 
 
 func stop_voice(fade_sec: float = 0.14) -> void:
 	_pending_clip_id = ""
+	_voice_queue.clear()
+	_queue_gap_timer = 0.0
 	if not _audio_available or _player == null:
 		_fading_out = false
 		return
@@ -186,6 +275,54 @@ func play_stage_briefing(stage_id: String) -> bool:
 	if stage_id.is_empty():
 		return false
 	return _play_clip_id("stage_" + stage_id)
+
+
+func enqueue_callout(clip_id: String) -> bool:
+	if clip_id.is_empty() or not _voice_enabled or _voice_volume <= 0.001:
+		return false
+	if not _clips.has(clip_id):
+		return false
+	return _enqueue_clip_id(clip_id)
+
+
+static func get_pot_pool_for_category(category: String) -> Array[String]:
+	match category:
+		"clean":
+			return POT_CLEAN_POOL
+		"jaw_kiss":
+			return POT_JAW_KISS_POOL
+		"jaw_rattle":
+			return POT_JAW_RATTLE_POOL
+		"bank":
+			return POT_BANK_POOL
+		"combo":
+			return POT_COMBO_POOL
+		"break_pot":
+			return POT_BREAK_POOL
+		"hot":
+			return POT_HOT_POOL
+		"great":
+			return GREAT_POOL
+		_:
+			return POT_GENERIC_POOL
+
+
+func queue_pot_for_category(category: String) -> bool:
+	var pool_key := "great" if category == "great" else ("pot_" + category)
+	return _queue_from_pool(pool_key, get_pot_pool_for_category(category))
+
+
+func play_pot_for_category(category: String) -> bool:
+	var pool_key := "great" if category == "great" else ("pot_" + category)
+	return _play_from_pool(pool_key, get_pot_pool_for_category(category))
+
+
+func queue_pot() -> bool:
+	return _queue_from_pool("pot", POT_POOL)
+
+
+func queue_great() -> bool:
+	return _queue_from_pool("great", GREAT_POOL)
 
 
 func play_pot() -> bool:
@@ -215,6 +352,37 @@ func play_idle_nudge() -> bool:
 	return _play_from_pool("idle", IDLE_POOL)
 
 
+func play_pve_start(difficulty: String) -> bool:
+	var diff := difficulty.to_lower()
+	if diff != "easy" and diff != "medium" and diff != "hard":
+		diff = "medium"
+	return _play_clip_id("pve_start_" + diff)
+
+
+func play_pve_ai_turn() -> bool:
+	return _play_from_pool("pve_ai_turn", PVE_AI_TURN_POOL)
+
+
+func queue_pve_ai_turn() -> bool:
+	return _queue_from_pool("pve_ai_turn", PVE_AI_TURN_POOL)
+
+
+func queue_pve_ai_pot() -> bool:
+	return _queue_from_pool("pve_ai_pot", PVE_AI_POT_POOL)
+
+
+func play_pve_ai_miss() -> bool:
+	return _play_from_pool("pve_ai_miss", PVE_AI_MISS_POOL)
+
+
+func play_pve_player_foul() -> bool:
+	return _play_from_pool("pve_player_foul", PVE_PLAYER_FOUL_POOL)
+
+
+func play_pve_result(player_won: bool) -> bool:
+	return _play_clip_id("pve_win_player" if player_won else "pve_win_ai")
+
+
 func _play_from_pool(pool_key: String, pool: Array[String]) -> bool:
 	if not _voice_enabled or _voice_volume <= 0.001:
 		return false
@@ -227,13 +395,59 @@ func _play_from_pool(pool_key: String, pool: Array[String]) -> bool:
 	return ok
 
 
+func _queue_from_pool(pool_key: String, pool: Array[String]) -> bool:
+	if not _voice_enabled or _voice_volume <= 0.001:
+		return false
+	var chosen := _pick_clip_id(pool_key, pool)
+	if chosen.is_empty():
+		return false
+	var ok := _enqueue_clip_id(chosen)
+	if ok:
+		_last_pool_clip[pool_key] = chosen
+	return ok
+
+
+func _enqueue_clip_id(clip_id: String) -> bool:
+	if not _voice_enabled or _voice_volume <= 0.001:
+		return false
+	if not _clips.has(clip_id):
+		return false
+	# Avoid back-to-back duplicate queueing of the same announcer callout.
+	if not _voice_queue.is_empty() and _voice_queue[_voice_queue.size() - 1] == clip_id:
+		return true
+	if _voice_queue.size() >= MAX_VOICE_QUEUE:
+		return false
+
+	last_queued_sequence.append(clip_id)
+
+	if not _audio_available or _player == null:
+		last_played_id = clip_id
+		return true
+
+	var busy := _player.playing or _fading_out or not _pending_clip_id.is_empty() or not _voice_queue.is_empty()
+	if busy:
+		_voice_queue.append(clip_id)
+		_queue_gap_timer = QUEUE_GAP_SEC
+		return true
+
+	last_played_id = clip_id
+	_pending_clip_id = ""
+	_fading_out = false
+	_queue_gap_timer = 0.0
+	_start_player(clip_id)
+	return true
+
+
 func _play_clip_id(clip_id: String) -> bool:
 	if not _voice_enabled or _voice_volume <= 0.001:
 		return false
 	if not _clips.has(clip_id):
 		return false
 
+	_voice_queue.clear()
+	_queue_gap_timer = 0.0
 	last_played_id = clip_id
+	last_queued_sequence.append(clip_id)
 
 	if not _audio_available or _player == null:
 		return true
@@ -266,7 +480,9 @@ func _start_player(clip_id: String) -> void:
 	_player.stream = stream
 	_player.volume_db = 0.0
 	_player.pitch_scale = 1.0
+	CrashDiag.mark("VOICE_START", clip_id)
 	_player.play()
+	CrashDiag.mark("VOICE_STARTED", clip_id)
 
 
 func _pick_clip_id(pool_key: String, pool: Array[String]) -> String:

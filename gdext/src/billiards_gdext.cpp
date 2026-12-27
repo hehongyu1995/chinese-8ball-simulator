@@ -9,6 +9,7 @@
 #include "billiards/json_codec.hpp"
 #include "billiards/simulator.hpp"
 #include "billiards/table_geometry.hpp"
+#include "android_crash_logger.hpp"
 
 namespace {
 
@@ -319,6 +320,10 @@ struct BilliardsEngineInstance {
         }
         return billiards::to_json(billiards::compute_cue_clearance(sim.geometry(), state, sim.config(), input));
     }
+
+    bool install_crash_logger(const std::string& log_path) const {
+        return billiards_diag::install_native_crash_logger(log_path);
+    }
 };
 
 BilliardsEngineInstance* as_engine(GDExtensionClassInstancePtr p_instance) {
@@ -549,6 +554,24 @@ void ptr_compute_cue_clearance_json(void*, GDExtensionClassInstancePtr p_inst, c
     }
 }
 
+// 12. install_crash_logger(log_path: String) -> bool
+void call_install_crash_logger(void*, GDExtensionClassInstancePtr p_inst, const GDExtensionConstVariantPtr* args, GDExtensionInt argc, GDExtensionVariantPtr r_ret, GDExtensionCallError* r_err) {
+    CHECK_INSTANCE(p_inst, r_err);
+    if (!check_arg_count(argc, 1, r_err)) return;
+    std::string log_path;
+    if (!get_variant_string(args[0], log_path)) {
+        set_call_error(r_err, GDEXTENSION_CALL_ERROR_INVALID_ARGUMENT, 0, GDEXTENSION_VARIANT_TYPE_STRING);
+        return;
+    }
+    set_variant_bool(r_ret, eng->install_crash_logger(log_path));
+    set_call_ok(r_err);
+}
+void ptr_install_crash_logger(void*, GDExtensionClassInstancePtr p_inst, const GDExtensionConstTypePtr* args, GDExtensionTypePtr r_ret) {
+    if (auto* eng = as_engine(p_inst)) {
+        *static_cast<uint8_t*>(r_ret) = eng->install_crash_logger(read_gd_string(args[0])) ? 1 : 0;
+    }
+}
+
 // ---------------------------------------------------------------------------
 // PropertyInfo & Method registration RAII helpers
 // ---------------------------------------------------------------------------
@@ -721,6 +744,9 @@ void initialize_level(void* /*p_userdata*/, GDExtensionInitializationLevel p_lev
                         {GDEXTENSION_VARIANT_TYPE_STRING, "state_json"},
                         {GDEXTENSION_VARIANT_TYPE_STRING, "shot_json"},
                     });
+    register_method("install_crash_logger", &call_install_crash_logger, &ptr_install_crash_logger, true,
+                    GDEXTENSION_VARIANT_TYPE_BOOL,
+                    {{GDEXTENSION_VARIANT_TYPE_STRING, "log_path"}});
 }
 
 void deinitialize_level(void* /*p_userdata*/, GDExtensionInitializationLevel p_level) {

@@ -518,14 +518,4 @@ func _add_vert(mesh: ImmediateMesh, pos: Vector3, uv: Vector2, uv2: Vector2, col
 
 
 func _create_cjk_font() -> Font:
-	var sys := SystemFont.new()
-	sys.font_names = PackedStringArray([
-		"Hiragino Sans GB",
-		"Heiti SC",
-		"STHeiti",
-		"PingFang SC",
-		"Noto Sans CJK SC",
-		"Microsoft YaHei",
-		"Helvetica Neue",
-	])
-	return sys
+	return UiFont.get_font()

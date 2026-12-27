@@ -15,34 +15,42 @@ Build a high-realism **Chinese 8-Ball (中式八球)** simulator in **Godot 4.7.
 ## 2. Layered System Architecture
 
 ```text
-┌──────────────────────────────────────────────────────────────────────┐
-│ Layer 4: Presentation & Input (godot/scripts/presentation, shaders/) │
-│   - Procedural 3D TableBuilder (consumes C++ table geometry JSON)    │
-│   - BallView (16 balls, procedural textures, real-time spin sync)    │
-│   - CueView (elevation, tip offset visual, pullback animation)       │
-│   - CameraRig (Aim / Top-Down / Orbit) & Mouse+Keyboard Controller   │
-│   - HUD (Strike pad, power gauge, elevation, slow-mo, shot info)     │
-│   - AimAssistOverlay (Ghost ball, 90° tangent, physics preview path) │
-├──────────────────────────────────────────────────────────────────────┤
-│ Layer 3: Rules & Training (godot/scripts/rules, scripts/training)    │
-│   - ModeController interface: FreePlayMode (M1), Chinese8Ball (M2)   │
-│   - ShotHistory (undo/reset to exact pre-shot state)                 │
-│   - ReplayController (0.1x–2.0x playback speed, replay last shot)    │
-│   - BallInHandController (free ball placement on table)              │
-├──────────────────────────────────────────────────────────────────────┤
-│ Layer 2: Native Bridge (gdext/)                                      │
-│   - Thin C++ GDExtension compiled directly against Godot 4.7.2's     │
-│     `gdextension_interface.h` (zero external deps, builds in <1s)    │
-│   - Exposes `BilliardsEngine` (inherits RefCounted)                  │
-├──────────────────────────────────────────────────────────────────────┤
-│ Layer 1: Pure C++20 Billiards Physics Core (core/)                   │
-│   - Double-precision math, Chinese 8-ball table geometry             │
-│   - Cue impact (squirt, spin, elevation), 3-phase cloth motion       │
-│   - Ball-ball collision (restitution + CIT/SIT throw)                │
-│   - Ball-cushion & rounded jaw collision (3D cushion height + spin)  │
-│   - 2000 Hz sub-stepped CCD simulator + trajectory sampler           │
-│   - Standalone unit & numerical physics test suite (`core/tests/`)   │
-└──────────────────────────────────────────────────────────────────────┘
+┌────────────────────────────────────────────────────────────────────────┐
+│ Layer 4: Presentation, Input, Audio, Haptics & Isolated VR             │
+│   Desktop / Mobile (godot/scripts/presentation, godot/shaders/)        │
+│   - TableBuilder, BallManager (16-ball contact AO), CueVisual          │
+│   - CameraRig (Aim / Top-Down / Orbit / Smart Broadcast follow)        │
+│   - InputRouter (DESKTOP / MOBILE mutex), MobileControls, HudController│
+│   - HapticsManager (Android linear motor), GraphicsManager             │
+│   - CoachAvatarController (42K tris, 23 bones, 12 anims w/ IK turns)   │
+│   - VfxManager & ShotCalloutHud (Hot-Hand fireball / blue plasma)      │
+│   - MusicManager (7 D-minor Lyria 4 tracks, 4-tier adaptive director)  │
+│   - VoiceManager (79 OGGs, 2-stage FIFO queue) & ProceduralAudio       │
+│   - MenuController, SettingsMenu, GlossaryModal, CrashReportModal      │
+│   Experimental Quest 2 VR (godot/scripts/vr/, feature: quest_vr)       │
+│   - VrSessionManager, VrCueController, VrWorldUi, VrHandTracker        │
+├────────────────────────────────────────────────────────────────────────┤
+│ Layer 3: Rules & Training (godot/scripts/rules, scripts/training)      │
+│   - GameMode interface: FreePlayMode, ChallengeMode (15 stages),       │
+│     MatchMode (CBSA PVE rules)                                         │
+│   - AiPlayer (Easy / Medium / Hard search via C++ SimBridge preview)   │
+│   - ShotEvaluator (stateless ShotSummary analyzer)                     │
+│   - ShotCalloutClassifier (9 pot modes + scratch), BilliardGlossary    │
+│   - ChallengeCatalog, ProgressStore                                    │
+│   - AimAssist, SandTableOverlay, ShotHistory, ReplayController         │
+├────────────────────────────────────────────────────────────────────────┤
+│ Layer 2: Native Bridge & Core Services (gdext/, godot/scripts/core/)   │
+│   - Thin C++ GDExtension over Godot 4.7.2 `gdextension_interface.h`    │
+│   - android_crash_logger.hpp (Android native signal crash logger)      │
+│   - SimBridge, GraphicsSettings, CrashDiag, UiFont (NotoSansSC OFL)    │
+├────────────────────────────────────────────────────────────────────────┤
+│ Layer 1: Pure C++20 Billiards Physics Core (core/)                     │
+│   - Double-precision math, Chinese 8-ball table geometry               │
+│   - Cue impact (squirt, spin, elevation), 3-phase cloth motion         │
+│   - Ball-ball collision (restitution + CIT/SIT throw)                  │
+│   - Ball-cushion & rounded jaw collision (3D cushion height + spin)    │
+│   - Sub-stepped CCD simulator + trajectory sampler + unit test suite   │
+└────────────────────────────────────────────────────────────────────────┘
 ```
 
 ---
@@ -52,20 +60,30 @@ Build a high-realism **Chinese 8-Ball (中式八球)** simulator in **Godot 4.7.
 ```text
 .
 ├── Makefile
+├── AGENTS.md
 ├── README.md
 ├── docs/
 │   ├── ARCHITECTURE.md
 │   └── PHYSICS_SPEC.md
+├── tools/
+│   ├── bake_textures.mm               # CoreGraphics 30x 1024x512 PBR textures
+│   ├── bake_android_icon.mm           # CoreGraphics Android launcher icon
+│   ├── bake_coach_billiard_anims.py   # Blender 5.x: bakes 5 billiard anims (12 total) onto coach_avatar.glb
+│   ├── build_android_apk.sh           # Builds arm64 .so & exports Android APK
+│   ├── generate_voices.py             # Coach, contextual pot & PVE voice generator (Ark Seed Audio)
+│   ├── generate_callout_voices.py     # 13 announcer callout voices (Ark Seed Audio)
+│   ├── generate_lounge_bgm.py         # 4 lounge D-minor tracks (Lyria 4)
+│   └── generate_dynamic_bgm.py        # 3 adaptive hot D-minor loops (Lyria 4)
 ├── core/
 │   ├── include/billiards/
-│   │   ├── math.hpp              # Vec2, Vec3, Quat (double precision)
-│   │   ├── types.hpp             # TableSpec, PhysicsConfig, BallState, ShotInput, ShotEvent, ShotRecord
-│   │   ├── table_geometry.hpp    # Exact 9ft Chinese 8-ball segments, jaw arcs, pockets, spots
-│   │   ├── cue_impact.hpp        # Tip offset, elevation, squirt, linear/angular impulse
-│   │   ├── motion.hpp            # Sliding / rolling / spinning / pocketed cloth motion
-│   │   ├── collision.hpp         # Ball-ball (CIT/SIT) and ball-cushion/jaw (3D spin rebound)
-│   │   ├── simulator.hpp         # Sub-stepped CCD solver, ShotRecord sampling, fast preview
-│   │   └── json_codec.hpp        # Zero-dependency JSON serializer/deserializer
+│   │   ├── math.hpp                   # Vec2, Vec3, Quat (double precision)
+│   │   ├── types.hpp                  # TableSpec, PhysicsConfig, BallState, ShotInput, ShotEvent, ShotRecord
+│   │   ├── table_geometry.hpp         # Exact 9ft Chinese 8-ball segments, jaw arcs, pockets, spots
+│   │   ├── cue_impact.hpp             # Tip offset, elevation, squirt, linear/angular impulse
+│   │   ├── motion.hpp                 # Sliding / rolling / spinning / pocketed cloth motion
+│   │   ├── collision.hpp              # Ball-ball (CIT/SIT) and ball-cushion/jaw (3D spin rebound)
+│   │   ├── simulator.hpp              # Sub-stepped CCD solver, ShotRecord sampling, fast preview
+│   │   └── json_codec.hpp             # Zero-dependency JSON serializer/deserializer
 │   ├── src/
 │   │   ├── table_geometry.cpp
 │   │   ├── cue_impact.cpp
@@ -74,39 +92,81 @@ Build a high-realism **Chinese 8-Ball (中式八球)** simulator in **Godot 4.7.
 │   │   ├── simulator.cpp
 │   │   └── json_codec.cpp
 │   └── tests/
-│       └── test_physics.cpp      # Automated physics & geometry verification suite
+│       └── test_physics.cpp           # Automated physics & geometry verification suite
 ├── gdext/
 │   ├── include/
-│   │   └── gdextension_interface.h   # Dumped from local Godot 4.7.2
+│   │   └── gdextension_interface.h    # Dumped from local Godot 4.7.2
 │   └── src/
-│       └── billiards_gdext.cpp       # Thin GDExtension wrapper registering `BilliardsEngine`
+│       ├── android_crash_logger.hpp   # Native Android signal crash logger
+│       └── billiards_gdext.cpp        # Thin GDExtension wrapper registering `BilliardsEngine`
 └── godot/
     ├── project.godot
+    ├── export_presets.cfg             # [preset.0] Android phone (1.1.3) | [preset.1] Android Quest VR (1.0.0-vr)
+    ├── openxr_action_map.tres         # Quest 2 OpenXR action bindings (isolated)
+    ├── assets/                        # Audio (79 voice + 7 music OGGs), NotoSansSC font, 3D coach, PBR textures
     ├── bin/
     │   ├── billiards.gdextension
-    │   └── libbilliards_gdext.macos.arm64.dylib
+    │   ├── libbilliards_gdext.macos.arm64.dylib
+    │   └── libbilliards_gdext.android.arm64.so
     ├── scenes/
     │   └── main.tscn
     ├── shaders/
+    │   ├── aim_ribbon.gdshader
+    │   ├── ball_pbr.gdshader          # Includes Hot-Hand fireball / blue plasma states
     │   ├── cloth.gdshader
-    │   └── ball_pbr.gdshader
+    │   ├── ghost_ball.gdshader
+    │   ├── pocket_net.gdshader
+    │   └── target_zone.gdshader
+    ├── tests/
+    │   └── smoke_test.gd              # 24 automated end-to-end smoke test sections
     └── scripts/
         ├── core/
-        │   └── sim_bridge.gd         # Typed GDScript facade over BilliardsEngine
+        │   ├── sim_bridge.gd          # Typed GDScript facade over BilliardsEngine
+        │   ├── graphics_settings.gd   # Quality presets + non-quality audio/haptics prefs
+        │   ├── crash_diag.gd          # Cross-platform crash diagnostics & log persistence
+        │   └── ui_font.gd             # Built-in SIL OFL NotoSansSC-Medium.otf loader (Zero-Tofu)
         ├── rules/
-        │   ├── game_mode.gd          # Base mode interface
-        │   └── free_play_mode.gd     # M1 free-play & rack presets
+        │   ├── game_mode.gd           # Base capability-driven mode interface
+        │   ├── free_play_mode.gd      # Free-play & rack presets
+        │   ├── challenge_catalog.gd   # 15-stage curriculum definitions
+        │   ├── challenge_mode.gd      # Challenge Academy controller
+        │   ├── match_mode.gd          # Full CBSA Chinese 8-Ball PVE rules
+        │   ├── ai_player.gd           # 3-tier AI opponent (Easy / Medium / Hard)
+        │   ├── shot_evaluator.gd      # Stateless physics event analyzer
+        │   ├── shot_callout_classifier.gd # Horizon-style pot classification (9 modes + scratch)
+        │   ├── billiard_glossary.gd   # 21-term Chinese 8-Ball jargon & physics glossary
+        │   └── progress_store.gd      # Persistent challenge star ratings & stats
         ├── training/
-        │   ├── shot_history.gd       # Pre-shot stack for instant undo/reset
-        │   ├── replay_controller.gd  # Playback clock, slow-mo speed, replay
-        │   └── aim_assist.gd         # 3D ImmediateMesh overlay (aim, ghost ball, tangent, preview)
-        └── presentation/
-            ├── main.gd               # Root orchestrator connecting input, sim, replay, visuals
-            ├── table_builder.gd      # Procedural 3D table matching C++ geometry JSON
-            ├── ball_manager.gd       # 16 3D ball meshes + procedural numbered/striped textures
-            ├── cue_visual.gd         # 3D cue stick positioned by aim, elevation, tip offset, charge
-            ├── camera_rig.gd         # Aim / Top-Down / Orbit camera controller
-            └── hud_controller.gd     # Strike pad, power meter, controls help, telemetry
+        │   ├── shot_history.gd        # Pre-shot stack for instant undo/reset
+        │   ├── replay_controller.gd   # Playback clock, slow-mo speed, replay
+        │   ├── aim_assist.gd          # 3D ImmediateMesh overlay (aim, ghost ball, tangent, preview)
+        │   └── sand_table_overlay.gd  # 3D tactical overview rings & callout markers
+        ├── presentation/
+        │   ├── main.gd                # Root orchestrator connecting input, sim, replay, modes, visuals
+        │   ├── table_builder.gd       # Procedural 3D table matching C++ geometry JSON
+        │   ├── ball_manager.gd        # 16 3D ball meshes + PBR textures + contact AO
+        │   ├── cue_visual.gd          # 3D cue stick positioned by aim, elevation, tip offset, charge
+        │   ├── camera_rig.gd          # Aim / Top-Down / Orbit / smart broadcast camera
+        │   ├── input_router.gd        # Mutual-exclusive DESKTOP / MOBILE input abstraction
+        │   ├── mobile_controls.gd     # Touch aiming, vernier wheel, pull-back gauge, ball-in-hand drag
+        │   ├── haptics_manager.gd     # Android linear motor haptics (vernier, impulses, bow tension, roll)
+        │   ├── hud_controller.gd      # Desktop HUD, strike pad, power meter, telemetry
+        │   ├── menu_controller.gd     # Main menu & mode/stage selection UI
+        │   ├── settings_menu.gd       # Graphics, audio, dynamic OST & haptics settings
+        │   ├── glossary_modal.gd      # In-game glossary browser
+        │   ├── crash_report_modal.gd  # Diagnostic report viewer
+        │   ├── graphics_manager.gd    # Runtime quality, shadows & ReflectionProbe management
+        │   ├── coach_avatar_controller.gd # 3D coach avatar (42K tris, 23 bones, 12 anims w/ IK)
+        │   ├── vfx_manager.gd         # CPUParticles3D-only chalk, flame tongue & pocket VFX
+        │   ├── shot_callout_hud.gd    # Streak ribbons & Horizon-style shot callouts
+        │   ├── procedural_audio.gd    # Real CC0 SFX pools, cloth roll loop & 4 baked stingers
+        │   ├── voice_manager.gd       # 79 OGG voice clips with strict 2-stage FIFO queue
+        │   └── music_manager.gd       # 7 D-minor Lyria 4 tracks & 4-tier adaptive director
+        └── vr/                        # Strictly isolated experimental Quest 2 OpenXR layer
+            ├── vr_session_manager.gd  # 90Hz OpenXR lifecycle, foveation, comfort snap
+            ├── vr_cue_controller.gd   # Touch controller cue aiming, pullback & thumbstick yaw
+            ├── vr_world_ui.gd         # 1152x384 2Hz scoreboard, auto-flipping Quick Bar, floating menu
+            └── vr_hand_tracker.gd     # Optional OpenXR bare-hand MultiMesh renderer (disabled by default)
 ```
 
 ---
@@ -212,14 +272,18 @@ Requires only Apple `clang++` (C++20), `make`, and local `godot` 4.7.2:
   2. **Elevated Action Framing (`0.18s → rest`)**: camera smoothly elevates (`~1.35 m`) and pulls back on the shooter's side to frame the full table action, gently tracking the clamped weighted center of active cue + target balls so both object-ball potting and cue-ball position play remain clearly visible.
   3. **Settle beat (`0.55s` after rest)**: holds briefly so the player can read the final layout, then smoothly returns behind the cue ball (or stays in Top-Down / Orbit if chosen).
 
-### 6.4 Realistic Audio Architecture (`godot/assets/audio/` + `procedural_audio.gd`)
-- Uses mastered **real CC0 recorded billiard audio assets** (sliced & normalized `.wav` samples with multi-variant pools) combined with continuous velocity-driven cloth rolling sound:
-  - Multiple velocity-mapped real phenolic **ball-ball clack** variants (soft / medium / hard + subtle pitch & low-pass variation for authentic break scatter)
-  - Real **cue stick leather-tip strike** variants (soft touch to power break)
-  - Real damped **rubber cushion thump** & tight **pocket jaw** variants
-  - Real multi-stage **pocket drop / liner rattle** variants
-  - Continuous **velvet cloth rolling** loop modulated dynamically by total active ball kinetic speed on the table
-  - Subtle `AudioEffectReverb` on the SFX bus (short warm billiard-room early reflections) and stereo panning based on world X position (`[-L/2, +L/2]`) relative to camera!
+### 6.4 Realistic Audio, Voiceover & Adaptive Dynamic OST
+- **Mastered CC0 SFX (`procedural_audio.gd`)**:
+  - Multi-variant velocity-mapped real phenolic ball-ball clacks, leather-tip cue strikes, damped rubber cushion thumps, tight pocket jaw impacts, and multi-stage pocket drops/rattles.
+  - Continuous velocity-driven velvet cloth rolling loop (with Godot 4.7 Android safety guard: looping `AudioStreamWAV` sets `loop_end = frames - 2` to prevent Scudo guard-page SIGSEGV).
+  - Subtle `AudioEffectReverb` on the SFX bus, stereo panning from world X position, collision audio throttling, and 4 baked ignition/extinguish stingers for the Hot-Hand state.
+- **Voiceover (`voice_manager.gd` — 79 Chinese OGG Clips)**:
+  - Breakdown: **40** original coach lines + **14** single-source-of-truth contextual pot reactions (`clean` / `jaw_kiss` / `jaw_rattle` / `bank` / `combo` / `break` / `hot`) + **13** Seed Audio announcer callouts + **12** PVE match lines.
+  - Strict two-stage FIFO queue: announcer callout completes (`0.16s` gap) before coach follow-up speaks; never truncates or overlaps. Triggers `-7.5 dB` music ducking while active.
+- **Adaptive Original Soundtrack (`music_manager.gd` — 7 D-Minor `Lyria 4` Tracks)**:
+  - **4 slow lounge tracks** (`82–98 BPM`, `loop=false`, `-16.8 LUFS`, crossfaded rotation).
+  - **3 adaptive hot loops** (`112 / 120 / 130 BPM`, `loop=true`, `-16.0 / -15.6 / -15.0 LUFS`) driven by a 4-tier state director tied to shot streak / Hot-Hand tiers.
+  - Controlled by the independent `dynamic_hot_music` preference in `GraphicsSettings` (does not alter graphics `preset`).
 
 ---
 
@@ -237,16 +301,39 @@ To keep the C++20 physics engine (`core/`), GDExtension bridge (`gdext/`), and r
      - `ChallengeMode` + `ChallengeCatalog` + `ProgressStore`: 15-stage unlocked curriculum (4 Beginner + 4 Intermediate + 4 Advanced + 3 Legendary Chinese 8-Ball Highlights), Sand-Table 3D opening briefing with floating callouts (`SandTableOverlay`), interactive Coach Demo + Guided Practice markers, multi-shot run-out support, smart physics-based coach diagnostics, and persistent 1–3 star ratings.
      - Future drop-ins: `MatchMode` (CBSA rules + AI opponent) and `ArcadeMode` (combo/streak/time-attack) plug into the exact same `GameMode` interface.
 
+### 7.1 PVE AI MatchMode & 3D Coach IK (`MatchMode`, `AiPlayer`, `CoachAvatarController`)
+- `MatchMode` implements standard CBSA Chinese 8-Ball rules (break validity, open table → solids `1–7` / stripes `9–15`, fouls & ball-in-hand, black 8-ball endgame) strictly inside Layer 3.
+- `AiPlayer` provides 3 difficulty tiers (`easy`, `medium`, `hard`) searching candidate shots through C++ `SimBridge` preview calls.
+- `CoachAvatarController` drives a 42K-tri, 23-bone 3D avatar with **12 animations** (7 base + 5 billiard animations baked by `tools/bake_coach_billiard_anims.py`), sightline avoidance, and IK-aligned opponent turns.
+
+### 7.2 Mobile Input Routing & Android Linear Haptics (`InputRouter`, `MobileControls`, `HapticsManager`)
+- `InputRouter` strictly separates `DESKTOP` and `MOBILE` interaction pipelines so mobile controls never interfere with PC keyboard/mouse bindings or 4K `ui_scale`.
+- `MobileControls` handles safe-area layout, drag rough-aim, vernier fine-aim wheel, pull-back power gauge with horizontal cancel zone, tip-spin/elevation popups, and live ball-in-hand drag preview with off-screen rail clamping.
+- `HapticsManager` targets Android linear motors (`permissions/vibrate=true` in `[preset.0]`), synthesizing vernier gear ticks, 4-tier collision impulses, pull-bow tension ticks/hold, and rolling yield feedback, governed by non-quality settings `haptics_strength` and `haptics_roll_enabled`.
+
+### 7.3 Isolated Experimental Meta Quest 2 VR Layer (`godot/scripts/vr/`)
+- **Feature-Gate Isolation**: Entire VR subsystem lives under `godot/scripts/vr/` plus `godot/openxr_action_map.tres`, gated by `xr/openxr/enabled.quest_vr=true` in `godot/project.godot` so Desktop macOS and Android Phone builds remain 100% unaffected.
+- **Export Preset (`[preset.1]` `"Android Quest VR"`)**: Package `com.chinese8ball.simulator.vr` (`versionCode=1`, `versionName="1.0.0-vr"`, `custom_features="quest_vr"`), Gradle build using Godot 4.7 native Khronos OpenXR 1.1 Loader (`GodotVR/godot_openxr_vendors` `5.2.1-stable`). Output APK: `dist/Chinese8Ball-QuestVR-arm64.apk`.
+- **Verified Hardware Target**: Physical **Meta Quest 2** (Horizon OS v74, Android 12, Adreno 650) at **90 Hz**, `1.0x` native stereo resolution, `MSAA 4x`, and gentle Low Dynamic FFR (`foveation_level=1`, `foveation_dynamic=true`, `foveation_with_subsampled_images=false`).
+- **Components & UX**:
+  - `VrSessionManager`: 90Hz OpenXR lifecycle, foveation config, zero-nausea static-world comfort alignment, and discrete A/X Comfort Snap.
+  - `VrCueController`: Single Right / Single Left / Dual Touch controller support with thumbstick aiming, pullback shooting, and comfort yaw.
+  - `VrWorldUi`: Crisp `1152×384` spatial scoreboard (2Hz throttled), auto-flipping Quick Bar, and 3D Floating Menu.
+  - `VrHandTracker`: MultiMesh bare-hand skeleton renderer scaffold (currently disabled via `hand_tracking=false`).
+- **Repository Hygiene (2-Step Restore)**: `godot/android/` and `godot/addons/godotopenxrvendors/` are excluded in `.gitignore` to keep the repository lean. To build the Quest VR preset on a fresh checkout:
+  1. Extract Godot **4.7.2-stable** `android_source.zip` into `godot/android/build/`.
+  2. Install **`GodotVR/godot_openxr_vendors` `5.2.1-stable`** into `godot/addons/godotopenxrvendors/`.
+
+### 7.4 Typography, Diagnostics, Mobile Performance & Test Gate
+- **Zero-Tofu Typography (`UiFont`)**: All UI loads bundled SIL OFL `res://assets/fonts/NotoSansSC-Medium.otf`; Emoji are forbidden in UI strings.
+- **Diagnostics**: `CrashDiag` + `CrashReportModal` paired with native signal crash logging in `gdext/src/android_crash_logger.hpp`.
+- **Vulkan Mobile 60 FPS Guardrails**: 100% `CPUParticles3D` (zero `GPUParticles3D`), static table shadow culling, ETC2/BPTC texture compression, packed 16-ball contact AO, and clamped `TableReflectionProbe` (`box_projection=false`, `AMBIENT_DISABLED`, `intensity <= 0.50`) to eliminate green cloth bleed.
+- **Automated Regression Gate**: `godot/tests/smoke_test.gd` runs **24 sections** end-to-end (including Section 22 PVE/AI/Coach IK, Section 23 Android Linear Haptics, and Section 24 Quest 2 VR Crisp 90Hz & Zero-Nausea Comfort) and must finish with `0 failure(s)`.
+
 ## 8. Phased Roadmap
 
-- **M0 (Done)**: Toolchain check, `ARCHITECTURE.md`, `PHYSICS_SPEC.md`, GDExtension header capture.
-- **M1 (Done)**: Pure C++20 physics core (69 tests), Godot 4.7.2 GDExtension, Xingpai-style crafted 3D table & pockets, 20 CC0 real audio samples, 4K HiDPI UI, ergonomic controls & smart broadcast camera, 4K aiming ribbons, automatic 3D cue clearance & elevated physics.
-- **M2 (Current Target — Main Menu & 15-Stage Coach Challenge Academy)**:
-  - Decoupled capability-driven `GameMode` + `ShotEvaluator` + `ProgressStore`.
-  - Live 3D Main Menu (`AppMode.MENU`) choosing between **教学挑战 (15 关全解锁)** and **自由练球**.
-  - Sand-table tactical overview briefing with 3D rings + crisp 4K callout labels (`母球`/`目标球`/`障碍球`/`目标袋`/`走位区`).
-  - Interactive **教练带打 (Coach Demo → Guided Practice markers)** and **独立实战**, including 3 Legendary Chinese 8-Ball Highlights (swerve around obstacle, two-rail position kill, 2-shot closing run-out).
-- **M3 (Official Chinese 8-Ball Match & AI Opponent)**:
-  - Full CBSA Chinese 8-ball match mode + C++ lookahead AI opponent built cleanly on `GameMode` + `ShotEvaluator`.
-- **M4 (Arcade Modes & Visual/Room Polish)**:
-  - Trick-shot / streak arcade modes, rich billiard lounge environment, chalk & impact particle effects.
+- **M0–M1 (Done · `v1.0-pc-complete`, `b2ff348`)**: Pure C++20 physics core, Godot 4.7.2 GDExtension, procedural Xingpai-style 3D table, 30 baked PBR textures, 20 CC0 audio samples, 15-stage Coach Challenge Academy, 4K HiDPI UI, smart broadcast camera, and PC polish.
+- **M2 (Done · `v1.0.1 – v1.0.11`)**: Android `arm64-v8a` port (`InputRouter` + `MobileControls`), `CrashDiag` + native signal logger & WAV `loop_end` fix, Vulkan Mobile 60 FPS optimization, 3D Coach Avatar & `TableReflectionProbe` fix, built-in `NotoSansSC` Zero-Tofu font + 21-term `BilliardGlossary`, Horizon-style `ShotCalloutHud` + Hot-Hand fireball/blue plasma shaders, 7-track D-minor `Lyria 4` adaptive OST + 4 stingers, and 14 contextual coach pot lines.
+- **M3 (Done · `v1.1.0 – v1.1.3`)**: Full CBSA **PVE AI MatchMode** (`MatchMode`, 3-tier `AiPlayer`, 12 PVE lines, 12-anim IK Coach turns), **Android Linear Haptics** (`HapticsManager`), and polished mobile Ball-in-Hand drag/clamping. Latest phone APK: `dist/Chinese8Ball-arm64-1.1.3.apk` (`versionCode=16`, `72.6 MiB`).
+- **M4 (Experimental Done · `1.0.0-vr`)**: Isolated Meta Quest 2 OpenXR 90Hz VR port (`godot/scripts/vr/`), verified on hardware. Latest VR APK: `dist/Chinese8Ball-QuestVR-arm64.apk`.
+- **Next**: Git milestone commit/tag, Quest 2 VR polish (optional bare-hand tracking evaluation), 3D coach face/hot-hand reaction refinement, and Arcade streak/time-attack modes.

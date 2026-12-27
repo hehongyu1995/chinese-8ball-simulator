@@ -1,5 +1,5 @@
 shader_type spatial;
-render_mode blend_mix, depth_draw_opaque, cull_back, diffuse_burley, specular_schlick_ggx;
+render_mode blend_mix, depth_draw_opaque, cull_back, diffuse_lambert, specular_schlick_ggx;
 
 uniform vec3 cloth_base : source_color = vec3(0.165, 0.565, 0.225);
 uniform vec3 cloth_edge : source_color = vec3(0.115, 0.435, 0.165);
@@ -14,6 +14,7 @@ uniform sampler2D cloth_normal_tex : hint_normal, filter_linear_mipmap_anisotrop
 uniform float cloth_normal_depth : hint_range(0.0, 1.0) = 0.30;
 
 uniform vec4 ball_ao_positions[16];
+uniform int ball_ao_count = 16;
 uniform float ball_ao_radius = 0.028575;
 uniform float contact_ao_enabled = 1.0;
 
@@ -43,11 +44,12 @@ void vertex() {
 void fragment() {
 	vec2 xz = v_world_pos.xz;
 
-	// Worsted wool micro-weave & directional nap grain.
-	float fine_weave = value_noise(vec2(xz.x * 520.0, xz.y * 620.0));
-	float mid_nap = value_noise(vec2(xz.x * 26.0, xz.y * 54.0));
+	// Single normal-map fetch feeds NORMAL_MAP and subtle worsted wool micro-weave grain;
+	// only 1 lightweight value_noise() call handles broad organic cloth variation.
+	vec3 cloth_n_sample = texture(cloth_normal_tex, xz * 7.5).rgb;
+	float fine_weave = clamp(0.5 + (cloth_n_sample.g - 0.5) * 1.4 + (cloth_n_sample.b - 0.92) * 1.2, 0.0, 1.0);
 	float broad_var = value_noise(xz * 3.8);
-	float grain = (fine_weave - 0.5) * 0.055 + (mid_nap - 0.5) * 0.032 + (broad_var - 0.5) * 0.042;
+	float grain = (fine_weave - 0.5) * 0.055 + (broad_var - 0.5) * 0.048;
 
 	// Subtle overhead tournament glow grading toward cloth_edge near rails.
 	float center_glow = 1.0 - smoothstep(0.15, 1.48, length(xz * vec2(0.75, 1.25)));
@@ -61,7 +63,7 @@ void fragment() {
 	cloth *= mix(0.68, 1.0, rail_ao);
 
 	// Authentic subtle break-lane, head-spot & foot-spot chalk dust patina (2-4%).
-	float chalk_tex = value_noise(xz * 14.0) * 0.60 + value_noise(xz * 42.0) * 0.40;
+	float chalk_tex = clamp(broad_var * 0.65 + fine_weave * 0.35, 0.0, 1.0);
 	float lane_x = smoothstep(head_spot_x - 0.14, head_spot_x + 0.06, xz.x)
 	             * (1.0 - smoothstep(foot_spot_x - 0.05, foot_spot_x + 0.22, xz.x));
 	float lane_z = exp(-xz.y * xz.y * 42.0);
@@ -90,21 +92,21 @@ void fragment() {
 	cloth = mix(cloth, marking_color, mark);
 	cloth = mix(cloth, vec3(0.95, 0.96, 0.94), foot_ring * 0.55);
 
-	// Real-time analytical 16-ball contact ambient occlusion shadows.
+	// Real-time analytical contact AO: loops only over active visible balls with fast polynomial falloff.
 	float ao_accum = 0.0;
 	if (contact_ao_enabled > 0.5) {
-		float r2 = max(ball_ao_radius * ball_ao_radius, 0.00001);
-		for (int i = 0; i < 16; i++) {
+		float inv_r2 = 1.0 / max(ball_ao_radius * ball_ao_radius, 0.00001);
+		int count = clamp(ball_ao_count, 0, 16);
+		for (int i = 0; i < count; i++) {
 			vec4 bp = ball_ao_positions[i];
 			if (bp.w > 0.01) {
 				vec2 dvec = xz - bp.xz;
-				float d2 = dot(dvec, dvec);
-				if (d2 < r2 * 16.0) {
-					float h_fade = clamp(1.0 - max(0.0, bp.y - ball_ao_radius) / (ball_ao_radius * 2.5), 0.0, 1.0)
-					             * clamp((bp.y + 0.015) / (ball_ao_radius + 0.015), 0.0, 1.0);
-					float core = exp(-d2 / (0.42 * r2)) * 0.54;
-					float pen = exp(-d2 / (1.85 * r2)) * 0.22;
-					ao_accum = max(ao_accum, (core + pen) * h_fade * bp.w);
+				float d2n = dot(dvec, dvec) * inv_r2;
+				if (d2n < 6.25) {
+					float t_core = max(0.0, 1.0 - d2n * 0.48);
+					float t_pen = max(0.0, 1.0 - d2n * 0.16);
+					float ao = (t_core * t_core * 0.54 + t_pen * t_pen * 0.22) * bp.w;
+					ao_accum = max(ao_accum, ao);
 				}
 			}
 		}
@@ -113,11 +115,12 @@ void fragment() {
 
 	// Warm wool Fresnel velvety sheen on low-angle shots.
 	float ndv = clamp(dot(NORMAL, VIEW), 0.0, 1.0);
-	float fuzz = pow(max(1.0 - ndv, 0.0001), 3.0) * 0.16;
+	float om = 1.0 - ndv;
+	float fuzz = om * om * om * 0.16;
 	cloth += cloth_sheen * fuzz * (1.0 - clamp(ao_accum * 0.75, 0.0, 0.65));
 
 	ALBEDO = clamp(cloth, vec3(0.0), vec3(1.0));
-	NORMAL_MAP = texture(cloth_normal_tex, xz * 7.5).rgb;
+	NORMAL_MAP = cloth_n_sample;
 	NORMAL_MAP_DEPTH = cloth_normal_depth;
 	AO = 1.0 - clamp(ao_accum * 0.85, 0.0, 0.65);
 	ROUGHNESS = clamp(0.89 - 0.05 * center_glow + (fine_weave - 0.5) * 0.04, 0.80, 0.96);

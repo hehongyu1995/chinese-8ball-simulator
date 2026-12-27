@@ -322,6 +322,54 @@ func update_camera(cue_pos: Vector3, aim_yaw: float, delta: float, instant: bool
 	_apply_look_safe(dt, mode == Mode.TOP_DOWN)
 
 
+func update_ai_watch(coach_pos: Vector3, cue_pos: Vector3, aim_yaw: float, delta: float, instant: bool = false) -> void:
+	var dt := clampf(delta, 0.0001, 0.1)
+	if mode == Mode.TOP_DOWN:
+		_target_pos = Vector3(0.0, top_height, 0.001)
+		_target_look = Vector3(0.0, 0.0, 0.0)
+	elif mode == Mode.ORBIT:
+		var pitch_o := deg_to_rad(orbit_pitch_deg)
+		var h_o := cos(pitch_o) * orbit_distance
+		var v_o := sin(pitch_o) * orbit_distance
+		_target_pos = Vector3(cos(orbit_yaw) * h_o, v_o, sin(orbit_yaw) * h_o)
+		_target_look = Vector3(0.0, 0.03, 0.0)
+	else:
+		var fwd := Vector3(cos(aim_yaw), 0.0, sin(aim_yaw))
+		var right := Vector3(-sin(aim_yaw), 0.0, cos(aim_yaw))
+		var side_ref := coach_pos if coach_pos.length_squared() > 0.01 else cue_pos
+		var side_proj := right.dot(Vector3(side_ref.x, 0.0, side_ref.z))
+		if absf(side_proj) < 0.04:
+			side_proj = right.dot(Vector3(cue_pos.x, 0.0, cue_pos.z))
+		var side_sign := 1.0 if side_proj >= 0.0 else -1.0
+
+		var zoom_scale := clampf(aim_distance / 1.28, 0.72, 1.65)
+		var elev_adj := clampf((aim_pitch_deg - 17.0) * 0.018, -0.45, 1.15)
+		var base_offset := (-fwd * 1.75 + right * (1.15 * side_sign)) * zoom_scale
+		base_offset = base_offset.rotated(Vector3.UP, aim_yaw_offset)
+
+		_target_pos = Vector3(cue_pos.x, 0.0, cue_pos.z) + base_offset + Vector3(0.0, clampf(1.18 + elev_adj, 0.65, 2.35), 0.0)
+
+		var table_focus := cue_pos.lerp(Vector3(0.0, 0.04, 0.0), 0.35)
+		if coach_pos.length_squared() > 0.01 and coach_pos.distance_to(cue_pos) < 3.0:
+			var coach_upper := Vector3(coach_pos.x, 0.34, coach_pos.z)
+			_target_look = table_focus.lerp(coach_upper, 0.14)
+		else:
+			_target_look = table_focus
+
+	if instant or not _snapped:
+		_current_pos = _target_pos
+		_current_look = _target_look
+		_shot_up_blend = 1.0 if mode == Mode.TOP_DOWN else 0.0
+		_snapped = true
+	else:
+		var rate := 8.5 if mode != Mode.AIM else 4.8
+		var alpha := 1.0 - exp(-rate * dt)
+		_current_pos = _current_pos.lerp(_target_pos, alpha)
+		_current_look = _current_look.lerp(_target_look, alpha)
+
+	_apply_look_safe(dt, mode == Mode.TOP_DOWN)
+
+
 func _clamp_focus(pt: Vector3) -> Vector3:
 	return Vector3(clampf(pt.x, -0.62, 0.62), 0.03, clampf(pt.z, -0.26, 0.26))
 

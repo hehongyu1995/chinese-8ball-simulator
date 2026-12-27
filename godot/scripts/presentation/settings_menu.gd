@@ -6,6 +6,7 @@ extends CanvasLayer
 
 signal settings_changed()
 signal closed()
+signal next_music_requested()
 
 const TAB_TITLES: Array[String] = [
 	"显示与抗锯齿",
@@ -16,6 +17,7 @@ const TAB_TITLES: Array[String] = [
 
 var _ui_font: Font = null
 var _root: Control = null
+var _modal: PanelContainer = null
 var _settings: GraphicsSettings = null
 var _active_tab: int = 0
 var _updating_ui: bool = false
@@ -23,12 +25,14 @@ var _updating_ui: bool = false
 var _preset_buttons: Dictionary = {} # preset_key -> Button
 var _preset_status_lbl: Label = null
 var _tab_buttons: Array[Button] = []
+var _tab_scrolls: Array[ScrollContainer] = []
 var _tab_pages: Array[Control] = []
 
 # Segmented button groups: setting_key -> Array[{button: Button, value: Variant}]
 var _option_groups: Dictionary = {}
 # Audio sliders: setting_key -> {slider: HSlider, label: Label}
 var _slider_groups: Dictionary = {}
+var _music_track_lbl: Label = null
 
 
 func _init() -> void:
@@ -38,6 +42,10 @@ func _init() -> void:
 func _ready() -> void:
 	_ui_font = _create_cjk_font()
 	_build_ui()
+	var vp := get_viewport()
+	if vp != null:
+		vp.size_changed.connect(_update_responsive_layout)
+	_update_responsive_layout()
 	_root.visible = false
 
 
@@ -49,10 +57,22 @@ func get_active_tab() -> int:
 	return _active_tab
 
 
+func get_tab_content(idx: int) -> Control:
+	if idx < 0 or idx >= _tab_pages.size():
+		return null
+	return _tab_pages[idx]
+
+
+func set_current_music_track(title_text: String) -> void:
+	if _music_track_lbl != null:
+		_music_track_lbl.text = title_text
+
+
 func open(settings: GraphicsSettings) -> void:
 	_settings = settings
 	if _root == null:
 		return
+	_update_responsive_layout()
 	_root.visible = true
 	select_tab(_active_tab)
 	refresh_from_settings()
@@ -70,7 +90,11 @@ func close(save: bool = true) -> void:
 func select_tab(tab_idx: int) -> void:
 	_active_tab = clampi(tab_idx, 0, _tab_pages.size() - 1)
 	for i in range(_tab_pages.size()):
-		_tab_pages[i].visible = (i == _active_tab)
+		if i < _tab_scrolls.size():
+			_tab_scrolls[i].visible = (i == _active_tab)
+			_tab_pages[i].visible = true
+		else:
+			_tab_pages[i].visible = (i == _active_tab)
 		_style_tab_button(_tab_buttons[i], i == _active_tab)
 
 
@@ -165,6 +189,7 @@ func _build_ui() -> void:
 	_root.add_child(center)
 
 	var modal := PanelContainer.new()
+	_modal = modal
 	modal.name = "SettingsModal"
 	modal.custom_minimum_size = Vector2(980, 640)
 	modal.mouse_filter = Control.MOUSE_FILTER_STOP
@@ -189,7 +214,7 @@ func _build_ui() -> void:
 	hdr.add_theme_constant_override("separation", 10)
 	main_vbox.add_child(hdr)
 
-	var title := _make_label("⚙ 图形与系统设置", 22, Color(0.96, 0.98, 1.0))
+	var title := _make_label("◆ 图形与系统设置", 22, Color(0.96, 0.98, 1.0))
 	hdr.add_child(title)
 
 	var hdr_sp := Control.new()
@@ -264,6 +289,7 @@ func _build_ui() -> void:
 	pages_holder.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	body_panel.add_child(pages_holder)
 
+	_tab_scrolls.clear()
 	_tab_pages.clear()
 	_tab_pages.append(_build_display_tab(pages_holder))
 	_tab_pages.append(_build_lighting_tab(pages_holder))
@@ -403,6 +429,10 @@ func _build_materials_tab(parent: Control) -> Control:
 		["星牌翠绿", "green"],
 		["乔氏湖蓝", "blue"],
 	])
+	_add_option_row(box, "3D 陪练助教", "在球桌旁显示 3D 台球助教并同步互动动作与视线追踪", "show_coach_avatar", [
+		["关闭", false],
+		["开启", true],
+	])
 	return box
 
 
@@ -420,14 +450,68 @@ func _build_audio_tab(parent: Control) -> Control:
 		["球厅近场", "hall"],
 		["纯净干声", "dry"],
 	])
+	_add_option_row(box, "爵士背景音乐 BGM", "开启或关闭球厅爵士酒廊背景音乐自动轮播", "music_enabled", [
+		["开启", true],
+		["关闭", false],
+	])
+	_add_slider_row(box, "背景音乐音量", "独立调节爵士酒廊背景音乐音量（人声讲解时自动柔降）", "music_volume")
+	_add_option_row(box, "火热动态配乐", "连进升温与蓝焰无双时自动切入动感配乐，失误后平滑回归爵士", "dynamic_hot_music", [
+		["开启", true],
+		["关闭", false],
+	])
+	_add_music_track_row(box)
+	_add_option_row(box, "线性触感反馈", "安卓线性马达碰撞、微调齿轮与蓄力手感", "haptics_strength", [
+		["关闭", "off"],
+		["轻柔", "light"],
+		["标准", "medium"],
+		["强劲", "strong"],
+	])
+	_add_option_row(box, "滚球台呢微震", "高速滚球时叠加极轻低频滚布颗粒触感", "haptics_roll_enabled", [
+		["关闭", false],
+		["开启", true],
+	])
 	return box
 
 
+func _add_music_track_row(parent: VBoxContainer) -> void:
+	var row := HBoxContainer.new()
+	row.add_theme_constant_override("separation", 14)
+	row.custom_minimum_size = Vector2(0, 48)
+	parent.add_child(row)
+
+	var left := VBoxContainer.new()
+	left.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	left.alignment = BoxContainer.ALIGNMENT_CENTER
+	left.add_theme_constant_override("separation", 2)
+	row.add_child(left)
+
+	left.add_child(_make_label("当前播放曲目", 14, Color(0.95, 0.97, 1.0)))
+	_music_track_lbl = _make_label("丝绒夜幕 · 醇厚萨克斯 (Velvet Break - Late Night Sax)", 13, Color(0.98, 0.86, 0.56))
+	left.add_child(_music_track_lbl)
+
+	var skip_btn := _make_base_button("▶▶ 下一曲", 13)
+	skip_btn.custom_minimum_size = Vector2(118, 34)
+	skip_btn.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	_style_pill_button(skip_btn, false, false)
+	skip_btn.pressed.connect(func() -> void: next_music_requested.emit())
+	row.add_child(skip_btn)
+
+
 func _make_tab_vbox(parent: Control, sep: int) -> VBoxContainer:
+	var scroll := ScrollContainer.new()
+	scroll.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	scroll.vertical_scroll_mode = ScrollContainer.SCROLL_MODE_AUTO
+	scroll.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	parent.add_child(scroll)
+	_tab_scrolls.append(scroll)
+
 	var box := VBoxContainer.new()
-	box.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	box.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	box.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	box.add_theme_constant_override("separation", sep)
-	parent.add_child(box)
+	scroll.add_child(box)
 	return box
 
 
@@ -580,15 +664,19 @@ func _style_pill_button(btn: Button, selected: bool, is_preset: bool) -> void:
 	btn.add_theme_stylebox_override("pressed", hv)
 
 
+func _update_responsive_layout() -> void:
+	if _modal == null:
+		return
+	var vp := get_viewport()
+	if vp == null:
+		return
+	var vp_sz := vp.get_visible_rect().size
+	if vp_sz.x < 100.0 or vp_sz.y < 100.0:
+		return
+	var mw := minf(980.0, vp_sz.x - 80.0)
+	var mh := minf(640.0, vp_sz.y - 60.0)
+	_modal.custom_minimum_size = Vector2(mw, mh)
+
+
 func _create_cjk_font() -> Font:
-	var sys := SystemFont.new()
-	sys.font_names = PackedStringArray([
-		"Hiragino Sans GB",
-		"Heiti SC",
-		"STHeiti",
-		"PingFang SC",
-		"Noto Sans CJK SC",
-		"Microsoft YaHei",
-		"Helvetica Neue",
-	])
-	return sys
+	return UiFont.get_font()

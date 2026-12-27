@@ -20,7 +20,9 @@ class StrikePad extends Control:
 	var coach_tip_x: float = 0.0
 	var coach_tip_y: float = 0.0
 	var ui_font: Font = null
+	var ignore_emulated_mouse: bool = false
 	var _dragging: bool = false
+	var _touch_index: int = -1
 
 	func _init() -> void:
 		custom_minimum_size = Vector2(176, 176)
@@ -28,7 +30,31 @@ class StrikePad extends Control:
 		focus_mode = Control.FOCUS_NONE
 		tooltip_text = "拖动调整击球点 (按住E+鼠标 / I/J/K/L, C回中)"
 
+	func get_active_touch_index() -> int:
+		return _touch_index
+
+	func begin_touch(index: int, local_pos: Vector2) -> void:
+		if _touch_index == -1:
+			_touch_index = index
+			_dragging = true
+			_apply_pos(local_pos)
+
+	func move_touch(index: int, local_pos: Vector2) -> void:
+		if index == _touch_index and _dragging:
+			_apply_pos(local_pos)
+
+	func end_touch(index: int) -> void:
+		if index == _touch_index:
+			_touch_index = -1
+			_dragging = false
+
+	func cancel_touch() -> void:
+		_touch_index = -1
+		_dragging = false
+
 	func set_tip(tx: float, ty: float) -> void:
+		if is_equal_approx(tip_x, tx) and is_equal_approx(tip_y, ty):
+			return
 		tip_x = tx
 		tip_y = ty
 		queue_redraw()
@@ -44,14 +70,22 @@ class StrikePad extends Control:
 	func _gui_input(event: InputEvent) -> void:
 		if event is InputEventMouseButton:
 			var mb := event as InputEventMouseButton
+			if (ignore_emulated_mouse and mb.device == InputEvent.DEVICE_ID_EMULATION) or _touch_index != -1:
+				accept_event()
+				return
 			if mb.button_index == MOUSE_BUTTON_LEFT:
 				_dragging = mb.pressed
 				if mb.pressed:
 					_apply_pos(mb.position)
 				accept_event()
-		elif event is InputEventMouseMotion and _dragging:
-			_apply_pos((event as InputEventMouseMotion).position)
-			accept_event()
+		elif event is InputEventMouseMotion:
+			var mm := event as InputEventMouseMotion
+			if (ignore_emulated_mouse and mm.device == InputEvent.DEVICE_ID_EMULATION) or _touch_index != -1:
+				accept_event()
+				return
+			if _dragging:
+				_apply_pos(mm.position)
+				accept_event()
 
 	func _apply_pos(local_pos: Vector2) -> void:
 		var center := size * 0.5
@@ -120,7 +154,95 @@ class StrikePad extends Control:
 		draw_string(ui_font, draw_pos, ch, HORIZONTAL_ALIGNMENT_LEFT, -1, fsize, col)
 
 
+class MatchBallsRow extends Control:
+	var ball_ids: Array[int] = []
+	var ui_font: Font = null
+	var align_right: bool = false
+	var is_active_side: bool = false
+
+	func _init() -> void:
+		custom_minimum_size = Vector2(162, 22)
+		mouse_filter = Control.MOUSE_FILTER_IGNORE
+
+	func set_balls(ids: Array, active: bool) -> void:
+		var next_ids: Array[int] = []
+		for v in ids:
+			next_ids.append(int(v))
+		if next_ids == ball_ids and is_active_side == active:
+			return
+		ball_ids = next_ids
+		is_active_side = active
+		queue_redraw()
+
+	func _draw() -> void:
+		var mid_y := size.y * 0.5
+		if ball_ids.is_empty():
+			if ui_font != null:
+				var dash_x := size.x - 10.0 if align_right else 4.0
+				draw_string(ui_font, Vector2(dash_x, mid_y + 4.5), "—", HORIZONTAL_ALIGNMENT_LEFT, -1, 13, Color(0.56, 0.66, 0.74, 0.72))
+			return
+
+		# Black-8 final ball stage: prominent glowing 8-ball badge.
+		if ball_ids.size() == 1 and ball_ids[0] == 8:
+			var label_txt := "黑八"
+			var cx := (size.x - 11.0) if align_right else 11.0
+			var rim := Color(1.0, 0.84, 0.30, 0.98) if is_active_side else Color(0.76, 0.80, 0.86, 0.82)
+			draw_circle(Vector2(cx, mid_y), 9.8, rim)
+			draw_circle(Vector2(cx, mid_y), 8.2, Color(0.08, 0.08, 0.10, 1.0))
+			draw_circle(Vector2(cx, mid_y), 4.6, Color(0.96, 0.95, 0.92, 1.0))
+			if ui_font != null:
+				var nsz := ui_font.get_string_size("8", HORIZONTAL_ALIGNMENT_LEFT, -1, 9)
+				var nasc := ui_font.get_ascent(9)
+				var ndesc := ui_font.get_descent(9)
+				draw_string(ui_font, Vector2(cx - nsz.x * 0.5, mid_y + (nasc - ndesc) * 0.5), "8", HORIZONTAL_ALIGNMENT_LEFT, -1, 9, Color(0.08, 0.08, 0.10))
+				var tsz := ui_font.get_string_size(label_txt, HORIZONTAL_ALIGNMENT_LEFT, -1, 12)
+				var tx := (cx - 14.0 - tsz.x) if align_right else (cx + 14.0)
+				draw_string(ui_font, Vector2(tx, mid_y + (ui_font.get_ascent(12) - ui_font.get_descent(12)) * 0.5), label_txt, HORIZONTAL_ALIGNMENT_LEFT, -1, 12, Color(1.0, 0.88, 0.42))
+			return
+
+		var count := ball_ids.size()
+		var compact := count > 7
+		var radius := 4.4 if compact else 8.2
+		var step := 10.4 if compact else 20.5
+		var total_w := float(count - 1) * step + radius * 2.0
+		var start_x := (size.x - total_w + radius) if align_right else radius
+
+		for i in range(count):
+			var bid := ball_ids[i]
+			var cx := start_x + float(i) * step
+			var center := Vector2(cx, mid_y)
+			var bcol := ShotCalloutClassifier.get_ball_color(bid)
+			var striped := ShotCalloutClassifier.is_striped_ball(bid)
+
+			if striped:
+				draw_circle(center, radius, Color(0.95, 0.94, 0.90, 1.0))
+				var band_h := radius * 1.1
+				draw_rect(Rect2(cx - radius * 0.92, mid_y - band_h * 0.5, radius * 1.84, band_h), bcol, true)
+			else:
+				draw_circle(center, radius, bcol)
+
+			draw_arc(center, radius, 0.0, TAU, 20, Color(0.08, 0.10, 0.14, 0.72), 1.0, true)
+			if not compact:
+				draw_circle(center + Vector2(-radius * 0.30, -radius * 0.32), 1.7, Color(1.0, 1.0, 1.0, 0.48))
+				if ui_font != null:
+					var id_str := str(bid)
+					var fsz := 9
+					var ssz := ui_font.get_string_size(id_str, HORIZONTAL_ALIGNMENT_LEFT, -1, fsz)
+					var asc := ui_font.get_ascent(fsz)
+					var desc := ui_font.get_descent(fsz)
+					var num_col := Color(0.08, 0.10, 0.14) if (bid == 1 or bid == 9) else Color(0.98, 0.98, 1.0)
+					if striped:
+						draw_circle(center, 4.4, Color(0.96, 0.95, 0.92, 0.95))
+						num_col = Color(0.10, 0.12, 0.16)
+					draw_string(ui_font, Vector2(cx - ssz.x * 0.5, mid_y + (asc - desc) * 0.5), id_str, HORIZONTAL_ALIGNMENT_LEFT, -1, fsz, num_col)
+
+
 var _root: Control = null
+var _top_left_panel: PanelContainer = null
+var _bottom_center_panel: PanelContainer = null
+var _bottom_right_panel: PanelContainer = null
+var _mobile_compact: bool = false
+var _desktop_help_visible: bool = true
 var _telemetry_label: Label = null
 var _last_shot_label: Label = null
 var _banner_panel: PanelContainer = null
@@ -149,6 +271,7 @@ var _btn_undo: Button = null
 var _btn_preset_sep: VSeparator = null
 var _btn_presets: Array[Button] = []
 var _btn_coach_demo: Button = null
+var _btn_glossary: Button = null
 var _btn_stage_select: Button = null
 var _btn_main_menu: Button = null
 var _task_panel: PanelContainer = null
@@ -157,11 +280,31 @@ var _task_step_lbl: Label = null
 var _task_obj_lbl: Label = null
 var _task_tip_lbl: Label = null
 var _task_guided_lbl: Label = null
+var _match_hud_panel: PanelContainer = null
+var _match_player_box: PanelContainer = null
+var _match_player_style: StyleBoxFlat = null
+var _match_player_title_lbl: Label = null
+var _match_player_balls: MatchBallsRow = null
+var _match_diff_lbl: Label = null
+var _match_status_lbl: Label = null
+var _match_ai_box: PanelContainer = null
+var _match_ai_style: StyleBoxFlat = null
+var _match_ai_title_lbl: Label = null
+var _match_ai_balls: MatchBallsRow = null
+var _match_hud_visible: bool = false
 var _updating_sliders: bool = false
 var _ui_font: Font = null
 var _show_task_card: bool = false
 var _coach_guide_enabled: bool = false
 var _coach_guide_speed: float = 0.0
+var _last_telemetry_text: String = ""
+var _last_shot_summary_cached: String = ""
+var _last_spin_readout: String = ""
+var _last_elev_text: String = ""
+var _last_elev_lifted: int = -1
+var _last_elev_slider_val: float = -1.0
+var _last_power_text: String = ""
+var _last_power_mps_ui: float = -1.0
 
 
 func _ready() -> void:
@@ -172,6 +315,75 @@ func _ready() -> void:
 func set_hud_visible(vis: bool) -> void:
 	if _root != null:
 		_root.visible = vis
+
+
+func set_mobile_compact(enabled: bool) -> void:
+	if _mobile_compact == enabled:
+		return
+	if enabled and _help_panel != null:
+		_desktop_help_visible = _help_panel.visible
+	_mobile_compact = enabled
+
+	if _top_left_panel != null:
+		_top_left_panel.visible = not enabled
+	if _bottom_center_panel != null:
+		_bottom_center_panel.visible = not enabled
+	if _bottom_right_panel != null:
+		_bottom_right_panel.visible = not enabled
+	if _help_panel != null:
+		_help_panel.visible = false if enabled else _desktop_help_visible
+
+	if _task_panel != null:
+		if enabled:
+			_task_panel.anchor_left = 0.5
+			_task_panel.anchor_right = 0.5
+			_task_panel.grow_horizontal = Control.GROW_DIRECTION_BOTH
+			_task_panel.offset_left = -230
+			_task_panel.offset_right = 230
+			_task_panel.offset_top = 68
+		else:
+			_task_panel.anchor_left = 1.0
+			_task_panel.anchor_right = 1.0
+			_task_panel.grow_horizontal = Control.GROW_DIRECTION_BEGIN
+			_task_panel.offset_right = -20
+			_task_panel.offset_left = -356
+			_task_panel.offset_top = 58 if _fps_visible else 20
+
+	if _banner_panel != null:
+		var b_top := 82 if _match_hud_visible else (16 if enabled else 20)
+		var b_h := 44 if enabled else 48
+		if enabled:
+			_banner_panel.offset_left = -240
+			_banner_panel.offset_right = 240
+			_banner_panel.offset_top = b_top
+			_banner_panel.offset_bottom = b_top + b_h
+		else:
+			_banner_panel.offset_left = -270
+			_banner_panel.offset_right = 270
+			_banner_panel.offset_top = b_top
+			_banner_panel.offset_bottom = b_top + b_h
+
+	if _fps_panel != null:
+		if enabled:
+			_fps_panel.offset_top = 72
+			_fps_panel.offset_bottom = 104
+		else:
+			_fps_panel.offset_top = 16
+			_fps_panel.offset_bottom = 48
+
+	if not enabled:
+		_last_telemetry_text = ""
+		_last_shot_summary_cached = ""
+		_last_spin_readout = ""
+		_last_elev_text = ""
+		_last_elev_lifted = -1
+		_last_elev_slider_val = -1.0
+		_last_power_text = ""
+		_last_power_mps_ui = -1.0
+
+
+func is_mobile_compact() -> bool:
+	return _mobile_compact
 
 
 func apply_capabilities(caps: Dictionary) -> void:
@@ -193,6 +405,8 @@ func apply_capabilities(caps: Dictionary) -> void:
 		pb.visible = allow_presets
 	if _btn_coach_demo != null:
 		_btn_coach_demo.visible = allow_coach
+	if _btn_glossary != null:
+		_btn_glossary.visible = allow_stages
 	if _btn_stage_select != null:
 		_btn_stage_select.visible = allow_stages
 	if _btn_main_menu != null:
@@ -266,7 +480,7 @@ func set_fps_visible(vis: bool) -> void:
 		_fps_panel.visible = vis
 	if vis and _fps_label != null:
 		_fps_label.text = "FPS: %d" % Engine.get_frames_per_second()
-	if _task_panel != null:
+	if _task_panel != null and not _mobile_compact:
 		_task_panel.offset_top = 58 if vis else 20
 
 
@@ -303,7 +517,7 @@ func set_cloth_theme_label(theme_name: String) -> void:
 
 
 func update_telemetry(info: Dictionary) -> void:
-	if _telemetry_label == null:
+	if _mobile_compact or _telemetry_label == null:
 		return
 	var mode_str := str(info.get("mode", "自由练习"))
 	var cam_str := str(info.get("camera", "瞄准视角 (1)"))
@@ -323,11 +537,16 @@ func update_telemetry(info: Dictionary) -> void:
 	]
 	if not extra_mode.is_empty():
 		lines.append(extra_mode)
-	_telemetry_label.text = "\n".join(lines)
+	var next_telemetry := "\n".join(lines)
+	if next_telemetry != _last_telemetry_text:
+		_last_telemetry_text = next_telemetry
+		_telemetry_label.text = next_telemetry
 
 	if _last_shot_label != null:
 		var summary_text := str(info.get("last_shot_text", "等待击球 — 按住 Space 后拉松手出杆"))
-		_last_shot_label.text = summary_text
+		if summary_text != _last_shot_summary_cached:
+			_last_shot_summary_cached = summary_text
+			_last_shot_label.text = summary_text
 
 
 func update_controls_state(
@@ -341,43 +560,62 @@ func update_controls_state(
 	blocker_type: String = "none",
 	blocker_ball_id: int = -1
 ) -> void:
+	if _mobile_compact:
+		return
 	if _strike_pad != null:
 		_strike_pad.set_tip(tip_x, tip_y)
 	if _spin_readout != null:
-		_spin_readout.text = "塞 X:%+.2f   高低 Y:%+.2f" % [tip_x, tip_y]
+		var next_spin := "塞 X:%+.2f   高低 Y:%+.2f" % [tip_x, tip_y]
+		if next_spin != _last_spin_readout:
+			_last_spin_readout = next_spin
+			_spin_readout.text = next_spin
 
 	_updating_sliders = true
-	if _elev_slider != null:
+	if _elev_slider != null and not is_equal_approx(_last_elev_slider_val, elevation_deg):
+		_last_elev_slider_val = elevation_deg
 		_elev_slider.value = elevation_deg
 	if _elev_label != null:
 		var auto_lifted_rail := (blocker_type == "rail" and min_elev >= 5.5 and elevation_deg <= min_elev + 0.15)
 		var auto_lifted_ball := (blocker_type == "ball" and min_elev > 3.05 and elevation_deg <= min_elev + 0.15)
+		var next_elev_text: String
+		var lifted_state: int
 		if auto_lifted_rail:
-			_elev_label.text = "杆角：%.0f° (贴库抬杆)" % elevation_deg
-			_elev_label.add_theme_color_override("font_color", Color(1.0, 0.78, 0.34))
+			next_elev_text = "杆角：%.0f° (贴库抬杆)" % elevation_deg
+			lifted_state = 1
 		elif auto_lifted_ball:
-			_elev_label.text = "杆角：%.0f° (过%d号抬杆)" % [elevation_deg, blocker_ball_id]
-			_elev_label.add_theme_color_override("font_color", Color(1.0, 0.78, 0.34))
+			next_elev_text = "杆角：%.0f° (过%d号抬杆)" % [elevation_deg, blocker_ball_id]
+			lifted_state = 1
 		else:
-			_elev_label.text = "杆角：%.0f°" % elevation_deg
-			_elev_label.add_theme_color_override("font_color", Color(0.86, 0.93, 0.97))
-	if _power_slider != null:
+			next_elev_text = "杆角：%.0f°" % elevation_deg
+			lifted_state = 0
+		if next_elev_text != _last_elev_text:
+			_last_elev_text = next_elev_text
+			_elev_label.text = next_elev_text
+		if lifted_state != _last_elev_lifted:
+			_last_elev_lifted = lifted_state
+			_elev_label.add_theme_color_override("font_color", Color(1.0, 0.78, 0.34) if lifted_state == 1 else Color(0.86, 0.93, 0.97))
+	if _power_slider != null and not is_equal_approx(_last_power_mps_ui, power_mps):
 		_power_slider.value = power_mps
 	_updating_sliders = false
 
-	var ratio := clampf((power_mps - 0.5) / 10.0, 0.0, 1.0)
-	if _power_bar != null:
-		_power_bar.value = ratio * 100.0
-	if _power_fill_style != null:
-		var col := Color(0.20, 0.85, 0.45).lerp(Color(0.98, 0.72, 0.14), clampf(ratio * 2.0, 0.0, 1.0))
-		if ratio > 0.5:
-			col = Color(0.98, 0.72, 0.14).lerp(Color(0.95, 0.24, 0.22), clampf((ratio - 0.5) * 2.0, 0.0, 1.0))
-		_power_fill_style.bg_color = col
+	if not is_equal_approx(_last_power_mps_ui, power_mps):
+		_last_power_mps_ui = power_mps
+		var ratio := clampf((power_mps - 0.5) / 10.0, 0.0, 1.0)
+		if _power_bar != null:
+			_power_bar.value = ratio * 100.0
+		if _power_fill_style != null:
+			var col := Color(0.20, 0.85, 0.45).lerp(Color(0.98, 0.72, 0.14), clampf(ratio * 2.0, 0.0, 1.0))
+			if ratio > 0.5:
+				col = Color(0.98, 0.72, 0.14).lerp(Color(0.95, 0.24, 0.22), clampf((ratio - 0.5) * 2.0, 0.0, 1.0))
+			_power_fill_style.bg_color = col
 	if _power_label != null:
 		var prefix := power_state_label
 		if prefix.is_empty():
 			prefix = "蓄力中 " if charging else "预设力度 "
-		_power_label.text = "%s%.2f m/s" % [prefix, power_mps]
+		var next_pwr := "%s%.2f m/s" % [prefix, power_mps]
+		if next_pwr != _last_power_text:
+			_last_power_text = next_pwr
+			_power_label.text = next_pwr
 
 
 func _build_ui() -> void:
@@ -390,10 +628,206 @@ func _build_ui() -> void:
 	_build_top_left_telemetry()
 	_build_top_right_fps_pill()
 	_build_top_right_task_card()
+	_build_match_hud_bar()
 	_build_top_center_banner()
 	_build_bottom_left_help()
 	_build_bottom_center_power()
 	_build_bottom_right_strike_pad()
+
+
+func set_match_hud_visible(vis: bool) -> void:
+	_match_hud_visible = vis
+	if _match_hud_panel != null:
+		_match_hud_panel.visible = vis
+	if _banner_panel != null:
+		var b_top := 82 if vis else (16 if _mobile_compact else 20)
+		var b_h := 44 if _mobile_compact else 48
+		_banner_panel.offset_top = b_top
+		_banner_panel.offset_bottom = b_top + b_h
+
+
+func is_match_hud_visible() -> bool:
+	return _match_hud_visible and _match_hud_panel != null and _match_hud_panel.visible
+
+
+func update_match_hud(snapshot: Dictionary, ai_status_text: String = "") -> void:
+	if _match_hud_panel == null or snapshot.is_empty():
+		return
+
+	var current_turn := int(snapshot.get("current_turn", MatchMode.Side.PLAYER))
+	var match_over := bool(snapshot.get("match_over", false))
+	var bih_req := bool(snapshot.get("ball_in_hand_required", false))
+	var diff := str(snapshot.get("difficulty", "medium"))
+	var p_grp := int(snapshot.get("player_group", MatchMode.Group.OPEN))
+	var a_grp := int(snapshot.get("ai_group", MatchMode.Group.OPEN))
+	var p_rem: Array = snapshot.get("player_remaining_ids", [])
+	var a_rem: Array = snapshot.get("ai_remaining_ids", [])
+
+	var player_active := (not match_over and current_turn == MatchMode.Side.PLAYER)
+	var ai_active := (not match_over and current_turn == MatchMode.Side.AI)
+
+	if _match_player_title_lbl != null:
+		_match_player_title_lbl.text = "我 · %s" % _short_group_label(p_grp)
+		_match_player_title_lbl.add_theme_color_override("font_color", Color(0.38, 0.98, 0.74) if player_active else Color(0.76, 0.84, 0.90))
+	if _match_player_style != null:
+		_match_player_style.bg_color = Color(0.05, 0.14, 0.11, 0.92) if player_active else Color(0.045, 0.068, 0.095, 0.72)
+		_match_player_style.border_color = Color(0.30, 0.96, 0.70, 0.92) if player_active else Color(0.28, 0.42, 0.52, 0.36)
+		_match_player_style.set_border_width_all(2 if player_active else 1)
+	if _match_player_balls != null:
+		_match_player_balls.set_balls(p_rem, player_active)
+
+	if _match_ai_title_lbl != null:
+		_match_ai_title_lbl.text = "小妹 · %s" % _short_group_label(a_grp)
+		_match_ai_title_lbl.add_theme_color_override("font_color", Color(1.0, 0.84, 0.34) if ai_active else Color(0.76, 0.84, 0.90))
+	if _match_ai_style != null:
+		_match_ai_style.bg_color = Color(0.14, 0.10, 0.04, 0.92) if ai_active else Color(0.045, 0.068, 0.095, 0.72)
+		_match_ai_style.border_color = Color(1.0, 0.78, 0.28, 0.92) if ai_active else Color(0.28, 0.42, 0.52, 0.36)
+		_match_ai_style.set_border_width_all(2 if ai_active else 1)
+	if _match_ai_balls != null:
+		_match_ai_balls.set_balls(a_rem, ai_active)
+
+	if _match_diff_lbl != null:
+		var short_diff := "进阶"
+		var diff_col := Color(1.0, 0.82, 0.32)
+		match diff:
+			"easy":
+				short_diff = "轻松"
+				diff_col = Color(0.38, 0.92, 0.66)
+			"hard":
+				short_diff = "大师"
+				diff_col = Color(1.0, 0.48, 0.46)
+		_match_diff_lbl.text = short_diff
+		_match_diff_lbl.add_theme_color_override("font_color", diff_col)
+
+	if _match_status_lbl != null:
+		var status_txt := ""
+		var status_col := Color(0.92, 0.97, 1.0)
+		if match_over:
+			status_txt = "本局结束"
+			status_col = Color(1.0, 0.86, 0.38)
+		elif player_active:
+			if bih_req:
+				status_txt = "摆放自由球"
+				status_col = Color(0.42, 0.98, 0.76)
+			else:
+				status_txt = "你的回合"
+				status_col = Color(0.38, 0.96, 0.72)
+		else:
+			status_txt = ai_status_text if not ai_status_text.is_empty() else "小妹思考中…"
+			status_col = Color(1.0, 0.82, 0.32)
+		_match_status_lbl.text = status_txt
+		_match_status_lbl.add_theme_color_override("font_color", status_col)
+
+
+func _short_group_label(grp: int) -> String:
+	match grp:
+		MatchMode.Group.SOLIDS:
+			return "全色"
+		MatchMode.Group.STRIPES:
+			return "花色"
+		_:
+			return "未分色"
+
+
+func _build_match_hud_bar() -> void:
+	# Added directly on the CanvasLayer so set_hud_visible(false) never hides it accidentally.
+	_match_hud_panel = _make_glass_panel(Color(0.036, 0.060, 0.088, 0.90))
+	_match_hud_panel.name = "MatchScoreboardHud"
+	_match_hud_panel.anchor_left = 0.5
+	_match_hud_panel.anchor_right = 0.5
+	_match_hud_panel.anchor_top = 0.0
+	_match_hud_panel.anchor_bottom = 0.0
+	_match_hud_panel.offset_left = -260
+	_match_hud_panel.offset_right = 260
+	_match_hud_panel.offset_top = 10
+	_match_hud_panel.offset_bottom = 72
+	_match_hud_panel.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_match_hud_panel.visible = false
+	var bar_style := _match_hud_panel.get_theme_stylebox("panel") as StyleBoxFlat
+	if bar_style != null:
+		bar_style.content_margin_left = 8
+		bar_style.content_margin_right = 8
+		bar_style.content_margin_top = 6
+		bar_style.content_margin_bottom = 6
+		bar_style.set_corner_radius_all(12)
+		bar_style.border_color = Color(0.36, 0.64, 0.78, 0.58)
+	add_child(_match_hud_panel)
+
+	var hbox := HBoxContainer.new()
+	hbox.add_theme_constant_override("separation", 8)
+	hbox.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_match_hud_panel.add_child(hbox)
+
+	# Left section: Player
+	_match_player_box = PanelContainer.new()
+	_match_player_box.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_match_player_box.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_match_player_style = StyleBoxFlat.new()
+	_match_player_style.bg_color = Color(0.045, 0.068, 0.095, 0.72)
+	_match_player_style.border_color = Color(0.28, 0.42, 0.52, 0.36)
+	_match_player_style.set_border_width_all(1)
+	_match_player_style.set_corner_radius_all(8)
+	_match_player_style.content_margin_left = 8
+	_match_player_style.content_margin_right = 8
+	_match_player_style.content_margin_top = 3
+	_match_player_style.content_margin_bottom = 3
+	_match_player_box.add_theme_stylebox_override("panel", _match_player_style)
+	hbox.add_child(_match_player_box)
+
+	var pv := VBoxContainer.new()
+	pv.add_theme_constant_override("separation", 2)
+	pv.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_match_player_box.add_child(pv)
+	_match_player_title_lbl = _make_label("我 · 未分色", 13, Color(0.38, 0.98, 0.74))
+	pv.add_child(_match_player_title_lbl)
+	_match_player_balls = MatchBallsRow.new()
+	_match_player_balls.ui_font = _ui_font
+	_match_player_balls.align_right = false
+	pv.add_child(_match_player_balls)
+
+	# Center section: Difficulty + Turn Status Badge
+	var center_v := VBoxContainer.new()
+	center_v.custom_minimum_size = Vector2(120, 0)
+	center_v.alignment = BoxContainer.ALIGNMENT_CENTER
+	center_v.add_theme_constant_override("separation", 1)
+	center_v.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	hbox.add_child(center_v)
+
+	_match_diff_lbl = _make_label("进阶", 11, Color(1.0, 0.82, 0.32))
+	_match_diff_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	center_v.add_child(_match_diff_lbl)
+
+	_match_status_lbl = _make_label("你的回合", 14, Color(0.38, 0.96, 0.72))
+	_match_status_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	center_v.add_child(_match_status_lbl)
+
+	# Right section: AI Coach
+	_match_ai_box = PanelContainer.new()
+	_match_ai_box.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_match_ai_box.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_match_ai_style = StyleBoxFlat.new()
+	_match_ai_style.bg_color = Color(0.045, 0.068, 0.095, 0.72)
+	_match_ai_style.border_color = Color(0.28, 0.42, 0.52, 0.36)
+	_match_ai_style.set_border_width_all(1)
+	_match_ai_style.set_corner_radius_all(8)
+	_match_ai_style.content_margin_left = 8
+	_match_ai_style.content_margin_right = 8
+	_match_ai_style.content_margin_top = 3
+	_match_ai_style.content_margin_bottom = 3
+	_match_ai_box.add_theme_stylebox_override("panel", _match_ai_style)
+	hbox.add_child(_match_ai_box)
+
+	var av := VBoxContainer.new()
+	av.add_theme_constant_override("separation", 2)
+	av.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_match_ai_box.add_child(av)
+	_match_ai_title_lbl = _make_label("小妹 · 未分色", 13, Color(0.76, 0.84, 0.90))
+	_match_ai_title_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
+	av.add_child(_match_ai_title_lbl)
+	_match_ai_balls = MatchBallsRow.new()
+	_match_ai_balls.ui_font = _ui_font
+	_match_ai_balls.align_right = true
+	av.add_child(_match_ai_balls)
 
 
 func _build_top_right_fps_pill() -> void:
@@ -455,6 +889,7 @@ func _build_top_right_task_card() -> void:
 
 func _build_top_left_telemetry() -> void:
 	var panel := _make_glass_panel()
+	_top_left_panel = panel
 	panel.position = Vector2(20, 20)
 	panel.custom_minimum_size = Vector2(360, 0)
 	_root.add_child(panel)
@@ -522,7 +957,7 @@ func _build_bottom_left_help() -> void:
 		+ "按住 E+鼠标 / 盘 / IJKL : 调塞 (C回中)\n"
 		+ "Q / Z 或滑块 : 杆角 (3°~65°, 贴库自动抬杆)\n"
 		+ "R 重打 | T 回放 | [ ] 倍速\n"
-		+ "G 辅助线 | B 自由摆球 | M 台呢颜色\n"
+		+ "G 辅助线 | B 摆球 | M 台呢 | N 切歌\n"
 		+ "F1 开球阵 | F2 切球练 | F3 双球 | F10 设置"
 	)
 	vbox.add_child(_make_label(help_text, 13, Color(0.78, 0.86, 0.92)))
@@ -530,6 +965,7 @@ func _build_bottom_left_help() -> void:
 
 func _build_bottom_center_power() -> void:
 	var panel := _make_glass_panel()
+	_bottom_center_panel = panel
 	panel.anchor_left = 0.5
 	panel.anchor_right = 0.5
 	panel.anchor_top = 1.0
@@ -649,6 +1085,10 @@ func _build_bottom_center_power() -> void:
 	_btn_coach_demo.visible = false
 	btn_row2.add_child(_btn_coach_demo)
 
+	_btn_glossary = _make_action_button("本关术语", "open_glossary")
+	_btn_glossary.visible = false
+	btn_row2.add_child(_btn_glossary)
+
 	_btn_stage_select = _make_action_button("课程目录", "stage_select")
 	_btn_stage_select.visible = false
 	btn_row2.add_child(_btn_stage_select)
@@ -659,6 +1099,7 @@ func _build_bottom_center_power() -> void:
 
 func _build_bottom_right_strike_pad() -> void:
 	var panel := _make_glass_panel()
+	_bottom_right_panel = panel
 	panel.anchor_left = 1.0
 	panel.anchor_right = 1.0
 	panel.anchor_top = 1.0
@@ -779,14 +1220,4 @@ func _translate_motion_state(state: String) -> String:
 
 
 func _create_cjk_font() -> Font:
-	var sys := SystemFont.new()
-	sys.font_names = PackedStringArray([
-		"Hiragino Sans GB",
-		"Heiti SC",
-		"STHeiti",
-		"PingFang SC",
-		"Noto Sans CJK SC",
-		"Microsoft YaHei",
-		"Helvetica Neue",
-	])
-	return sys
+	return UiFont.get_font()

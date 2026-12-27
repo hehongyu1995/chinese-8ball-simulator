@@ -35,7 +35,7 @@ REPORT_PATH = DEFAULT_SCRATCH / "voice_generation_report.json"
 MODEL_ID = "doubao-seed-audio-1-5-261128"
 ENDPOINT = "https://ark.cn-beijing.volces.com/api/v3/contents/generations"
 
-# 40 lines: 15 Stage Sand-Table Briefings + 25 dynamic interactive lines
+# 66 lines: 15 Stage Sand-Table Briefings + 39 dynamic interactive lines + 12 PVE match lines
 VOICE_MANIFEST = [
     # ------------------------------------------------------------------
     # 15 Stage Sand-Table Coach Briefings (L1 - L12, H1 - H3)
@@ -299,6 +299,182 @@ VOICE_MANIFEST = [
         "category": "idle",
         "mood": "笑着善意揶揄又鼓励果断出杆的年轻女孩口吻",
         "text": "瞄这么久是要打进下一局吗？相信直觉，推它！",
+    },
+
+    # ------------------------------------------------------------------
+    # Shot-Type Matched Pot Reactions (14 lines)
+    # ------------------------------------------------------------------
+    # 擦角进袋 (pot_jaw_kiss)
+    {
+        "id": "pot_jaw_kiss_1",
+        "category": "pot_jaw_kiss",
+        "mood": "俏皮爽朗、带着松一口气笑意的年轻女孩口吻，语速轻快",
+        "text": "擦着袋角溜进去啦，有惊无险，稳稳拿下！",
+    },
+    {
+        "id": "pot_jaw_kiss_2",
+        "category": "pot_jaw_kiss",
+        "mood": "开心打趣、接地气又可爱的台球厅女孩口吻，语速轻快",
+        "text": "哈哈，袋角帮了个小忙，进袋就是好球！",
+    },
+    {
+        "id": "pot_jaw_kiss_3",
+        "category": "pot_jaw_kiss",
+        "mood": "机灵夸赞、带着笑意的年轻女孩口吻，语速轻快利落",
+        "text": "蹭了下边儿照样进，老板这运气和准头都在线呀！",
+    },
+    # 晃袋险进 (pot_jaw_rattle)
+    {
+        "id": "pot_jaw_rattle_1",
+        "category": "pot_jaw_rattle",
+        "mood": "又惊又笑、拍着胸口松口气的活泼女孩口吻，生动有趣",
+        "text": "哎哟我的天，袋口晃了半天总算掉进去了，吓我一跳！",
+    },
+    {
+        "id": "pot_jaw_rattle_2",
+        "category": "pot_jaw_rattle",
+        "mood": "忍俊不禁、俏皮调侃的台球厅女孩口吻，带笑意",
+        "text": "哈哈，这球在袋口犹豫半天还是给老板面子了！",
+    },
+    {
+        "id": "pot_jaw_rattle_3",
+        "category": "pot_jaw_rattle",
+        "mood": "夸张搞笑又替老板捏把汗的元气女孩口吻",
+        "text": "星牌袋口差点没吐出来，还好惊险落袋，心脏受不了啦！",
+    },
+    # 翻袋进袋 (pot_bank)
+    {
+        "id": "pot_bank_1",
+        "category": "pot_bank",
+        "mood": "超级惊叹、满眼崇拜夸赞的年轻女孩口吻，语速清脆",
+        "text": "哇，这库边角度算得也太绝了吧，活体几何大师啊！",
+    },
+    {
+        "id": "pot_bank_2",
+        "category": "pot_bank",
+        "mood": "又惊又佩服、带点俏皮打趣的年轻女孩口吻",
+        "text": "翻袋都能进得这么准，老板你脑子里装了反射镜吧！",
+    },
+    # 借力传球/折射 (pot_combo)
+    {
+        "id": "pot_combo_1",
+        "category": "pot_combo",
+        "mood": "兴奋喝彩、爽快佩服的年轻女孩口吻",
+        "text": "隔山打牛都能打成，老板这传球路线太秀啦！",
+    },
+    {
+        "id": "pot_combo_2",
+        "category": "pot_combo",
+        "mood": "惊艳又俏皮夸奖的年轻女孩口吻",
+        "text": "借力打力玩得溜啊，这颗球走得跟长了眼睛似的！",
+    },
+    # 开球炸进 (pot_break)
+    {
+        "id": "pot_break_1",
+        "category": "pot_break",
+        "mood": "元气满满、开门红欢呼的年轻女孩口吻，语速明快",
+        "text": "开球就下球！今天这手气开门红，直接起飞！",
+    },
+    {
+        "id": "pot_break_2",
+        "category": "pot_break",
+        "mood": "豪爽解气、开心鼓掌的年轻女孩口吻",
+        "text": "哇塞，这一杆开球真解气，一上来就有球落袋！",
+    },
+    # 手感火热/连杆升级 (pot_hot)
+    {
+        "id": "pot_hot_1",
+        "category": "pot_hot",
+        "mood": "热血沸腾、兴奋起哄的年轻女孩口吻，极富活力",
+        "text": "球杆都要冒烟啦！哥你今天这手感简直开了挂！",
+    },
+    {
+        "id": "pot_hot_2",
+        "category": "pot_hot",
+        "mood": "超燃打气、全场欢呼般的年轻女孩口吻",
+        "text": "连杆停不下来了！球厅今天全员给你打Call！",
+    },
+
+    # ------------------------------------------------------------------
+    # PVE Match Mode — Coach vs. Player Interactive Lines (12 lines)
+    # ------------------------------------------------------------------
+    # 开局互动（3 条，按难度区分）
+    {
+        "id": "pve_start_easy",
+        "category": "pve_start",
+        "mood": "俏皮轻松、带着暖心笑意邀请切磋的年轻女孩口吻",
+        "text": "好呀老板，咱轻松打一局！我稍微让着你点，别客气，你先开球！",
+    },
+    {
+        "id": "pve_start_medium",
+        "category": "pve_start",
+        "mood": "干练自信、带点小挑衅的台球高手女孩口吻，语速明快",
+        "text": "认真局来咯！这回我可不放水啦，输的人请喝冰美式，开球吧！",
+    },
+    {
+        "id": "pve_start_hard",
+        "category": "pve_start",
+        "mood": "气场全开、职业选手般飒爽自信又带点笑意的女孩口吻",
+        "text": "大师级对决开启！抓紧每一次机会哦老板，漏球我可是会一杆清台的！",
+    },
+    # 小妹回合接管（2 条）
+    {
+        "id": "pve_ai_turn_1",
+        "category": "pve_ai_turn",
+        "mood": "元气干脆、摩拳擦掌准备上台的女孩口吻",
+        "text": "轮到我上场啦！老板先站旁边观战，看我表演！",
+    },
+    {
+        "id": "pve_ai_turn_2",
+        "category": "pve_ai_turn",
+        "mood": "机灵俏皮、笑着接过球权的女孩口吻",
+        "text": "谢谢老板送的机会，这颗球我就不客气收下咯！",
+    },
+    # 小妹打进得意（2 条）
+    {
+        "id": "pve_ai_pot_1",
+        "category": "pve_ai_pot",
+        "mood": "开心小得意、俏皮挑眉夸自己的女孩口吻",
+        "text": "嘿嘿，进啦！我这手感今天也在线，继续连杆！",
+    },
+    {
+        "id": "pve_ai_pot_2",
+        "category": "pve_ai_pot",
+        "mood": "爽朗得意、带着小骄傲调侃老板的女孩口吻",
+        "text": "稳稳落袋！老板是不是开始有点压力啦？",
+    },
+    # 小妹打偏懊恼（2 条）
+    {
+        "id": "pve_ai_miss_1",
+        "category": "pve_ai_miss",
+        "mood": "有点小懊恼又忍不住笑出声的可爱女孩口吻",
+        "text": "哎呀差一点点！手滑了手滑了，球权还你！",
+    },
+    {
+        "id": "pve_ai_miss_2",
+        "category": "pve_ai_miss",
+        "mood": "大方认栽、吐舌头俏皮调侃的女孩口吻",
+        "text": "完蛋，袋口跟我作对！老板你快上，别手软！",
+    },
+    # 玩家犯规小妹拿自由球（1 条）
+    {
+        "id": "pve_player_foul_1",
+        "category": "pve_foul",
+        "mood": "忍俊不禁、捡到大便宜般开心调侃的女孩口吻",
+        "text": "哇，犯规送我全场自由球呀？那我可得好好摆个舒服角度咯！",
+    },
+    # 赛局胜负结算（2 条）
+    {
+        "id": "pve_win_player",
+        "category": "pve_result",
+        "mood": "佩服又开心、由衷鼓掌祝贺老板获胜的爽朗女孩口吻",
+        "text": "服了服了！老板这杆法太硬核啦，这局算你赢，下局我必赢回来！",
+    },
+    {
+        "id": "pve_win_ai",
+        "category": "pve_result",
+        "mood": "超级开心欢呼、俏皮得意又不失可爱的年轻女孩口吻",
+        "text": "耶，这局我拿下啦！老板别气馁，再来一局找回场子呀！",
     },
 ]
 

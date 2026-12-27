@@ -130,6 +130,7 @@ var ball_wear: float = 1.0
 var contact_ao: bool = true
 var vfx_enabled: bool = true
 var cloth_theme: String = "green"
+var show_coach_avatar: bool = true
 
 # Audio
 var master_volume: float = 1.0
@@ -138,12 +139,36 @@ var roll_volume: float = 1.0
 var voice_enabled: bool = true
 var voice_volume: float = 1.0
 var voice_space: String = "hall"
+var music_enabled: bool = true
+var music_volume: float = 0.45
+var dynamic_hot_music: bool = true
+var haptics_strength: String = "medium"
+var haptics_roll_enabled: bool = true
 
 
 func _init(path: String = DEFAULT_PATH) -> void:
 	_save_path = path
 	reset_defaults()
 	load_settings()
+
+
+static func is_mobile_platform() -> bool:
+	return OS.has_feature("mobile") or OS.has_feature("android") or OS.has_feature("ios")
+
+
+static func is_vr_platform() -> bool:
+	if OS.has_feature("quest_vr"):
+		return true
+	var xr := XRServer.find_interface("OpenXR")
+	if xr != null and xr.is_initialized():
+		return true
+	for a in OS.get_cmdline_args():
+		if a == "--vr-preview":
+			return true
+	for a in OS.get_cmdline_user_args():
+		if a == "--vr-preview":
+			return true
+	return false
 
 
 func get_save_path() -> String:
@@ -153,17 +178,27 @@ func get_save_path() -> String:
 func reset_defaults() -> void:
 	window_mode = "windowed"
 	vsync = "enabled"
-	fps_cap = 0
 	ui_scale = 1.0
 	show_fps = false
 	cloth_theme = "green"
+	show_coach_avatar = true
 	master_volume = 1.0
 	sfx_volume = 1.0
 	roll_volume = 1.0
 	voice_enabled = true
 	voice_volume = 1.0
 	voice_space = "hall"
-	apply_preset("ultra")
+	music_enabled = true
+	music_volume = 0.45
+	dynamic_hot_music = true
+	haptics_strength = "medium"
+	haptics_roll_enabled = true
+	if is_mobile_platform():
+		fps_cap = 60
+		apply_preset("high")
+	else:
+		fps_cap = 0
+		apply_preset("ultra")
 
 
 func apply_preset(preset_name: String) -> void:
@@ -250,6 +285,8 @@ func set_value(key: String, value: Variant) -> void:
 			var ct := str(value).to_lower()
 			if ct in ["green", "blue"]:
 				cloth_theme = ct
+		"show_coach_avatar":
+			show_coach_avatar = bool(value)
 		"master_volume":
 			master_volume = clampf(float(value), 0.0, 1.0)
 		"sfx_volume":
@@ -264,9 +301,25 @@ func set_value(key: String, value: Variant) -> void:
 			var sp := str(value).to_lower()
 			if sp in ["hall", "dry"]:
 				voice_space = sp
+		"music_enabled":
+			music_enabled = bool(value)
+		"music_volume":
+			music_volume = clampf(float(value), 0.0, 1.0)
+		"dynamic_hot_music":
+			dynamic_hot_music = bool(value)
+		"haptics_strength":
+			var hs := str(value).to_lower()
+			if hs in ["off", "light", "medium", "strong"]:
+				haptics_strength = hs
+		"haptics_roll_enabled":
+			haptics_roll_enabled = bool(value)
 
 	if key in GRAPHICS_KEYS:
 		preset = detect_preset()
+
+
+func get_value(key: String) -> Variant:
+	return get(key)
 
 
 func detect_preset() -> String:
@@ -320,12 +373,18 @@ func to_dict() -> Dictionary:
 		"contact_ao": contact_ao,
 		"vfx_enabled": vfx_enabled,
 		"cloth_theme": cloth_theme,
+		"show_coach_avatar": show_coach_avatar,
 		"master_volume": master_volume,
 		"sfx_volume": sfx_volume,
 		"roll_volume": roll_volume,
 		"voice_enabled": voice_enabled,
 		"voice_volume": voice_volume,
 		"voice_space": voice_space,
+		"music_enabled": music_enabled,
+		"music_volume": music_volume,
+		"dynamic_hot_music": dynamic_hot_music,
+		"haptics_strength": haptics_strength,
+		"haptics_roll_enabled": haptics_roll_enabled,
 	}
 
 
@@ -339,9 +398,11 @@ func from_dict(d: Dictionary) -> void:
 		"render_scale", "ui_scale", "show_fps",
 		"ssao", "ssil", "ssr", "reflection_probe", "shadow_quality",
 		"glow", "tonemap", "debanding",
-		"ball_wear", "contact_ao", "vfx_enabled", "cloth_theme",
+		"ball_wear", "contact_ao", "vfx_enabled", "cloth_theme", "show_coach_avatar",
 		"master_volume", "sfx_volume", "roll_volume",
 		"voice_enabled", "voice_volume", "voice_space",
+		"music_enabled", "music_volume", "dynamic_hot_music",
+		"haptics_strength", "haptics_roll_enabled",
 	]:
 		if d.has(k):
 			set_value(k, d[k])

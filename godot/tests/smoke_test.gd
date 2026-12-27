@@ -180,7 +180,14 @@ func _process(_delta: float) -> bool:
 		var missing: Array[String] = _pending_root.audio.get_missing_samples()
 		_assert_true(loaded == expected and missing.is_empty(), "All %d WAV audio samples loaded cleanly (got %d, missing=%s)" % [expected, loaded, str(missing)])
 		var roll_wav: AudioStreamWAV = _pending_root.audio._sfx_roll
-		_assert_true(roll_wav != null and roll_wav.loop_mode == AudioStreamWAV.LOOP_FORWARD and roll_wav.loop_end == 88200, "cloth_roll_loop.wav configured for exact seamless LOOP_FORWARD (loop_end=%d, fmt=%d)" % [roll_wav.loop_end if roll_wav else -1, roll_wav.format if roll_wav else -1])
+		var roll_total_frames := int(roll_wav.data.size() / 2) if roll_wav != null else 0
+		_assert_true(
+			roll_wav != null
+			and roll_wav.loop_mode == AudioStreamWAV.LOOP_FORWARD
+			and roll_wav.loop_end == 88198
+			and roll_wav.loop_end < roll_total_frames,
+			"cloth_roll_loop.wav configured for safe in-bounds LOOP_FORWARD (loop_end=%d < total=%d, fmt=%d)" % [roll_wav.loop_end if roll_wav else -1, roll_total_frames, roll_wav.format if roll_wav else -1]
+		)
 
 		# Verify canopy starts visible at aim height (< 1.20 m).
 		var canopy: Node3D = _pending_root.table_builder.get_node_or_null("OverheadCanopy")
@@ -639,8 +646,8 @@ func _process(_delta: float) -> bool:
 		# 12b. Verify ReflectionProbe, Enclosed Lounge Walls & 16-Ball Cloth Contact AO.
 		var rprobe: ReflectionProbe = _pending_root.table_builder.get_node_or_null("TableReflectionProbe")
 		_assert_true(
-			rprobe != null and rprobe.box_projection and rprobe.interior and rprobe.update_mode == ReflectionProbe.UPDATE_ONCE,
-			"TableBuilder has ReflectionProbe (box_projection=true, interior=true, UPDATE_ONCE)"
+			rprobe != null and not rprobe.box_projection and rprobe.ambient_mode == ReflectionProbe.AMBIENT_DISABLED and rprobe.update_mode == ReflectionProbe.UPDATE_ONCE,
+			"TableBuilder has table-scoped ReflectionProbe (box_projection=false, AMBIENT_DISABLED, UPDATE_ONCE)"
 		)
 		var lounge_node: Node3D = _pending_root.table_builder.get_node_or_null("LoungeEnclosure")
 		_assert_true(
@@ -808,8 +815,8 @@ func _process(_delta: float) -> bool:
 			var v_expected: int = vm.get_expected_sample_count()
 			var v_missing: Array[String] = vm.get_missing_samples()
 			_assert_true(
-				v_expected == 40 and v_loaded == v_expected and v_missing.is_empty(),
-				"All %d OGG voice samples loaded cleanly (got %d, missing=%s)" % [v_expected, v_loaded, str(v_missing)]
+				v_expected == 79 and v_loaded == v_expected and v_missing.is_empty(),
+				"All %d OGG voice samples (66 coach + 13 callout) loaded cleanly (got %d, missing=%s)" % [v_expected, v_loaded, str(v_missing)]
 			)
 
 			# Voice settings must persist cleanly without mutating graphics preset ("ultra").
@@ -879,18 +886,2585 @@ func _process(_delta: float) -> bool:
 				"Aiming idle nudge fires cleanly after 20s (count=%d, clip=%s)" % [_pending_root._idle_nudge_count, vm.last_played_id]
 			)
 
-			# Verify SettingsMenu Audio tab builds cleanly with all 6 controls.
+			# Verify SettingsMenu Audio tab builds cleanly with all 12 controls (incl. BGM, Dynamic Hot BGM & Haptics).
 			var audio_page: Control = smenu._tab_pages[3]
 			_assert_true(
-				audio_page.get_child_count() == 6
+				audio_page.get_child_count() == 12
 				and smenu._slider_groups.has("master_volume")
 				and smenu._slider_groups.has("sfx_volume")
 				and smenu._slider_groups.has("roll_volume")
 				and smenu._slider_groups.has("voice_volume")
+				and smenu._slider_groups.has("music_volume")
 				and smenu._option_groups.has("voice_enabled")
-				and smenu._option_groups.has("voice_space"),
-				"SettingsMenu Audio tab contains all 6 audio/voice controls (rows=%d)" % audio_page.get_child_count()
+				and smenu._option_groups.has("voice_space")
+				and smenu._option_groups.has("music_enabled")
+				and smenu._option_groups.has("dynamic_hot_music")
+				and smenu._option_groups.has("haptics_strength")
+				and smenu._option_groups.has("haptics_roll_enabled"),
+				"SettingsMenu Audio tab contains all 12 audio/voice/BGM/dynamic/haptics controls (rows=%d)" % audio_page.get_child_count()
 			)
+
+		# ------------------------------------------------------------------
+		# 14. MobileControls, InputRouter & Cross-Platform Adaptation Audit
+		# ------------------------------------------------------------------
+		print("--- MobileControls, InputRouter & Cross-Platform Audit ---")
+		var mc: MobileControls = _pending_root.mobile_ctrl
+		var ir: InputRouter = _pending_root.input_router
+		_assert_true(mc != null and mc.layer == 6, "main.tscn has MobileControls child node on CanvasLayer 6")
+		_assert_true(ir != null, "main.tscn has InputRouter intermediate adapter node")
+		_assert_true(
+			not _pending_root.is_mobile_mode
+			and not mc.is_active()
+			and not _pending_root.hud.is_mobile_compact()
+			and ir.get_source_mode() == InputRouter.SourceMode.DESKTOP,
+			"Desktop boots cleanly in DESKTOP mode with MobileControls inactive and full PC HUD"
+		)
+
+		# Switch into Mobile Mode cleanly in Free-Play.
+		_pending_root.enter_free_play()
+		_pending_root.set_mobile_mode(true)
+		_assert_true(
+			_pending_root.is_mobile_mode
+			and mc.is_active()
+			and _pending_root.hud.is_mobile_compact()
+			and ir.get_source_mode() == InputRouter.SourceMode.MOBILE
+			and not _pending_root.hud._top_left_panel.visible
+			and not _pending_root.hud._help_panel.visible
+			and not _pending_root.hud._bottom_center_panel.visible
+			and not _pending_root.hud._bottom_right_panel.visible,
+			"set_mobile_mode(true) activates MobileControls, switches InputRouter to MOBILE, and hides desktop-only HUD panels"
+		)
+		_assert_true(
+			mc._btn_preset.visible and mc._btn_bih.visible and not mc._btn_stages.visible and not mc._btn_coach.visible,
+			"MobileControls shows Free-Play top buttons and hides Challenge buttons in Free-Play"
+		)
+
+		# Verify InputRouter isolates desktop mouse input while in MOBILE mode.
+		var pre_iso_yaw: float = _pending_root.aim_yaw
+		var pre_iso_dist: float = _pending_root.camera_rig.aim_distance
+		var mb_down := InputEventMouseButton.new()
+		mb_down.button_index = MOUSE_BUTTON_LEFT
+		mb_down.pressed = true
+		_pending_root._unhandled_input(mb_down)
+		var mm_drag := InputEventMouseMotion.new()
+		mm_drag.relative = Vector2(120.0, 0.0)
+		_pending_root._unhandled_input(mm_drag)
+		var mw_up := InputEventMouseButton.new()
+		mw_up.button_index = MOUSE_BUTTON_WHEEL_UP
+		mw_up.pressed = true
+		_pending_root._unhandled_input(mw_up)
+		_assert_true(
+			is_equal_approx(_pending_root.aim_yaw, pre_iso_yaw)
+			and is_equal_approx(_pending_root.camera_rig.aim_distance, pre_iso_dist),
+			"InputRouter blocks desktop mouse input while active source is MOBILE"
+		)
+
+		# Verify cycle_free_preset cycles chinese_8ball -> practice_cuts -> sandbox_two_ball.
+		_assert_true(_pending_root.free_play_mode.active_preset == "chinese_8ball", "Free-Play starts on chinese_8ball")
+		mc.action_requested.emit("cycle_free_preset")
+		_assert_true(_pending_root.free_play_mode.active_preset == "practice_cuts", "cycle_free_preset advances to practice_cuts")
+		mc.action_requested.emit("cycle_free_preset")
+		_assert_true(_pending_root.free_play_mode.active_preset == "sandbox_two_ball", "cycle_free_preset advances to sandbox_two_ball")
+
+		# Verify Vernier fine-aim wheel routes cleanly via InputRouter to aim_yaw.
+		var yaw_before_vernier: float = _pending_root.aim_yaw
+		mc.simulate_vernier_drag(100.0)
+		var expected_yaw := yaw_before_vernier + 100.0 * MobileControls.VERNIER_YAW_SENS
+		_assert_true(
+			is_equal_approx(_pending_root.aim_yaw, expected_yaw),
+			"Vernier fine-aim updates aim_yaw accurately via InputRouter (got %.5f, expected %.5f)" % [_pending_root.aim_yaw, expected_yaw]
+		)
+
+		# Verify real Godot InputEventScreenTouch + InputEventScreenDrag routing on Vernier, PowerGauge swipe-left-to-cancel, and 2-finger pinch zoom.
+		var v_center := mc._vernier.get_global_rect().get_center()
+		var yaw_pre_touch: float = _pending_root.aim_yaw
+		var vt0 := InputEventScreenTouch.new()
+		vt0.index = 0
+		vt0.pressed = true
+		vt0.position = v_center
+		mc._input(vt0)
+		var vd0 := InputEventScreenDrag.new()
+		vd0.index = 0
+		vd0.position = v_center + Vector2(0.0, 40.0)
+		vd0.relative = Vector2(0.0, 40.0)
+		mc._input(vd0)
+		var vt1 := InputEventScreenTouch.new()
+		vt1.index = 0
+		vt1.pressed = false
+		vt1.position = v_center + Vector2(0.0, 40.0)
+		mc._input(vt1)
+		_assert_true(
+			is_equal_approx(_pending_root.aim_yaw, yaw_pre_touch + 40.0 * MobileControls.VERNIER_YAW_SENS),
+			"Real InputEventScreenTouch/Drag on VernierWheel updates aim_yaw cleanly"
+		)
+
+		# Power gauge out-of-bounds swipe-left-to-cancel via real ScreenTouch/Drag.
+		var pg_start := mc._power_gauge.get_global_rect().get_center()
+		var pt0 := InputEventScreenTouch.new()
+		pt0.index = 0
+		pt0.pressed = true
+		pt0.position = pg_start
+		mc._input(pt0)
+		var pd_pull := InputEventScreenDrag.new()
+		pd_pull.index = 0
+		pd_pull.position = pg_start + Vector2(0.0, 120.0)
+		mc._input(pd_pull)
+		_assert_true(_pending_root.phase == _pending_root.PlayPhase.CHARGING and mc._cancel_badge.visible, "Real ScreenDrag on PullPowerGauge enters CHARGING and reveals cancel badge")
+		var pd_cancel := InputEventScreenDrag.new()
+		pd_cancel.index = 0
+		pd_cancel.position = pg_start + Vector2(-88.0, 120.0)
+		mc._input(pd_cancel)
+		var pt1 := InputEventScreenTouch.new()
+		pt1.index = 0
+		pt1.pressed = false
+		pt1.position = pg_start + Vector2(-88.0, 120.0)
+		mc._input(pt1)
+		_assert_true(
+			_pending_root.phase == _pending_root.PlayPhase.AIMING and not mc._cancel_badge.visible,
+			"Real out-of-bounds left swipe on PullPowerGauge cancels charge cleanly"
+		)
+
+		# Open-table 2-finger pinch zoom via real ScreenTouch/Drag.
+		var dist_pre_pinch: float = _pending_root.camera_rig.aim_distance
+		var ot0 := InputEventScreenTouch.new()
+		ot0.index = 0
+		ot0.pressed = true
+		ot0.position = Vector2(600.0, 400.0)
+		mc._unhandled_input(ot0)
+		var ot1 := InputEventScreenTouch.new()
+		ot1.index = 1
+		ot1.pressed = true
+		ot1.position = Vector2(800.0, 400.0)
+		mc._unhandled_input(ot1)
+		var od1 := InputEventScreenDrag.new()
+		od1.index = 1
+		od1.position = Vector2(900.0, 400.0)
+		mc._unhandled_input(od1)
+		ot0.pressed = false
+		mc._unhandled_input(ot0)
+		ot1.pressed = false
+		mc._unhandled_input(ot1)
+		_assert_true(
+			_pending_root.camera_rig.aim_distance < dist_pre_pinch - 0.05,
+			"Real 2-finger open-table pinch zooms CameraRig cleanly (%.2f -> %.2f)" % [dist_pre_pinch, _pending_root.camera_rig.aim_distance]
+		)
+
+		# Verify Spin & Elevation Popover opens, updates tip_x/tip_y & elevation, resets, and closes.
+		mc.open_spin_popover()
+		_assert_true(mc.is_spin_popover_open(), "Spin & Elevation popover opens cleanly")
+		mc._popover_strike_pad.tip_edited.emit(0.32, -0.24)
+		mc.elevation_changed.emit(18.0)
+		_assert_true(
+			is_equal_approx(_pending_root.tip_x, 0.32)
+			and is_equal_approx(_pending_root.tip_y, -0.24)
+			and is_equal_approx(_pending_root.user_elevation_deg, 18.0),
+			"Spin popover updates tip_x/tip_y and user_elevation_deg cleanly via InputRouter"
+		)
+		mc.tip_reset_requested.emit()
+		_assert_true(
+			is_equal_approx(_pending_root.tip_x, 0.0) and is_equal_approx(_pending_root.tip_y, 0.0),
+			"Spin popover reset returns tip_x/tip_y to (0, 0)"
+		)
+		mc.close_spin_popover()
+		_assert_true(not mc.is_spin_popover_open(), "Spin & Elevation popover closes cleanly")
+
+		# Verify Ball-in-Hand bar visibility & cancel flow on mobile.
+		mc.action_requested.emit("ball_in_hand")
+		_assert_true(
+			_pending_root.phase == _pending_root.PlayPhase.BALL_IN_HAND
+			and mc._bih_bar.visible
+			and not mc._vernier.visible
+			and not mc._right_shoot_box.visible,
+			"Mobile Ball-in-Hand shows confirmation bar and hides aiming widgets"
+		)
+		mc.bih_cancel_requested.emit()
+		_assert_true(
+			_pending_root.phase == _pending_root.PlayPhase.AIMING
+			and not mc._bih_bar.visible
+			and mc._vernier.visible
+			and mc._right_shoot_box.visible,
+			"Mobile Ball-in-Hand cancel returns cleanly to AIMING"
+		)
+
+		# Verify Pull-Back Power Gauge drag + cancel returns to AIMING without firing.
+		_pending_root.aim_yaw = PI * 0.25
+		var shots_before_cancel: int = _pending_root.active_mode.shot_count
+		mc.simulate_power_drag(0.55, true, true)
+		_assert_true(
+			_pending_root.phase == _pending_root.PlayPhase.AIMING
+			and _pending_root.active_mode.shot_count == shots_before_cancel,
+			"Power gauge drag+cancel returns cleanly to AIMING without firing"
+		)
+
+		# Verify Pull-Back Power Gauge drag + release fires a real C++ shot and hides aiming controls during roll.
+		mc.simulate_power_drag(0.45, false, true)
+		_assert_true(
+			_pending_root.phase == _pending_root.PlayPhase.SIMULATING
+			and _pending_root.sim_bridge.get_last_shot_duration() > 0.1
+			and not mc._vernier.visible
+			and not mc._right_shoot_box.visible,
+			"Power gauge drag+release fires real C++ shot and hides aiming bars while rolling"
+		)
+
+		# Verify Challenge Sand-Table briefing hides mobile aiming controls & solo mode shows Challenge buttons.
+		_pending_root.start_challenge_stage(0, true)
+		_assert_true(
+			not mc._root.visible and not mc._vernier.visible,
+			"MobileControls hides cleanly during Challenge Sand-Table briefing"
+		)
+		_pending_root.start_challenge_solo()
+		_assert_true(
+			mc._root.visible
+			and mc._vernier.visible
+			and mc._right_shoot_box.visible
+			and mc._btn_stages.visible
+			and mc._btn_coach.visible
+			and not mc._btn_preset.visible
+			and not mc._btn_bih.visible,
+			"MobileControls shows Challenge buttons & aiming widgets in Challenge solo play"
+		)
+
+		# Verify set_mobile_mode(false) restores desktop mode cleanly with zero residual state.
+		_pending_root.enter_free_play()
+		_pending_root.set_mobile_mode(false)
+		_assert_true(
+			not _pending_root.is_mobile_mode
+			and not mc.is_active()
+			and not _pending_root.hud.is_mobile_compact()
+			and ir.get_source_mode() == InputRouter.SourceMode.DESKTOP
+			and _pending_root.hud._top_left_panel.visible
+			and _pending_root.hud._bottom_center_panel.visible
+			and _pending_root.hud._bottom_right_panel.visible,
+			"set_mobile_mode(false) cleanly restores full desktop HUD and InputRouter DESKTOP mode"
+		)
+
+		# ------------------------------------------------------------------
+		# 15. CrashDiag & CrashReportModal Isolated Audit
+		# ------------------------------------------------------------------
+		print("--- CrashDiag & CrashReportModal Audit ---")
+		var diag_dir := "user://test_crash_diag"
+		var diag_global := ProjectSettings.globalize_path(diag_dir)
+		DirAccess.make_dir_recursive_absolute(diag_global)
+
+		# Session 1: simulate a pocket-drop crash (no CLEAN_EXIT + mock native_crash.log).
+		var s1_crashed := CrashDiag.begin_session(null, diag_dir)
+		_assert_true(not s1_crashed, "CrashDiag fresh session 1 detects no prior crash")
+		CrashDiag.mark("EVENT_POCKET", "ball=1,pocket=5")
+		CrashDiag.close_trace_file()
+		var mock_native := FileAccess.open(diag_dir + "/native_crash.log", FileAccess.WRITE)
+		_assert_true(mock_native != null, "Mock native_crash.log created in isolated dir")
+		if mock_native != null:
+			mock_native.store_string("SIGNAL 11 (SIGSEGV) fault_addr=0xdeadbeef\n#0 pc 0x0001234 libbilliards_gdext.so\n")
+			mock_native.flush()
+			mock_native.close()
+
+		# Session 2: detects crash, archives native backtrace & breadcrumbs, clears native_crash.log.
+		var s2_crashed := CrashDiag.begin_session(null, diag_dir)
+		_assert_true(s2_crashed and CrashDiag.has_unread_crash(), "CrashDiag session 2 detects prior crash & sets unread flag")
+		var diag_report := CrashDiag.get_display_report()
+		_assert_true(
+			diag_report.contains("EVENT_POCKET")
+			and diag_report.contains("ball=1,pocket=5")
+			and diag_report.contains("SIGSEGV")
+			and diag_report.contains("libbilliards_gdext.so"),
+			"CrashDiag report includes both EVENT_POCKET breadcrumb and native SIGSEGV backtrace"
+		)
+		_assert_true(not FileAccess.file_exists(diag_dir + "/native_crash.log"), "CrashDiag archives and removes native_crash.log after crash detection")
+
+		# Verify CrashReportModal opens, renders report, copies cleanly (headless-safe), and closes.
+		var cmodal: CrashReportModal = _pending_root.crash_modal
+		_assert_true(cmodal != null and cmodal.layer == 20, "main.tscn has CrashReportModal on CanvasLayer 20")
+		if cmodal != null:
+			cmodal.open(diag_report, true)
+			_assert_true(cmodal.is_open() and cmodal._text_edit.text.contains("EVENT_POCKET"), "CrashReportModal opens and displays diagnostic report")
+			cmodal._on_copy_pressed()
+			_assert_true(cmodal._status_lbl.text.contains("已"), "CrashReportModal copy action sets feedback status")
+			cmodal.close()
+			_assert_true(not cmodal.is_open() and not CrashDiag.has_unread_crash(), "CrashReportModal closes cleanly and clears unread crash flag")
+
+		# Session 3: after CLEAN_EXIT, session 3 must NOT falsely report a crash.
+		CrashDiag.mark_lifecycle("CLEAN_EXIT")
+		var s3_crashed := CrashDiag.begin_session(null, diag_dir)
+		_assert_true(not s3_crashed and not CrashDiag.has_unread_crash(), "CrashDiag session 3 after CLEAN_EXIT reports no crash")
+		CrashDiag.close_trace_file()
+		CrashDiag._session_active = false
+
+		# Clean up isolated crash diagnostics test directory.
+		for fname in ["crash_trace.log", "native_crash.log", "last_crash_report.txt"]:
+			var fp := ProjectSettings.globalize_path(diag_dir + "/" + fname)
+			if FileAccess.file_exists(fp):
+				DirAccess.remove_absolute(fp)
+		DirAccess.remove_absolute(diag_global)
+
+		# ------------------------------------------------------------------
+		# 16. MusicManager Lounge Jazz BGM Audit
+		# ------------------------------------------------------------------
+		print("--- MusicManager Lounge Jazz BGM Audit ---")
+		var mm: MusicManager = _pending_root.music
+		_assert_true(mm != null, "main.tscn has MusicManager child node")
+		if mm != null:
+			var m_loaded: int = mm.get_loaded_track_count()
+			var m_expected: int = mm.get_expected_track_count()
+			var m_missing: Array[String] = mm.get_missing_tracks()
+			_assert_true(
+				m_expected == 4 and m_loaded == m_expected and m_missing.is_empty(),
+				"All %d OGG BGM tracks loaded cleanly (got %d, missing=%s)" % [m_expected, m_loaded, str(m_missing)]
+			)
+			var all_non_loop := true
+			for st_var in mm._streams:
+				if st_var is AudioStreamOggVorbis and (st_var as AudioStreamOggVorbis).loop:
+					all_non_loop = false
+			_assert_true(all_non_loop, "All 4 loaded AudioStreamOggVorbis BGM tracks have loop == false")
+
+			# Starts on velvet_break.
+			var first_info: Dictionary = mm.get_current_track_info()
+			_assert_true(
+				str(first_info.get("id", "")) == "velvet_break"
+				and mm.get_current_track_display() == "丝绒夜幕 · 醇厚萨克斯 (Velvet Break - Late Night Sax)",
+				"MusicManager starts on velvet_break (%s)" % mm.get_current_track_display()
+			)
+
+			# Zero missing NotoSansSC glyphs across all 4 new Lounge track Chinese titles.
+			var lounge_glyph_missing := 0
+			for trk_entry in MusicManager.TRACKS:
+				lounge_glyph_missing += UiFont.find_missing_chars(str(trk_entry.get("title_cn", ""))).size()
+			_assert_true(
+				lounge_glyph_missing == 0,
+				"All 4 TRACKS Chinese titles have 0 missing NotoSansSC glyphs (missing=%d)" % lounge_glyph_missing
+			)
+
+			# Verify track_changed signal, 4 unique tracks per cycle, and zero back-to-back repeats across wrap.
+			var sig_count := [0]
+			var on_trk := func(_info: Dictionary) -> void: sig_count[0] += 1
+			mm.track_changed.connect(on_trk)
+
+			var cycle1_seen: Dictionary = {str(first_info.get("id", "")): true}
+			var prev_id := str(first_info.get("id", ""))
+			var no_repeat := true
+			for _k in range(4):
+				var next_info: Dictionary = mm.next_track()
+				var nid := str(next_info.get("id", ""))
+				if nid == prev_id:
+					no_repeat = false
+				if _k < 3:
+					cycle1_seen[nid] = true
+				prev_id = nid
+			mm.track_changed.disconnect(on_trk)
+			_assert_true(
+				cycle1_seen.size() == 4 and no_repeat and sig_count[0] == 4,
+				"4 consecutive next_track() calls cover all 4 unique tracks with zero back-to-back repeats & emit track_changed x4 (unique=%d, no_repeat=%s, emits=%d)" % [cycle1_seen.size(), str(no_repeat), sig_count[0]]
+			)
+
+			# Music settings persist cleanly without mutating graphics preset ('ultra').
+			gset.apply_preset("ultra")
+			gset.set_value("music_enabled", false)
+			gset.set_value("music_volume", 0.30)
+			gmgr.apply_all(gset)
+			var m_cfg_off: Dictionary = mm.get_music_settings()
+			_assert_true(
+				gset.preset == "ultra"
+				and not bool(m_cfg_off.get("enabled", true))
+				and is_equal_approx(float(m_cfg_off.get("volume", -1.0)), 0.30),
+				"Music settings sync cleanly without altering 'ultra' preset"
+			)
+			_assert_true(gset.save_settings(), "GraphicsSettings saves music settings to isolated JSON")
+			var gset_m_reload := GraphicsSettings.new(TEST_GFX_PATH)
+			_assert_true(
+				gset_m_reload.preset == "ultra"
+				and not gset_m_reload.music_enabled
+				and is_equal_approx(gset_m_reload.music_volume, 0.30),
+				"GraphicsSettings reloads music settings without altering 'ultra' preset"
+			)
+
+			# Voice ducking ramp down (fast dip) and gentle release in _process().
+			mm.set_voice_ducking(true)
+			_assert_true(mm.is_voice_ducking(), "set_voice_ducking(true) sets ducking state")
+			mm._process(0.1)
+			var duck_mid_down := mm.get_duck_db()
+			_assert_true(duck_mid_down < -2.0 and duck_mid_down > -7.6, "Voice ducking dips fast in _process(0.1) (got %.2f dB)" % duck_mid_down)
+			mm._process(0.5)
+			_assert_true(is_equal_approx(mm.get_duck_db(), -7.5), "Voice ducking settles at -7.5 dB (got %.2f dB)" % mm.get_duck_db())
+
+			mm.set_voice_ducking(false)
+			_assert_true(not mm.is_voice_ducking(), "set_voice_ducking(false) clears ducking state")
+			mm._process(0.1)
+			var duck_mid_up := mm.get_duck_db()
+			_assert_true(duck_mid_up > -7.5 and duck_mid_up < -5.5, "Voice ducking releases gently in _process(0.1) (got %.2f dB)" % duck_mid_up)
+			mm._process(1.0)
+			_assert_true(is_equal_approx(mm.get_duck_db(), 0.0), "Voice ducking returns cleanly to 0.0 dB (got %.2f dB)" % mm.get_duck_db())
+
+			# App pause/resume lifecycle state.
+			mm.set_app_paused(true)
+			_assert_true(mm.is_app_paused(), "set_app_paused(true) pauses MusicManager state")
+			mm.set_app_paused(false)
+			_assert_true(not mm.is_app_paused(), "set_app_paused(false) resumes MusicManager state")
+
+			# settings_menu.next_music_requested re-enables music, advances track, and updates label & banner.
+			var pre_skip_id := str(mm.get_current_track_info().get("id", ""))
+			smenu.next_music_requested.emit()
+			var post_skip_id := str(mm.get_current_track_info().get("id", ""))
+			_assert_true(
+				gset.music_enabled
+				and post_skip_id != pre_skip_id
+				and smenu._music_track_lbl.text == mm.get_current_track_display()
+				and _pending_root.hud._banner_label.text.contains("正在播放"),
+				"settings_menu.next_music_requested re-enables BGM, skips track, updates label & banner"
+			)
+
+			# KEY_N routes cleanly via InputRouter -> next_music.
+			var pre_n_id := str(mm.get_current_track_info().get("id", ""))
+			var n_ev := InputEventKey.new()
+			n_ev.keycode = KEY_N
+			n_ev.pressed = true
+			_pending_root._unhandled_input(n_ev)
+			var post_n_id := str(mm.get_current_track_info().get("id", ""))
+			_assert_true(
+				post_n_id != pre_n_id and _pending_root.hud._banner_label.text.contains("正在播放"),
+				"KEY_N skips to next BGM track and shows banner (%s -> %s)" % [pre_n_id, post_n_id]
+			)
+
+			# Restore music defaults for clean teardown.
+			gset.set_value("music_enabled", true)
+			gset.set_value("music_volume", 0.45)
+			gmgr.apply_all(gset)
+
+		# ------------------------------------------------------------------
+		# 17. Mobile + Desktop GPU/CPU Performance Optimization Audit
+		# ------------------------------------------------------------------
+		print("--- Section 17: GPU + CPU Performance Optimization Audit ---")
+
+		# 17a. VfxManager uses CPUParticles3D exclusively (zero GPUParticles3D compute passes)
+		# and enforces burst rate-limiting without breaking normal emission.
+		var vfx_cpu_count := 0
+		var vfx_gpu_count := 0
+		for vchild in _pending_root.vfx.get_children():
+			if vchild is CPUParticles3D:
+				vfx_cpu_count += 1
+			elif vchild is GPUParticles3D:
+				vfx_gpu_count += 1
+		_assert_true(
+			vfx_gpu_count == 0 and vfx_cpu_count == 13,
+			"VfxManager uses CPUParticles3D exclusively including CueFirePlume & CueFireBurst (cpu=%d, gpu=%d)" % [vfx_cpu_count, vfx_gpu_count]
+		)
+		_pending_root.vfx.set_vfx_enabled(true)
+		_pending_root.vfx._recent_impact_times_ms.clear()
+		_pending_root.vfx._last_impact_emit_ms = -1000
+		_pending_root.vfx._last_impact_impulse = 0.0
+		var burst_base: int = _pending_root.vfx.total_impact_emissions
+		for bi in range(6):
+			_pending_root.vfx.emit_impact_burst(Vector3(0.1 * float(bi), 0.03, 0.0), 0.60 + 0.10 * float(bi))
+		var burst_delta: int = _pending_root.vfx.total_impact_emissions - burst_base
+		_assert_true(
+			burst_delta == VfxManager.IMPACT_MAX_PER_WINDOW,
+			"VfxManager impact burst window caps rapid multi-ball collisions cleanly (emitted=%d/%d)" % [burst_delta, VfxManager.IMPACT_MAX_PER_WINDOW]
+		)
+
+		# 17b. TableBuilder shadow caster pruning (non-ball static geometry OFF, Ball_0 ON).
+		var tb: TableBuilder = _pending_root.table_builder
+		var non_casters_ok := true
+		for cname in ["RoomFloor", "StraightCushions", "RoundedJawArcs", "PocketNets", "LeatherCastings"]:
+			var cnode := tb.get_node_or_null(cname) as GeometryInstance3D
+			if cnode == null or cnode.cast_shadow != GeometryInstance3D.SHADOW_CASTING_SETTING_OFF:
+				non_casters_ok = false
+				push_error("Expected SHADOW_CASTING_SETTING_OFF on TableBuilder/" + cname)
+		var rails_root := tb.get_node_or_null("BallReturnRails")
+		var rail_meshes := 0
+		if rails_root != null:
+			for rch in rails_root.get_children():
+				if rch is GeometryInstance3D:
+					rail_meshes += 1
+					if (rch as GeometryInstance3D).cast_shadow != GeometryInstance3D.SHADOW_CASTING_SETTING_OFF:
+						non_casters_ok = false
+		var wells_node := tb.get_node_or_null("PocketWells")
+		if wells_node != null:
+			for wch in wells_node.get_children():
+				if wch is GeometryInstance3D and (wch as GeometryInstance3D).cast_shadow != GeometryInstance3D.SHADOW_CASTING_SETTING_OFF:
+					non_casters_ok = false
+		var ball0_node := _pending_root.ball_manager.get_node_or_null("Ball_0") as GeometryInstance3D
+		_assert_true(
+			non_casters_ok and rail_meshes > 0 and ball0_node != null and ball0_node.cast_shadow == GeometryInstance3D.SHADOW_CASTING_SETTING_ON,
+			"TableBuilder prunes all non-ball shadow casters (rails=%d) while Ball_0 keeps SHADOW_CASTING_SETTING_ON" % rail_meshes
+		)
+
+		# 17c. BallManager packed AO + cloth.gdshader ball_ao_count tracks active visible ball count accurately.
+		_pending_root.enter_free_play()
+		_pending_root.load_rack_preset("sandbox_two_ball")
+		var two_ao_count: int = _pending_root.ball_manager.get_ball_ao_active_count()
+		var two_shader_count: int = int(tb._cloth_mat.get_shader_parameter("ball_ao_count"))
+		var two_ao_arr: PackedVector4Array = _pending_root.ball_manager.get_ball_ao_array()
+		var two_packed_ok := (two_ao_arr.size() == 16 and two_ao_arr[0].w > 0.5 and two_ao_arr[1].w > 0.5 and is_equal_approx(two_ao_arr[2].w, 0.0))
+		_assert_true(
+			two_ao_count == 2 and two_shader_count == 2 and two_packed_ok,
+			"Packed contact AO reports ball_ao_count=2 on sandbox_two_ball (bm=%d, shader=%d)" % [two_ao_count, two_shader_count]
+		)
+		_pending_root.load_rack_preset("chinese_8ball")
+		var full_ao_count: int = _pending_root.ball_manager.get_ball_ao_active_count()
+		var full_shader_count: int = int(tb._cloth_mat.get_shader_parameter("ball_ao_count"))
+		_assert_true(
+			full_ao_count == 16 and full_shader_count == 16,
+			"Packed contact AO reports ball_ao_count=16 on chinese_8ball (bm=%d, shader=%d)" % [full_ao_count, full_shader_count]
+		)
+
+		# 17d. GraphicsManager.compute_effective_3d_scale normalizes mobile 2K/OLED while leaving desktop 100% untouched.
+		var mob_med_scale := GraphicsManager.compute_effective_3d_scale(0.85, Vector2i(3200, 1440), true)
+		var desk_4k_scale := GraphicsManager.compute_effective_3d_scale(1.0, Vector2i(3840, 2160), false)
+		_assert_true(
+			mob_med_scale < 0.60 and absf(mob_med_scale - 0.566667) < 0.005,
+			"Mobile 3200x1440 Medium effective 3D scale normalized to ~0.5667 (got %.4f)" % mob_med_scale
+		)
+		_assert_true(
+			is_equal_approx(desk_4k_scale, 1.0),
+			"Desktop 3840x2160 effective 3D scale remains exact 1.0 (got %.4f)" % desk_4k_scale
+		)
+
+		# 17e. ProceduralAudio cushion & jaw burst throttling caps spikes without blocking normal hits.
+		var pa: ProceduralAudio = _pending_root.audio
+		pa._recent_cushion_times_ms.clear()
+		pa._last_cushion_time_ms = -1000
+		pa._last_cushion_impulse = 0.0
+		pa.play_cushion(0.60, Vector3.ZERO)
+		var cush_after_one: int = pa._recent_cushion_times_ms.size()
+		pa.play_cushion(0.35, Vector3.ZERO) # Weaker hit within 8ms -> dropped
+		var cush_after_weak: int = pa._recent_cushion_times_ms.size()
+		pa.play_cushion(0.80, Vector3.ZERO)
+		pa.play_cushion(0.95, Vector3.ZERO)
+		pa.play_cushion(1.10, Vector3.ZERO) # 4th hit in 25ms -> capped at 3
+		var cush_after_burst: int = pa._recent_cushion_times_ms.size()
+		_assert_true(
+			cush_after_one == 1 and cush_after_weak == 1 and cush_after_burst == 3,
+			"ProceduralAudio cushion burst limiter accepts normal hit, drops weaker echo, and caps at 3/25ms (1->%d, weak->%d, burst->%d)" % [cush_after_one, cush_after_weak, cush_after_burst]
+		)
+
+		pa._recent_jaw_times_ms.clear()
+		pa._last_jaw_time_ms = -1000
+		pa._last_jaw_impulse = 0.0
+		pa.play_jaw(0.55, Vector3.ZERO)
+		pa.play_jaw(0.30, Vector3.ZERO)
+		pa.play_jaw(0.75, Vector3.ZERO)
+		pa.play_jaw(0.90, Vector3.ZERO)
+		pa.play_jaw(1.05, Vector3.ZERO)
+		_assert_true(
+			pa._recent_jaw_times_ms.size() == 3,
+			"ProceduralAudio jaw burst limiter caps rapid multi-jaw collisions at 3/25ms (got %d)" % pa._recent_jaw_times_ms.size()
+		)
+
+		# 17f. CrashDiag buffered mark(..., false) archives cleanly on close_trace_file().
+		var perf_diag_dir := "user://test_crash_diag_perf"
+		var perf_diag_global := ProjectSettings.globalize_path(perf_diag_dir)
+		DirAccess.make_dir_recursive_absolute(perf_diag_global)
+		CrashDiag.begin_session(null, perf_diag_dir)
+		CrashDiag.mark("BUFFERED_BREADCRUMB", "non_blocking=true", false)
+		CrashDiag.close_trace_file()
+		var buf_crashed := CrashDiag.begin_session(null, perf_diag_dir)
+		var buf_report := CrashDiag.get_display_report()
+		_assert_true(
+			buf_crashed and buf_report.contains("BUFFERED_BREADCRUMB") and buf_report.contains("non_blocking=true"),
+			"CrashDiag buffered mark() archives cleanly when close_trace_file() flushes"
+		)
+		CrashDiag.close_trace_file()
+		CrashDiag._session_active = false
+		for fname in ["crash_trace.log", "native_crash.log", "last_crash_report.txt"]:
+			var fp := ProjectSettings.globalize_path(perf_diag_dir + "/" + fname)
+			if FileAccess.file_exists(fp):
+				DirAccess.remove_absolute(fp)
+		DirAccess.remove_absolute(perf_diag_global)
+
+		# 18. 3D Coach Avatar Rig, Animations, Reactions, Sightline Avoidance & Settings Toggle
+		var coach: CoachAvatarController = _pending_root.coach_avatar
+		_assert_true(coach != null and coach.is_loaded(), "3D CoachAvatarController loaded coach_avatar.glb cleanly")
+		_assert_true(coach.get_skeleton_bone_count() == 23, "CoachAvatar Skeleton3D has 23 humanoid bones (got %d)" % coach.get_skeleton_bone_count())
+		var anims := coach.get_available_animations()
+		var has_core_anims := (
+			anims.size() == 12
+			and anims.has("idle_lounge") and anims.has("idle_watch") and anims.has("react_talk")
+			and anims.has("react_cheer") and anims.has("react_tease") and anims.has("react_nudge")
+			and anims.has("react_celebrate")
+			and anims.has("walk_cycle") and anims.has("billiard_stance_enter")
+			and anims.has("billiard_aim_stroke") and anims.has("billiard_shoot")
+			and anims.has("billiard_stance_exit")
+		)
+		_assert_true(has_core_anims, "CoachAvatar exposes all 12 animation clips (7 lounge/reaction + 5 billiard, got %d)" % anims.size())
+		coach.trigger_reaction("cheer")
+		var cheer_anim := coach.get_current_animation()
+		coach.trigger_reaction("tease")
+		var tease_anim := coach.get_current_animation()
+		coach.trigger_reaction("nudge")
+		var nudge_anim := coach.get_current_animation()
+		_assert_true(
+			cheer_anim == "react_cheer" and tease_anim == "react_tease" and nudge_anim == "react_nudge",
+			"CoachAvatar reaction state triggers react_cheer/react_tease/react_nudge cleanly (%s/%s/%s)" % [cheer_anim, tease_anim, nudge_anim]
+		)
+		# Verify automatic sightline repositioning away from obstructing camera at North-Right spot
+		coach.set_app_context("aiming")
+		coach.update_tracking(Vector3(0.35, 0.60, -1.40), Vector3(-0.4, 0.03, 0.0), 0.0, Vector3.ZERO, true)
+		_assert_true(
+			coach.get_active_spot_index() != 0,
+			"CoachAvatar repositions away when camera occupies primary North-Right spot (spot=%d)" % coach.get_active_spot_index()
+		)
+		# Verify Settings toggle & persistence for show_coach_avatar without breaking preset detection
+		var preset_before := gset.preset
+		gset.set_value("show_coach_avatar", false)
+		_pending_root.graphics_mgr.apply_all(gset)
+		var off_ok := (not coach.is_avatar_enabled() and gset.preset == preset_before)
+		gset.save_settings()
+		var coach_gset_reload := GraphicsSettings.new(gset.get_save_path())
+		var persist_ok := (coach_gset_reload.show_coach_avatar == false)
+		gset.set_value("show_coach_avatar", true)
+		_pending_root.graphics_mgr.apply_all(gset)
+		_assert_true(
+			off_ok and persist_ok and coach.is_avatar_enabled(),
+			"show_coach_avatar setting toggles CoachAvatar cleanly, persists to JSON, and preserves preset"
+		)
+
+		# 18b. ReflectionProbe stays scoped to table (excludes 3D coach), disables box_projection/ambient spill,
+		#      and re-bakes cleanly whenever cloth_theme changes between green and blue!
+		tb.set_cloth_theme("green")
+		var rp_green: ReflectionProbe = tb._reflection_probe
+		tb.set_cloth_theme("blue")
+		var rp_blue: ReflectionProbe = tb._reflection_probe
+		_assert_true(
+			rp_green != null and rp_blue != null and rp_blue != rp_green,
+			"TableBuilder rebuilds ReflectionProbe on cloth_theme switch so cubemap never stays stale green"
+		)
+		_assert_true(
+			not rp_blue.box_projection and rp_blue.ambient_mode == ReflectionProbe.AMBIENT_DISABLED and rp_blue.size.z < 2.0 and rp_blue.intensity <= 0.50,
+			"ReflectionProbe disables box_projection & ambient override, keeps subtle intensity (%.2f), and excludes 3D coach (size.z=%.2f)" % [rp_blue.intensity, rp_blue.size.z]
+		)
+
+		# 19. Unified Bundled CJK Font (Zero-Tofu Audit) & Interactive Billiard Glossary Modal
+		var ufont := UiFont.get_font_file()
+		_assert_true(ufont != null, "UiFont loads bundled OFL NotoSansSC-Medium.otf cleanly")
+		_assert_true(
+			UiFont.has_char(0xFF08) and UiFont.has_char(0xFF09) and UiFont.find_missing_chars("齿轮摩擦（CIT）越会把目标球「带厚」").is_empty(),
+			"UiFont natively maps U+FF08/U+FF09 and mixed Latin+CJK punctuation with zero tofu"
+		)
+		var all_gloss := BilliardGlossary.get_all_entries()
+		_assert_true(all_gloss.size() >= 20, "BilliardGlossary provides >=20 deep slang & physics entries (got %d)" % all_gloss.size())
+		var gloss_missing_total := 0
+		var gloss_fields_ok := true
+		for g_entry in all_gloss:
+			for fkey in ["short_title", "title", "slang", "plain_meaning", "physics_deep_dive", "real_table_tip"]:
+				var txt := str(g_entry.get(fkey, ""))
+				if txt.is_empty():
+					gloss_fields_ok = false
+				gloss_missing_total += UiFont.find_missing_chars(txt).size()
+		var stage_gloss_ok := true
+		for st_dict in ChallengeCatalog.get_all_stages():
+			var gids: Array = st_dict.get("glossary_ids", [])
+			if gids.is_empty() or BilliardGlossary.get_entries_for_ids(gids).size() != gids.size():
+				stage_gloss_ok = false
+			for skey in ["tier_label", "title", "skill_tag", "story_hook", "coach_recipe"]:
+				gloss_missing_total += UiFont.find_missing_chars(str(st_dict.get(skey, ""))).size()
+		_assert_true(
+			gloss_fields_ok and stage_gloss_ok and gloss_missing_total == 0,
+			"All 15 stages & %d glossary entries resolve cleanly with 0 missing glyphs in NotoSansSC" % all_gloss.size()
+		)
+		var gmodal: GlossaryModal = _pending_root.glossary_modal
+		_assert_true(gmodal != null and not gmodal.is_open(), "GlossaryModal mounted cleanly and closed initially")
+		_pending_root.start_challenge_stage(5, true) # L6 (thin_thick + cit_throw)
+		_pending_root.open_stage_glossary(["thin_thick", "cit_throw"], "cit_throw")
+		var opened_stage_ok := (gmodal.is_open() and gmodal.get_active_term_id() == "cit_throw" and not gmodal.is_encyclopedia_mode())
+		_pending_root.open_glossary_encyclopedia("running_english")
+		var opened_enc_ok := (gmodal.is_open() and gmodal.is_encyclopedia_mode() and gmodal.get_active_term_id() == "running_english")
+		gmodal.close()
+		_assert_true(
+			opened_stage_ok and opened_enc_ok and not gmodal.is_open(),
+			"GlossaryModal opens focused on L6 CIT term, switches to Encyclopedia mode, and closes cleanly"
+		)
+
+		# ------------------------------------------------------------------
+		# 20. Forza Shot Callouts, Multi-Pot Cascade, NBA-Jam Fireball Combo
+		#     & Strict Two-Stage Sequential Announcer -> Coach Voice Queue
+		# ------------------------------------------------------------------
+		print("--- Section 20: Shot Callouts, Hot-Hand Fireball & Two-Stage Voice Queue ---")
+		var sc_hud: ShotCalloutHud = _pending_root.shot_callout_hud
+		_assert_true(sc_hud != null and sc_hud.layer == 8, "main.tscn mounts ShotCalloutHud cleanly on CanvasLayer 8")
+
+		# 20a. Pure-rules ShotCalloutClassifier covers all 9 pot modes + scratch + multi-pot!
+		var sum_clean := {"events": [
+			{"time": 0.20, "type": "ball_ball", "ball_a": 0, "ball_b": 1},
+			{"time": 0.65, "type": "ball_pocketed", "ball_a": 1, "pocket_index": 2},
+		]}
+		var c_clean := ShotCalloutClassifier.classify_pocket_event(sum_clean, 1, 2, 0.65, {}, false, 1)
+		_assert_true(c_clean["kind"] == "clean_swish" and c_clean["title"] == "空心入袋" and c_clean["voice_id"] == "callout_clean_swish", "Classifier detects clean_swish (%s)" % str(c_clean["kind"]))
+
+		var sum_kiss := {"events": [
+			{"time": 0.20, "type": "ball_ball", "ball_a": 0, "ball_b": 2},
+			{"time": 0.58, "type": "ball_jaw", "ball_a": 2},
+			{"time": 0.68, "type": "ball_pocketed", "ball_a": 2, "pocket_index": 0},
+		]}
+		var c_kiss := ShotCalloutClassifier.classify_pocket_event(sum_kiss, 2, 0, 0.68, {}, false, 1)
+		_assert_true(c_kiss["kind"] == "jaw_kiss" and c_kiss["voice_id"] == "callout_jaw_kiss", "Classifier detects jaw_kiss (%s)" % str(c_kiss["kind"]))
+
+		var sum_rattle := {"events": [
+			{"time": 0.20, "type": "ball_ball", "ball_a": 0, "ball_b": 3},
+			{"time": 0.55, "type": "ball_jaw", "ball_a": 3},
+			{"time": 0.62, "type": "ball_jaw", "ball_a": 3},
+			{"time": 0.72, "type": "ball_pocketed", "ball_a": 3, "pocket_index": 5},
+		]}
+		var c_rattle := ShotCalloutClassifier.classify_pocket_event(sum_rattle, 3, 5, 0.72, {}, false, 1)
+		_assert_true(c_rattle["kind"] == "jaw_rattle" and c_rattle["voice_id"] == "callout_jaw_rattle", "Classifier detects jaw_rattle (%s)" % str(c_rattle["kind"]))
+
+		var sum_bank := {"events": [
+			{"time": 0.20, "type": "ball_ball", "ball_a": 0, "ball_b": 12},
+			{"time": 0.50, "type": "ball_cushion", "ball_a": 12},
+			{"time": 0.95, "type": "ball_pocketed", "ball_a": 12, "pocket_index": 3},
+		]}
+		var c_bank := ShotCalloutClassifier.classify_pocket_event(sum_bank, 12, 3, 0.95, {}, false, 1)
+		_assert_true(c_bank["kind"] == "bank" and c_bank["title"] == "一库翻袋" and c_bank["voice_id"] == "callout_bank" and ShotCalloutClassifier.is_striped_ball(12), "Classifier detects 1-cushion bank on striped ball 12 (%s)" % str(c_bank["kind"]))
+
+		var sum_mbank := {"events": [
+			{"time": 0.20, "type": "ball_ball", "ball_a": 0, "ball_b": 7},
+			{"time": 0.45, "type": "ball_cushion", "ball_a": 7},
+			{"time": 0.78, "type": "ball_cushion", "ball_a": 7},
+			{"time": 1.10, "type": "ball_pocketed", "ball_a": 7, "pocket_index": 4},
+		]}
+		var c_mbank := ShotCalloutClassifier.classify_pocket_event(sum_mbank, 7, 4, 1.10, {}, false, 1)
+		_assert_true(c_mbank["kind"] == "multi_bank" and c_mbank["voice_id"] == "callout_multi_bank", "Classifier detects >=2-cushion multi_bank (%s)" % str(c_mbank["kind"]))
+
+		var sum_combo := {"events": [
+			{"time": 0.15, "type": "ball_ball", "ball_a": 0, "ball_b": 4},
+			{"time": 0.30, "type": "ball_ball", "ball_a": 4, "ball_b": 9},
+			{"time": 0.65, "type": "ball_pocketed", "ball_a": 9, "pocket_index": 2},
+		]}
+		var c_combo := ShotCalloutClassifier.classify_pocket_event(sum_combo, 9, 2, 0.65, {}, false, 1)
+		_assert_true(c_combo["kind"] == "combo" and c_combo["title"] == "隔山打牛" and c_combo["voice_id"] == "callout_combo", "Classifier detects combo pot (%s)" % str(c_combo["kind"]))
+
+		var c_masse := ShotCalloutClassifier.classify_pocket_event(sum_clean, 8, 2, 0.65, {"elevation_deg": 32.0, "tip_x": 0.60}, false, 1)
+		_assert_true(c_masse["kind"] == "masse" and c_masse["ball_label"] == "黑八" and c_masse["voice_id"] == "callout_masse", "Classifier detects masse curve pot on Black 8 (%s)" % str(c_masse["kind"]))
+
+		var c_break := ShotCalloutClassifier.classify_pocket_event(sum_clean, 5, 1, 0.65, {}, true, 1)
+		_assert_true(c_break["kind"] == "break_pot" and c_break["voice_id"] == "callout_break_pot", "Classifier detects opening break_pot (%s)" % str(c_break["kind"]))
+
+		var c_double := ShotCalloutClassifier.classify_pocket_event(sum_clean, 6, 1, 0.80, {}, false, 2)
+		var c_triple := ShotCalloutClassifier.classify_pocket_event(sum_clean, 10, 5, 0.95, {}, false, 3)
+		_assert_true(c_double["voice_id"] == "callout_double" and c_triple["voice_id"] == "callout_triple", "Classifier escalates multi-pot voices (2nd=callout_double, 3rd=callout_triple)")
+
+		var c_scratch := ShotCalloutClassifier.classify_pocket_event(sum_clean, 0, 0, 0.90, {}, false, 0)
+		_assert_true(bool(c_scratch["is_scratch"]) and c_scratch["kind"] == "scratch", "Classifier detects cue ball scratch cleanly")
+
+		# 20b. Zero-tofu check across EVERY callout title, subtitle, and Hot-Hand badge string!
+		var callout_glyph_missing := 0
+		for co_item in [c_clean, c_kiss, c_rattle, c_bank, c_mbank, c_combo, c_masse, c_break, c_double, c_triple, c_scratch]:
+			callout_glyph_missing += UiFont.find_missing_chars(str(co_item["title"])).size()
+			callout_glyph_missing += UiFont.find_missing_chars(str(co_item["subtitle"])).size()
+			callout_glyph_missing += UiFont.find_missing_chars(str(co_item["ball_label"])).size()
+		for htier in [1, 2, 3]:
+			callout_glyph_missing += UiFont.find_missing_chars(ShotCalloutHud.get_hot_tier_label(htier, htier + 2)).size()
+		_assert_true(callout_glyph_missing == 0, "All Forza callout titles, subtitles & Hot-Hand badges have 0 missing NotoSansSC glyphs")
+
+		# 20c. Live 3-ball multi-pot cascade -> Fireball Tier 2 ignition -> 5-pot Blue Supernova Tier 3 -> Two-Stage Voice Order -> Miss Reset!
+		_pending_root.enter_free_play()
+		_pending_root.voice.reset_queued_sequence()
+		_pending_root._pending_shot_summary = sum_bank.duplicate(true)
+		_pending_root._last_shot_input = {"elevation_deg": 3.0, "tip_x": 0.0}
+		_pending_root._shot_pots_in_stroke = 0
+		_pending_root._shot_had_object_pot = false
+		_pending_root._shot_scratched = false
+		_pending_root._shot_is_opening_break = false
+		var hot_burst_before: int = _pending_root.vfx.total_hot_burst_emissions
+
+		# Pot 3 balls rapidly in one stroke!
+		_pending_root._handle_live_ball_pocketed_callout(12, 3, 0.95) # 1st -> callout_bank
+		_pending_root._handle_live_ball_pocketed_callout(6, 1, 1.15)  # 2nd -> callout_double
+		_pending_root._handle_live_ball_pocketed_callout(10, 5, 1.30) # 3rd -> callout_triple + projected Tier 2 -> callout_on_fire!
+		# Coach reaction queued after shot ends:
+		_pending_root.voice.queue_great()
+
+		# Step ShotCalloutHud so all 3 staggered banners pop cleanly & ignite Fireball Tier 2 on Ball_0!
+		for _st in range(18):
+			sc_hud._process(0.10)
+			_pending_root.ball_manager._process(0.10)
+
+		var seq: Array[String] = _pending_root.voice.last_queued_sequence
+		var order_ok := (
+			seq.size() == 5
+			and seq[0] == "callout_bank"
+			and seq[1] == "callout_double"
+			and seq[2] == "callout_triple"
+			and seq[3] == "callout_on_fire"
+			and VoiceManager.GREAT_POOL.has(seq[4])
+		)
+		_assert_true(
+			order_ok,
+			"Strict 2-stage sequential voice queue plays ALL announcer callouts FIRST, then coach reaction LAST (%s)" % str(seq)
+		)
+		_assert_true(
+			sc_hud.get_streak_count() == 3
+			and is_equal_approx(sc_hud.get_multiplier(), 1.5)
+			and sc_hud.get_hot_tier() == 2
+			and is_equal_approx(_pending_root.ball_manager.get_cue_hot_level(), 2.0)
+			and _pending_root.vfx.get_cue_hot_tier() == 2
+			and _pending_root.vfx.total_hot_burst_emissions > hot_burst_before,
+			"3-ball streak activates x1.5 multiplier, Tier 2 Fireball on Ball_0 & CPUParticles3D flame burst (streak=%d, hot=%.1f, vfx_tier=%d)" % [sc_hud.get_streak_count(), _pending_root.ball_manager.get_cue_hot_level(), _pending_root.vfx.get_cue_hot_tier()]
+		)
+
+		# Extend streak to 5 pots -> Tier 3 Blue Plasma Supernova (x2.5 + callout_unstoppable)!
+		_pending_root._shot_pots_in_stroke = 0
+		_pending_root._handle_live_ball_pocketed_callout(1, 2, 0.50)
+		_pending_root._handle_live_ball_pocketed_callout(2, 0, 0.70)
+		for _st2 in range(14):
+			sc_hud._process(0.10)
+			_pending_root.ball_manager._process(0.10)
+		_assert_true(
+			sc_hud.get_streak_count() == 5
+			and is_equal_approx(sc_hud.get_multiplier(), 2.5)
+			and sc_hud.get_hot_tier() == 3
+			and is_equal_approx(_pending_root.ball_manager.get_cue_hot_level(), 3.0)
+			and _pending_root.vfx.get_cue_hot_tier() == 3
+			and _pending_root.voice.last_queued_sequence.has("callout_unstoppable"),
+			"5-ball streak escalates to Tier 3 Blue Plasma Supernova (x2.5 + callout_unstoppable)"
+		)
+
+		# Scratch immediately extinguishes fireball & resets streak to 0 cleanly!
+		_pending_root._handle_live_ball_pocketed_callout(0, 0, 0.90)
+		for _st3 in range(10):
+			sc_hud._process(0.10)
+			_pending_root.ball_manager._process(0.10)
+		_assert_true(
+			sc_hud.get_streak_count() == 0
+			and sc_hud.get_hot_tier() == 0
+			and is_equal_approx(_pending_root.ball_manager.get_cue_hot_level(), 0.0)
+			and _pending_root.vfx.get_cue_hot_tier() == 0,
+			"Cue ball scratch extinguishes fireball & resets streak/multiplier cleanly"
+		)
+
+		# 20d. Single-Source-of-Truth Announcer <-> Coach Contextual Pot Alignment Regression!
+		var sum_carom := {"events": [
+			{"time": 0.15, "type": "ball_ball", "ball_a": 0, "ball_b": 6},
+			{"time": 0.28, "type": "ball_ball", "ball_a": 6, "ball_b": 11},
+			{"time": 0.65, "type": "ball_pocketed", "ball_a": 6, "pocket_index": 2},
+		]}
+		var c_carom := ShotCalloutClassifier.classify_pocket_event(sum_carom, 6, 2, 0.65, {}, false, 1)
+		_assert_true(c_carom["kind"] == "carom" and c_carom["voice_id"] == "callout_carom", "Classifier detects carom pot (%s)" % str(c_carom["kind"]))
+
+		# Verify same-timestamp ball_jaw/ball_cushion boundary (t_ev <= pocket_time + 1e-5) & classify_shot_pockets.
+		var sum_same_ts_jaw := {"events": [
+			{"time": 0.20, "type": "ball_ball", "ball_a": 0, "ball_b": 2},
+			{"time": 0.68, "type": "ball_jaw", "ball_a": 2},
+			{"time": 0.68, "type": "ball_pocketed", "ball_a": 2, "pocket_index": 0},
+		]}
+		var shot_pockets := ShotCalloutClassifier.classify_shot_pockets(sum_same_ts_jaw)
+		_assert_true(
+			shot_pockets.size() == 1 and str(shot_pockets[0].get("kind", "")) == "jaw_kiss",
+			"classify_shot_pockets counts same-timestamp ball_jaw as jaw_kiss (count=%d, kind=%s)" % [shot_pockets.size(), str(shot_pockets[0].get("kind", "")) if not shot_pockets.is_empty() else "none"]
+		)
+
+		# Verify select_coach_pot_category priority across all 9 kinds + multi-pot + force_great + hot_tier_upgraded + fallbacks.
+		var cat_map_ok := (
+			ShotCalloutClassifier.select_coach_pot_category([c_clean]) == "clean"
+			and ShotCalloutClassifier.select_coach_pot_category([c_kiss]) == "jaw_kiss"
+			and ShotCalloutClassifier.select_coach_pot_category([c_rattle]) == "jaw_rattle"
+			and ShotCalloutClassifier.select_coach_pot_category([c_bank]) == "bank"
+			and ShotCalloutClassifier.select_coach_pot_category([c_mbank]) == "bank"
+			and ShotCalloutClassifier.select_coach_pot_category([c_combo]) == "combo"
+			and ShotCalloutClassifier.select_coach_pot_category([c_carom]) == "combo"
+			and ShotCalloutClassifier.select_coach_pot_category([c_masse]) == "great"
+			and ShotCalloutClassifier.select_coach_pot_category([c_break]) == "break_pot"
+			and ShotCalloutClassifier.select_coach_pot_category([c_kiss, c_rattle]) == "great"
+			and ShotCalloutClassifier.select_coach_pot_category([c_kiss], true, false) == "great"
+			and ShotCalloutClassifier.select_coach_pot_category([c_bank], true, true) == "bank"
+			and ShotCalloutClassifier.select_coach_pot_category([c_kiss], false, true) == "hot"
+			and ShotCalloutClassifier.select_coach_pot_category([c_clean], false, true) == "hot"
+			and ShotCalloutClassifier.select_coach_pot_category([c_clean], true, true) == "great"
+			and ShotCalloutClassifier.select_coach_pot_category([c_scratch]) == ""
+			and ShotCalloutClassifier.select_coach_pot_category([]) == ""
+			and ShotCalloutClassifier.select_coach_pot_category([{"ball_id": 1, "kind": "custom_unknown", "is_scratch": false}]) == "generic"
+		)
+		_assert_true(
+			cat_map_ok,
+			"ShotCalloutClassifier.select_coach_pot_category maps all 9 pot kinds, multi-pot, force_great, hot_tier_upgraded & fallbacks accurately"
+		)
+
+		# Verify VoiceManager play_pot_for_category & queue_pot_for_category route to every dedicated pool.
+		var pool_routing_ok := true
+		var expected_cat_pools := {
+			"clean": VoiceManager.POT_CLEAN_POOL,
+			"jaw_kiss": VoiceManager.POT_JAW_KISS_POOL,
+			"jaw_rattle": VoiceManager.POT_JAW_RATTLE_POOL,
+			"bank": VoiceManager.POT_BANK_POOL,
+			"combo": VoiceManager.POT_COMBO_POOL,
+			"break_pot": VoiceManager.POT_BREAK_POOL,
+			"hot": VoiceManager.POT_HOT_POOL,
+			"great": VoiceManager.GREAT_POOL,
+			"generic": VoiceManager.POT_GENERIC_POOL,
+		}
+		for cat_key in expected_cat_pools.keys():
+			var exp_pool: Array[String] = expected_cat_pools[cat_key]
+			if not vm.play_pot_for_category(cat_key) or not exp_pool.has(vm.last_played_id):
+				pool_routing_ok = false
+			if not vm.queue_pot_for_category(cat_key) or not exp_pool.has(vm.last_played_id):
+				pool_routing_ok = false
+		_assert_true(
+			pool_routing_ok
+			and not VoiceManager.POT_GENERIC_POOL.has("pot_1")
+			and not VoiceManager.POT_GENERIC_POOL.has("pot_3")
+			and not VoiceManager.POT_GENERIC_POOL.has("pot_6"),
+			"VoiceManager play/queue_pot_for_category routes cleanly to all 9 dedicated pools and POT_GENERIC_POOL excludes clean-swish lines"
+		)
+
+		# Regression: 12 consecutive jaw_kiss & 12 consecutive jaw_rattle Free-Play shots must NEVER play pot_1/pot_3/pot_6!
+		_pending_root.enter_free_play()
+		var swish_forbidden: Array[String] = ["pot_1", "pot_3", "pot_6"]
+		var kiss_swish_leaks := 0
+		var kiss_order_ok := true
+		for _ki in range(12):
+			_pending_root._reset_hot_hand_chain(true)
+			_pending_root.voice.reset_queued_sequence()
+			_pending_root._pending_shot_summary = sum_kiss.duplicate(true)
+			_pending_root._last_shot_input = {"elevation_deg": 3.0, "tip_x": 0.0}
+			_pending_root._shot_pots_in_stroke = 0
+			_pending_root._shot_had_object_pot = false
+			_pending_root._shot_scratched = false
+			_pending_root._shot_is_opening_break = false
+			_pending_root._shot_callouts.clear()
+			_pending_root._shot_hot_tier_upgraded = false
+			_pending_root._handle_live_ball_pocketed_callout(2, 0, 0.68)
+			_pending_root._trigger_free_play_post_shot_voice(sum_kiss, {})
+			var kseq: Array[String] = _pending_root.voice.last_queued_sequence
+			if kseq.size() != 2 or kseq[0] != "callout_jaw_kiss" or not VoiceManager.POT_JAW_KISS_POOL.has(kseq[1]):
+				kiss_order_ok = false
+			for cid in kseq:
+				if swish_forbidden.has(cid):
+					kiss_swish_leaks += 1
+		_assert_true(
+			kiss_order_ok and kiss_swish_leaks == 0,
+			"12 consecutive jaw_kiss Free-Play pots strictly emit [callout_jaw_kiss, pot_jaw_kiss_*] with 0 clean-swish leaks (leaks=%d)" % kiss_swish_leaks
+		)
+
+		var rattle_swish_leaks := 0
+		var rattle_order_ok := true
+		for _ri in range(12):
+			_pending_root._reset_hot_hand_chain(true)
+			_pending_root.voice.reset_queued_sequence()
+			_pending_root._pending_shot_summary = sum_rattle.duplicate(true)
+			_pending_root._last_shot_input = {"elevation_deg": 3.0, "tip_x": 0.0}
+			_pending_root._shot_pots_in_stroke = 0
+			_pending_root._shot_had_object_pot = false
+			_pending_root._shot_scratched = false
+			_pending_root._shot_is_opening_break = false
+			_pending_root._shot_callouts.clear()
+			_pending_root._shot_hot_tier_upgraded = false
+			_pending_root._handle_live_ball_pocketed_callout(3, 5, 0.72)
+			_pending_root._trigger_free_play_post_shot_voice(sum_rattle, {})
+			var rseq: Array[String] = _pending_root.voice.last_queued_sequence
+			if rseq.size() != 2 or rseq[0] != "callout_jaw_rattle" or not VoiceManager.POT_JAW_RATTLE_POOL.has(rseq[1]):
+				rattle_order_ok = false
+			for cid in rseq:
+				if swish_forbidden.has(cid):
+					rattle_swish_leaks += 1
+		_assert_true(
+			rattle_order_ok and rattle_swish_leaks == 0,
+			"12 consecutive jaw_rattle Free-Play pots strictly emit [callout_jaw_rattle, pot_jaw_rattle_*] with 0 clean-swish leaks (leaks=%d)" % rattle_swish_leaks
+		)
+
+		# Verify clean_swish -> POT_CLEAN_POOL, bank -> POT_BANK_POOL, combo -> POT_COMBO_POOL end-to-end!
+		var e2e_specs: Array[Dictionary] = [
+			{"sum": sum_clean, "ball": 1, "pocket": 2, "t": 0.65, "ann": "callout_clean_swish", "pool": VoiceManager.POT_CLEAN_POOL},
+			{"sum": sum_bank, "ball": 12, "pocket": 3, "t": 0.95, "ann": "callout_bank", "pool": VoiceManager.POT_BANK_POOL},
+			{"sum": sum_combo, "ball": 9, "pocket": 2, "t": 0.65, "ann": "callout_combo", "pool": VoiceManager.POT_COMBO_POOL},
+		]
+		var e2e_all_ok := true
+		for spec in e2e_specs:
+			_pending_root._reset_hot_hand_chain(true)
+			_pending_root.voice.reset_queued_sequence()
+			_pending_root._pending_shot_summary = (spec["sum"] as Dictionary).duplicate(true)
+			_pending_root._last_shot_input = {"elevation_deg": 3.0, "tip_x": 0.0}
+			_pending_root._shot_pots_in_stroke = 0
+			_pending_root._shot_had_object_pot = false
+			_pending_root._shot_scratched = false
+			_pending_root._shot_is_opening_break = false
+			_pending_root._shot_callouts.clear()
+			_pending_root._shot_hot_tier_upgraded = false
+			_pending_root._handle_live_ball_pocketed_callout(int(spec["ball"]), int(spec["pocket"]), float(spec["t"]))
+			_pending_root._trigger_free_play_post_shot_voice(spec["sum"] as Dictionary, {})
+			var eseq: Array[String] = _pending_root.voice.last_queued_sequence
+			var epool: Array[String] = spec["pool"]
+			if eseq.size() != 2 or eseq[0] != str(spec["ann"]) or not epool.has(eseq[1]):
+				e2e_all_ok = false
+		_assert_true(
+			e2e_all_ok,
+			"End-to-end Free-Play voice alignment routes clean_swish -> POT_CLEAN_POOL, bank -> POT_BANK_POOL, combo -> POT_COMBO_POOL"
+		)
+
+		# Verify fallback path when _shot_callouts is empty still classifies via ShotCalloutClassifier.
+		_pending_root._reset_hot_hand_chain(true)
+		_pending_root.voice.reset_queued_sequence()
+		_pending_root._last_shot_input = {"elevation_deg": 3.0, "tip_x": 0.0}
+		_pending_root._shot_is_opening_break = false
+		_pending_root._shot_callouts.clear()
+		_pending_root._shot_hot_tier_upgraded = false
+		var fallback_cat: String = _pending_root._queue_coach_pot_reaction(sum_rattle, false)
+		_assert_true(
+			fallback_cat == "jaw_rattle" and VoiceManager.POT_JAW_RATTLE_POOL.has(_pending_root.voice.last_played_id),
+			"_queue_coach_pot_reaction fallback classifies via ShotCalloutClassifier when _shot_callouts is empty (%s -> %s)" % [fallback_cat, _pending_root.voice.last_played_id]
+		)
+
+		# ------------------------------------------------------------------
+		# 21. Adaptive 4-Tier Dynamic BGM, Stingers & Settings Audit
+		# ------------------------------------------------------------------
+		print("--- Section 21: Adaptive 4-Tier Dynamic BGM, Stingers & Settings Audit ---")
+
+		# 21a. Settings default, live toggle on MusicManager, isolated JSON persistence without mutating preset, and zero-tofu glyph check.
+		gset.apply_preset("ultra")
+		gset.set_value("dynamic_hot_music", true)
+		gmgr.apply_all(gset)
+		_assert_true(
+			gset.dynamic_hot_music and mm.is_dynamic_music_enabled() and gset.preset == "ultra",
+			"dynamic_hot_music defaults to true, syncs to MusicManager, and keeps 'ultra' preset"
+		)
+		gset.set_value("dynamic_hot_music", false)
+		gmgr.apply_all(gset)
+		_assert_true(
+			not gset.dynamic_hot_music and not mm.is_dynamic_music_enabled() and gset.preset == "ultra",
+			"dynamic_hot_music toggles live to false without altering 'ultra' preset"
+		)
+		_assert_true(gset.save_settings(), "GraphicsSettings saves dynamic_hot_music to isolated JSON")
+		var gset_dyn_reload := GraphicsSettings.new(TEST_GFX_PATH)
+		_assert_true(
+			not gset_dyn_reload.dynamic_hot_music and gset_dyn_reload.preset == "ultra",
+			"GraphicsSettings reloads dynamic_hot_music=false cleanly without altering 'ultra' preset"
+		)
+		gset.set_value("dynamic_hot_music", true)
+		gmgr.apply_all(gset)
+
+		var dyn_glyph_missing := 0
+		for h_tier_key in [1, 2, 3]:
+			var h_entry: Dictionary = MusicManager.HOT_TRACKS[h_tier_key]
+			dyn_glyph_missing += UiFont.find_missing_chars(str(h_entry.get("title_cn", ""))).size()
+		dyn_glyph_missing += UiFont.find_missing_chars("火热动态配乐").size()
+		dyn_glyph_missing += UiFont.find_missing_chars("连进升温与蓝焰无双时自动切入动感配乐，失误后平滑回归爵士").size()
+		_assert_true(
+			dyn_glyph_missing == 0,
+			"All HOT_TRACKS Chinese titles & dynamic BGM settings copy have 0 missing NotoSansSC glyphs (missing=%d)" % dyn_glyph_missing
+		)
+
+		# 21b. Verify MusicManager expects & loads all 3 looping dynamic hot OGG tracks cleanly.
+		var hot_expected: int = mm.get_expected_hot_track_count()
+		var hot_loaded: int = mm.get_loaded_hot_track_count()
+		var hot_missing: Array[String] = mm.get_missing_hot_tracks()
+		_assert_true(
+			hot_expected == 3 and hot_loaded == 3 and hot_missing.is_empty(),
+			"All %d dynamic hot OGG tracks loaded cleanly (got %d, missing=%s)" % [hot_expected, hot_loaded, str(hot_missing)]
+		)
+		var all_hot_loop := true
+		for h_tier_key in [1, 2, 3]:
+			var hs: Variant = mm._hot_streams.get(h_tier_key, null)
+			if hs == null or (hs is AudioStreamOggVorbis and not (hs as AudioStreamOggVorbis).loop):
+				all_hot_loop = false
+		_assert_true(all_hot_loop, "All 3 loaded dynamic hot AudioStreamOggVorbis tracks have loop == true")
+
+		# 21c. Verify MusicManager 4-tier escalation (0 -> 1 -> 2 -> 3), disable override, re-enable restore, and cooldown (3 -> 0).
+		mm.set_hot_tier(0, true)
+		var t0_info := mm.get_current_track_info()
+		mm.set_hot_tier(1, false)
+		var t1_ok := (mm.get_hot_tier() == 1 and str(mm.get_current_track_info().get("id", "")) == "hot_heating_up")
+		mm.set_hot_tier(2, false)
+		var t2_ok := (mm.get_hot_tier() == 2 and str(mm.get_current_track_info().get("id", "")) == "hot_fireball")
+		mm.set_hot_tier(3, false)
+		var t3_ok := (mm.get_hot_tier() == 3 and str(mm.get_current_track_info().get("id", "")) == "hot_blue_supernova" and int(mm.get_current_track_info().get("tier", -1)) == 3)
+		_assert_true(
+			int(t0_info.get("tier", -1)) == 0 and t1_ok and t2_ok and t3_ok,
+			"MusicManager escalates cleanly across Tiers 0 -> 1 -> 2 -> 3 and updates get_current_track_info() (tier=%d, id=%s)" % [mm.get_hot_tier(), str(mm.get_current_track_info().get("id", ""))]
+		)
+
+		mm.set_dynamic_music_enabled(false)
+		var disabled_ok := (mm.get_hot_tier() == 0 and mm.get_requested_hot_tier() == 3 and int(mm.get_current_track_info().get("tier", -1)) == 0)
+		mm.set_dynamic_music_enabled(true)
+		var reenabled_ok := (mm.get_hot_tier() == 3 and str(mm.get_current_track_info().get("id", "")) == "hot_blue_supernova")
+		mm.set_hot_tier(0, false)
+		var cooled_ok := (mm.get_hot_tier() == 0 and mm.get_requested_hot_tier() == 0 and int(mm.get_current_track_info().get("tier", -1)) == 0)
+		_assert_true(
+			disabled_ok and reenabled_ok and cooled_ok,
+			"Disabling dynamic_hot_music forces Lounge Tier 0, re-enabling restores requested Tier 3, and cooldown returns to Tier 0"
+		)
+
+		# 21d. Verify ProceduralAudio pre-baked all 4 stingers (LOOP_DISABLED, 22050 Hz mono 16-bit PCM).
+		var stingers_ok := true
+		for st_wav in [pa._sfx_ignite_t1, pa._sfx_ignite_t2, pa._sfx_ignite_t3, pa._sfx_hot_cooldown]:
+			if not (st_wav is AudioStreamWAV):
+				stingers_ok = false
+				continue
+			var w := st_wav as AudioStreamWAV
+			if w.loop_mode != AudioStreamWAV.LOOP_DISABLED or w.format != AudioStreamWAV.FORMAT_16_BITS or w.mix_rate != 22050 or w.stereo or w.data.size() < 4000:
+				stingers_ok = false
+		_assert_true(stingers_ok, "ProceduralAudio pre-baked all 4 hot ignition/cooldown stingers cleanly (LOOP_DISABLED, 22050 Hz mono 16-bit)")
+
+		# 21e. Verify main.gd live streak integration: 3-ball Fireball & 5-ball Blue Supernova ignite stingers + adaptive BGM, and miss/scratch cools back to Tier 0!
+		_pending_root.enter_free_play()
+		_pending_root._pending_shot_summary = sum_bank.duplicate(true)
+		_pending_root._last_shot_input = {"elevation_deg": 3.0, "tip_x": 0.0}
+		_pending_root._shot_pots_in_stroke = 0
+		_pending_root._shot_had_object_pot = false
+		_pending_root._shot_scratched = false
+		_pending_root._shot_is_opening_break = false
+		var stinger_base: int = pa.total_stinger_plays
+
+		# 3-ball streak -> Tier 1 (2nd pot) + Tier 2 Fireball (3rd pot)
+		_pending_root._handle_live_ball_pocketed_callout(12, 3, 0.95)
+		_pending_root._handle_live_ball_pocketed_callout(6, 1, 1.15)
+		_pending_root._handle_live_ball_pocketed_callout(10, 5, 1.30)
+		for _d1 in range(18):
+			sc_hud._process(0.10)
+		var fireball_bgm_ok := (
+			mm.get_hot_tier() == 2
+			and pa.total_stinger_plays == stinger_base + 2
+			and pa.last_stinger_id == "ignite_t2"
+		)
+
+		# Extend to 5-ball streak -> Tier 3 Blue Supernova
+		_pending_root._shot_pots_in_stroke = 0
+		_pending_root._handle_live_ball_pocketed_callout(1, 2, 0.50)
+		_pending_root._handle_live_ball_pocketed_callout(2, 0, 0.70)
+		for _d2 in range(14):
+			sc_hud._process(0.10)
+		var supernova_bgm_ok := (
+			mm.get_hot_tier() == 3
+			and pa.total_stinger_plays == stinger_base + 3
+			and pa.last_stinger_id == "ignite_t3"
+		)
+
+		# Miss (silent chain break) -> cooldown stinger + Lounge Tier 0
+		_pending_root._reset_hot_hand_chain(false)
+		var miss_cool_ok := (
+			mm.get_hot_tier() == 0
+			and pa.total_stinger_plays == stinger_base + 4
+			and pa.last_stinger_id == "hot_cooldown"
+		)
+
+		# Re-ignite to Tier 2 and verify scratch also cools BGM to Tier 0 + plays cooldown stinger once!
+		_pending_root._shot_pots_in_stroke = 0
+		_pending_root._handle_live_ball_pocketed_callout(12, 3, 0.40)
+		_pending_root._handle_live_ball_pocketed_callout(6, 1, 0.60)
+		_pending_root._handle_live_ball_pocketed_callout(10, 5, 0.80)
+		for _d3 in range(18):
+			sc_hud._process(0.10)
+		var pre_scratch_stingers: int = pa.total_stinger_plays
+		_pending_root._handle_live_ball_pocketed_callout(0, 0, 1.10)
+		for _d4 in range(10):
+			sc_hud._process(0.10)
+		var scratch_cool_ok := (
+			mm.get_hot_tier() == 0
+			and pa.total_stinger_plays == pre_scratch_stingers + 1
+			and pa.last_stinger_id == "hot_cooldown"
+		)
+		_assert_true(
+			fireball_bgm_ok and supernova_bgm_ok and miss_cool_ok and scratch_cool_ok,
+			"main.gd drives ignition stingers + adaptive BGM on Fireball (T2) & Supernova (T3) and cools cleanly on miss & scratch (fb=%s, sn=%s, miss=%s, scr=%s)" % [str(fireball_bgm_ok), str(supernova_bgm_ok), str(miss_cool_ok), str(scratch_cool_ok)]
+		)
+
+		# ------------------------------------------------------------------
+		# 22. PVE MatchMode, 3-Tier AiPlayer, Coach 12-Anim + 2-Bone IK,
+		#     79 Voices & End-to-End Integration Audit
+		# ------------------------------------------------------------------
+		print("--- Section 22: PVE MatchMode, 3-Tier AiPlayer, Coach 12-Anim IK & E2E Audit ---")
+
+		# 22a. MatchMode core CBSA Chinese 8-Ball rules matrix.
+		var mm_rule := MatchMode.new()
+		mm_rule.setup(sb)
+		var r_state := mm_rule.start_match("medium", MatchMode.Side.PLAYER)
+		_assert_true(
+			mm_rule.is_break_shot and mm_rule.table_open and mm_rule.current_turn == MatchMode.Side.PLAYER and (r_state.get("balls", []) as Array).size() == 16,
+			"MatchMode.start_match initializes 16-ball open break state for PLAYER"
+		)
+
+		# Break foul (<4 cushions, no pot) -> AI gets ball-in-hand.
+		var brk_foul_sum := {"events": [
+			{"time": 0.10, "type": "ball_ball", "ball_a": 0, "ball_b": 1},
+			{"time": 0.30, "type": "ball_cushion", "ball_a": 1},
+			{"time": 0.35, "type": "ball_cushion", "ball_a": 2},
+		]}
+		var brk_foul_res := mm_rule.evaluate_turn(brk_foul_sum, r_state)
+		_assert_true(
+			bool(brk_foul_res["foul"]) and bool(brk_foul_res["ball_in_hand_required"]) and int(brk_foul_res["next_turn"]) == MatchMode.Side.AI and mm_rule.table_open and not mm_rule.is_break_shot,
+			"MatchMode detects break foul (<4 cushions) and awards AI ball-in-hand"
+		)
+
+		# Legal break with 8-ball pocketed -> 8-ball respotted on table & shooter keeps turn!
+		var r_state2 := mm_rule.start_match("medium", MatchMode.Side.PLAYER)
+		var state_brk_8 := r_state2.duplicate(true)
+		var b_arr2: Array = state_brk_8["balls"]
+		for bi in range(b_arr2.size()):
+			var bd: Dictionary = b_arr2[bi]
+			if int(bd["id"]) == 8:
+				bd["state"] = "pocketed"
+				b_arr2[bi] = bd
+		state_brk_8["balls"] = b_arr2
+		var brk_8_sum := {"events": [
+			{"time": 0.10, "type": "ball_ball", "ball_a": 0, "ball_b": 1},
+			{"time": 0.40, "type": "ball_pocketed", "ball_a": 8, "pocket_index": 2},
+		]}
+		var brk_8_res := mm_rule.evaluate_turn(brk_8_sum, state_brk_8)
+		_assert_true(
+			not bool(brk_8_res["foul"]) and not bool(brk_8_res["match_over"]) and mm_rule.is_eight_on_table() and int(brk_8_res["next_turn"]) == MatchMode.Side.PLAYER,
+			"MatchMode respots 8-ball on legal break pot and keeps player's turn"
+		)
+
+		# Open-table legal solid pot claims SOLIDS for PLAYER, STRIPES for AI.
+		var state_claim := mm_rule.current_state.duplicate(true)
+		var b_claim: Array = state_claim["balls"]
+		for bi in range(b_claim.size()):
+			var bd: Dictionary = b_claim[bi]
+			if int(bd["id"]) == 1:
+				bd["state"] = "pocketed"
+				b_claim[bi] = bd
+		state_claim["balls"] = b_claim
+		var claim_sum := {"events": [
+			{"time": 0.12, "type": "ball_ball", "ball_a": 0, "ball_b": 1},
+			{"time": 0.45, "type": "ball_pocketed", "ball_a": 1, "pocket_index": 2},
+		]}
+		var claim_res := mm_rule.evaluate_turn(claim_sum, state_claim)
+		_assert_true(
+			bool(claim_res["just_claimed_group"]) and not mm_rule.table_open and mm_rule.player_group == MatchMode.Group.SOLIDS and mm_rule.ai_group == MatchMode.Group.STRIPES and int(claim_res["next_turn"]) == MatchMode.Side.PLAYER,
+			"MatchMode claims SOLIDS/STRIPES on open-table pot and keeps turn"
+		)
+
+		# Premature 8-ball pot before clearing solids -> immediate loss (AI wins).
+		var state_early8 := mm_rule.current_state.duplicate(true)
+		var b_e8: Array = state_early8["balls"]
+		for bi in range(b_e8.size()):
+			var bd: Dictionary = b_e8[bi]
+			if int(bd["id"]) == 8:
+				bd["state"] = "pocketed"
+				b_e8[bi] = bd
+		state_early8["balls"] = b_e8
+		var early8_sum := {"events": [
+			{"time": 0.12, "type": "ball_ball", "ball_a": 0, "ball_b": 2},
+			{"time": 0.50, "type": "ball_pocketed", "ball_a": 8, "pocket_index": 5},
+		]}
+		var early8_res := mm_rule.evaluate_turn(early8_sum, state_early8)
+		_assert_true(
+			bool(early8_res["match_over"]) and int(early8_res["winner_side"]) == MatchMode.Side.AI,
+			"MatchMode awards instant win to opponent on premature 8-ball pot"
+		)
+
+		# Cleared solids + clean 8-ball pot -> PLAYER wins cleanly!
+		mm_rule.start_match("hard", MatchMode.Side.PLAYER)
+		mm_rule.is_break_shot = false
+		mm_rule.table_open = false
+		mm_rule.player_group = MatchMode.Group.SOLIDS
+		mm_rule.ai_group = MatchMode.Group.STRIPES
+		var state_win8 := {"balls": [
+			{"id": 0, "pos": [-0.30, ball_r, 0.0], "vel": [0, 0, 0], "omega": [0, 0, 0], "quat": [0, 0, 0, 1], "state": "stationary"},
+			{"id": 8, "pos": [1.20, ball_r, 0.58], "vel": [0, 0, 0], "omega": [0, 0, 0], "quat": [0, 0, 0, 1], "state": "pocketed"},
+			{"id": 9, "pos": [-0.80, ball_r, -0.30], "vel": [0, 0, 0], "omega": [0, 0, 0], "quat": [0, 0, 0, 1], "state": "stationary"},
+		]}
+		mm_rule.current_state = {"balls": [
+			{"id": 0, "pos": [-0.30, ball_r, 0.0], "vel": [0, 0, 0], "omega": [0, 0, 0], "quat": [0, 0, 0, 1], "state": "stationary"},
+			{"id": 8, "pos": [0.75, ball_r, 0.25], "vel": [0, 0, 0], "omega": [0, 0, 0], "quat": [0, 0, 0, 1], "state": "stationary"},
+			{"id": 9, "pos": [-0.80, ball_r, -0.30], "vel": [0, 0, 0], "omega": [0, 0, 0], "quat": [0, 0, 0, 1], "state": "stationary"},
+		]}
+		var win8_sum := {"events": [
+			{"time": 0.14, "type": "ball_ball", "ball_a": 0, "ball_b": 8},
+			{"time": 0.55, "type": "ball_pocketed", "ball_a": 8, "pocket_index": 5},
+		]}
+		var win8_res := mm_rule.evaluate_turn(win8_sum, state_win8)
+		_assert_true(
+			bool(win8_res["match_over"]) and int(win8_res["winner_side"]) == MatchMode.Side.PLAYER and not bool(win8_res["foul"]),
+			"MatchMode awards clean victory to PLAYER when potting black 8 after clearing group"
+		)
+
+		# 22b. AiPlayer 3-tier statistical accuracy ordering (hard < medium < easy error) + incremental step_think + BIH.
+		var ai_test := AiPlayer.new()
+		var ai_cut_state := {"balls": [
+			{"id": 0, "pos": [0.10, ball_r, 0.15], "vel": [0, 0, 0], "omega": [0, 0, 0], "quat": [0, 0, 0, 1], "state": "stationary"},
+			{"id": 1, "pos": [0.78, ball_r, 0.22], "vel": [0, 0, 0], "omega": [0, 0, 0], "quat": [0, 0, 0, 1], "state": "stationary"},
+			{"id": 8, "pos": [-0.70, ball_r, -0.30], "vel": [0, 0, 0], "omega": [0, 0, 0], "quat": [0, 0, 0, 1], "state": "stationary"},
+			{"id": 9, "pos": [-0.50, ball_r, 0.35], "vel": [0, 0, 0], "omega": [0, 0, 0], "quat": [0, 0, 0, 1], "state": "stationary"},
+		]}
+		var ai_snap := {
+			"current_turn": MatchMode.Side.AI,
+			"table_open": false,
+			"is_break_shot": false,
+			"player_group": MatchMode.Group.STRIPES,
+			"ai_group": MatchMode.Group.SOLIDS,
+			"ball_in_hand_required": false,
+		}
+		# Verify incremental frame-sliced search completes cleanly.
+		ai_test.set_seed(2026)
+		ai_test.begin_think(sb, ai_cut_state, ai_snap, "hard")
+		var step_iters := 0
+		while ai_test.is_thinking() and step_iters < 64:
+			ai_test.step_think(4)
+			step_iters += 1
+		var inc_res := ai_test.get_result()
+		_assert_true(
+			not ai_test.is_thinking() and step_iters >= 1 and bool(inc_res.get("expected_pot", false)) and int(inc_res.get("target_ball_id", -1)) == 1,
+			"AiPlayer incremental step_think(4) finishes cleanly & finds winning cut on ball 1 (steps=%d, evals=%d)" % [step_iters, int(inc_res.get("evaluated_count", 0))]
+		)
+
+		# Measure mean execution angular error across 24 deterministic trials per tier.
+		var mean_err := {"easy": 0.0, "medium": 0.0, "hard": 0.0}
+		for diff_k in ["easy", "medium", "hard"]:
+			var total_deg := 0.0
+			var n_trials := 24
+			for ti in range(n_trials):
+				ai_test.set_seed(7000 + ti * 13)
+				var tr := ai_test.solve_immediately(sb, ai_cut_state, ai_snap, diff_k)
+				var s_in: Dictionary = tr.get("shot_input", {})
+				var i_in: Dictionary = tr.get("ideal_shot_input", {})
+				var d_rad := absf(wrapf(float(s_in.get("aim_yaw", 0.0)) - float(i_in.get("aim_yaw", 0.0)), -PI, PI))
+				total_deg += rad_to_deg(d_rad)
+			mean_err[diff_k] = total_deg / float(n_trials)
+		_assert_true(
+			float(mean_err["hard"]) < float(mean_err["medium"]) and float(mean_err["medium"]) < float(mean_err["easy"]),
+			"AiPlayer 3-tier angular error strictly ordered: hard (%.3f deg) < medium (%.3f deg) < easy (%.3f deg)" % [float(mean_err["hard"]), float(mean_err["medium"]), float(mean_err["easy"])]
+		)
+
+		# Verify AiPlayer smart Ball-in-Hand placement produces a valid spot.
+		var ai_bih_snap := ai_snap.duplicate(true)
+		ai_bih_snap["ball_in_hand_required"] = true
+		ai_test.set_seed(4242)
+		var bih_ai_res := ai_test.solve_immediately(sb, ai_cut_state, ai_bih_snap, "medium")
+		var bih_p3: Vector3 = bih_ai_res.get("ball_in_hand_pos", Vector3.ZERO)
+		_assert_true(
+			bool(bih_ai_res.get("used_ball_in_hand", false)) and sb.is_valid_ball_placement(ai_cut_state, 0, bih_p3.x, bih_p3.z),
+			"AiPlayer smart ball-in-hand selects valid legal cue placement (%.2f, %.2f)" % [bih_p3.x, bih_p3.z]
+		)
+
+		# 22c. CoachAvatarController perimeter walk (zero table forbid intrusion), dual-arm 2-Bone IK & cancel.
+		coach.cancel_pve_action(true)
+		coach.set_app_context("menu") # resets cleanly to North VIP Spot 0 (z = -1.74)
+		var cue_south := Vector3(-0.35, ball_r, 0.35)
+		var yaw_south := -PI * 0.45
+		var focus_south := Vector3(-0.20, ball_r, -0.35)
+		coach.start_pve_approach(cue_south, yaw_south, focus_south)
+		var forbid_breaches := 0
+		var walk_steps := 0
+		while not coach.is_pve_ready_to_aim() and walk_steps < 220:
+			coach._process(0.05)
+			walk_steps += 1
+			var cp := coach.get_avatar_world_pos()
+			if absf(cp.x) < CoachAvatarController.TABLE_FORBID_X - 0.02 and absf(cp.z) < CoachAvatarController.TABLE_FORBID_Z - 0.02:
+				forbid_breaches += 1
+		_assert_true(
+			coach.is_pve_ready_to_aim() and forbid_breaches == 0,
+			"CoachAvatar walks around table perimeter with 0 table-forbid breaches and enters AIMING (steps=%d, breaches=%d)" % [walk_steps, forbid_breaches]
+		)
+
+		var cv: CueVisual = _pending_root.cue_visual
+		cv.update_transform(true, cue_south, yaw_south, 4.5, 0.0, 0.0, 0.25, 0.016)
+		var tip_w := cv.get_tip_world_pos()
+		var back_d := cv.get_shaft_back_dir()
+		coach.set_pve_cue_ray(tip_w, back_d, focus_south, true)
+		if coach._anim_player != null:
+			coach._anim_player.play(CoachAvatarController.ANIM_AIM_STROKE, 0.0)
+			coach._anim_player.advance(0.25)
+		for _ik_i in range(10):
+			if coach._anim_player != null:
+				coach._anim_player.advance(0.05)
+			coach._process(0.05)
+		var ik_w := coach.get_ik_weight()
+		var hand_l_w := coach.get_hand_world_pos(true)
+		var proj_t := clampf((hand_l_w - tip_w).dot(back_d), 0.0, 1.48)
+		var hand_l_axis_dist := hand_l_w.distance_to(tip_w + back_d * proj_t)
+		var anchors := coach.get_pve_ik_anchor_distances()
+		coach.trigger_pve_shoot()
+		var shoot_act := coach.get_pve_action_name()
+		coach.cancel_pve_action(true)
+		_assert_true(
+			ik_w > 0.5 and hand_l_axis_dist < 0.035 and (anchors.y - anchors.x) >= 0.24 and shoot_act == "SHOOTING" and coach.get_pve_action_name() == "NONE" and is_equal_approx(coach.get_ik_weight(), 0.0),
+			"CoachAvatar dynamic ray-sliding 2-Bone IK locks hand_l onto shaft (w=%.2f, dist=%.4fm, dL=%.2f, dR=%.2f), triggers SHOOTING & cancels cleanly" % [ik_w, hand_l_axis_dist, anchors.x, anchors.y]
+		)
+
+		# 22d. VoiceManager 12 PVE coach voice routing audit.
+		var pve_voice_ok := (
+			vm.play_pve_start("easy") and vm.last_played_id == "pve_start_easy"
+			and vm.play_pve_start("medium") and vm.last_played_id == "pve_start_medium"
+			and vm.play_pve_start("hard") and vm.last_played_id == "pve_start_hard"
+			and vm.play_pve_ai_turn() and VoiceManager.PVE_AI_TURN_POOL.has(vm.last_played_id)
+			and vm.queue_pve_ai_pot() and VoiceManager.PVE_AI_POT_POOL.has(vm.last_played_id)
+			and vm.play_pve_ai_miss() and VoiceManager.PVE_AI_MISS_POOL.has(vm.last_played_id)
+			and vm.play_pve_player_foul() and VoiceManager.PVE_PLAYER_FOUL_POOL.has(vm.last_played_id)
+			and vm.play_pve_result(true) and vm.last_played_id == "pve_win_player"
+			and vm.play_pve_result(false) and vm.last_played_id == "pve_win_ai"
+		)
+		_assert_true(pve_voice_ok, "VoiceManager routes all 12 PVE match clips cleanly")
+
+		# 22e. main.gd End-to-End PVE Integration (isolated ProgressStore).
+		var orig_store: ProgressStore = _pending_root.progress_store
+		var pve_store_path := "user://test_pve_progress.json"
+		var pve_store := ProgressStore.new(pve_store_path)
+		pve_store.clear_all(true)
+		_pending_root.progress_store = pve_store
+
+		_pending_root.enter_pve_match("medium")
+		_assert_true(
+			_pending_root.app_mode == _pending_root.AppMode.PVE_MATCH
+			and _pending_root.hud.is_match_hud_visible()
+			and _pending_root.phase == _pending_root.PlayPhase.AIMING
+			and not mc.is_ai_turn_locked(),
+			"main.gd enter_pve_match('medium') activates PVE_MATCH, shows MatchScoreboardHud & unlocks player turn"
+		)
+
+		# Mandatory Ball-in-Hand cannot be cancelled via Esc/cancel until placed.
+		_pending_root._enter_ball_in_hand(true)
+		var bih_entered: bool = (_pending_root.phase == _pending_root.PlayPhase.BALL_IN_HAND and _pending_root._bih_mandatory and not mc.is_bih_cancel_allowed())
+		_pending_root._cancel_ball_in_hand()
+		var bih_refused_cancel: bool = (_pending_root.phase == _pending_root.PlayPhase.BALL_IN_HAND and _pending_root._bih_mandatory)
+		_pending_root._on_intent_bih_confirm()
+		var bih_committed: bool = (_pending_root.phase == _pending_root.PlayPhase.AIMING and not _pending_root._bih_mandatory and mc.is_bih_cancel_allowed())
+		_assert_true(
+			bih_entered and bih_refused_cancel and bih_committed,
+			"PVE mandatory Ball-in-Hand blocks cancel and restores AIMING cleanly upon valid placement"
+		)
+
+		# Full AI turn state machine: AI_THINKING -> AI_AIMING (walk + IK) -> AI_STRIKING -> SIMULATING!
+		_pending_root.match_mode.current_turn = MatchMode.Side.AI
+		_pending_root.match_mode.is_break_shot = false
+		_pending_root.match_mode.table_open = false
+		_pending_root.match_mode.player_group = MatchMode.Group.STRIPES
+		_pending_root.match_mode.ai_group = MatchMode.Group.SOLIDS
+		_pending_root.current_state = ai_cut_state.duplicate(true)
+		_pending_root.match_mode.current_state = ai_cut_state.duplicate(true)
+		_pending_root.ball_manager.apply_state(_pending_root.current_state, false)
+		_pending_root._begin_ai_turn()
+		var ai_started_ok: bool = (_pending_root.phase == _pending_root.PlayPhase.AI_THINKING and mc.is_ai_turn_locked())
+		# Player trigger_shot must be blocked while AI is thinking/aiming.
+		var blocked_shot: Dictionary = _pending_root.trigger_shot(4.0)
+		var saw_ai_aiming := false
+		var saw_ai_ik := false
+		var saw_ai_striking := false
+		var saw_ai_simulating := false
+		for _ai_f in range(180):
+			_pending_root._process(0.08)
+			coach._process(0.08)
+			if _pending_root.phase == _pending_root.PlayPhase.AI_AIMING:
+				saw_ai_aiming = true
+				if coach.get_ik_weight() > 0.5:
+					saw_ai_ik = true
+			elif _pending_root.phase == _pending_root.PlayPhase.AI_STRIKING:
+				saw_ai_striking = true
+			elif _pending_root.phase == _pending_root.PlayPhase.SIMULATING:
+				saw_ai_simulating = true
+				break
+		_assert_true(
+			ai_started_ok and blocked_shot.is_empty() and saw_ai_aiming and saw_ai_ik and saw_ai_striking and saw_ai_simulating,
+			"main.gd AI turn flows AI_THINKING -> AI_AIMING(IK) -> AI_STRIKING -> SIMULATING while blocking player shots (aim=%s, ik=%s, strk=%s, sim=%s)" % [str(saw_ai_aiming), str(saw_ai_ik), str(saw_ai_striking), str(saw_ai_simulating)]
+		)
+
+		# Match-over flow -> ProgressStore.record_pve_result + MenuController.show_match_result + JSON reload.
+		_pending_root.replay_ctrl.stop()
+		_pending_root.match_mode.current_turn = MatchMode.Side.PLAYER
+		_pending_root.match_mode.is_break_shot = false
+		_pending_root.match_mode.table_open = false
+		_pending_root.match_mode.player_group = MatchMode.Group.SOLIDS
+		_pending_root.match_mode.ai_group = MatchMode.Group.STRIPES
+		_pending_root.match_mode.current_state = {"balls": [
+			{"id": 0, "pos": [-0.30, ball_r, 0.0], "vel": [0, 0, 0], "omega": [0, 0, 0], "quat": [0, 0, 0, 1], "state": "stationary"},
+			{"id": 8, "pos": [0.75, ball_r, 0.25], "vel": [0, 0, 0], "omega": [0, 0, 0], "quat": [0, 0, 0, 1], "state": "stationary"},
+			{"id": 9, "pos": [-0.80, ball_r, -0.30], "vel": [0, 0, 0], "omega": [0, 0, 0], "quat": [0, 0, 0, 1], "state": "stationary"},
+		]}
+		_pending_root._ai_shot_in_flight = false
+		_pending_root._pending_shot_summary = {
+			"events": win8_sum["events"],
+			"final_state": state_win8,
+		}
+		_pending_root._on_playback_finished(false)
+		_pending_root._finish_settling()
+		var pve_reloaded := ProgressStore.new(pve_store_path)
+		var med_stats := pve_reloaded.get_pve_stats("medium")
+		_assert_true(
+			_pending_root.phase == _pending_root.PlayPhase.RESULT
+			and _pending_root.menu_ctrl.is_match_result_visible()
+			and not _pending_root.hud.is_match_hud_visible()
+			and int(med_stats.get("wins", 0)) == 1
+			and int(med_stats.get("losses", 0)) == 0,
+			"PVE match-over hides MatchScoreboardHud, persists win in ProgressStore & displays MatchResultModal cleanly (med_wins=%d)" % int(med_stats.get("wins", 0))
+		)
+
+		# Clean exit from PVE -> Free Play disables Match HUD, AI lock, and Coach PVE action.
+		_pending_root.enter_free_play()
+		_assert_true(
+			_pending_root.app_mode == _pending_root.AppMode.FREE_PLAY
+			and not _pending_root.hud.is_match_hud_visible()
+			and not _pending_root.menu_ctrl.is_match_result_visible()
+			and not mc.is_ai_turn_locked()
+			and mc.is_bih_cancel_allowed()
+			and coach.get_pve_action_name() == "NONE",
+			"Switching PVE -> Free Play cleanly hides MatchScoreboardHud, clears AI lock & resets Coach PVE state"
+		)
+
+		pve_store.clear_all(true)
+		_pending_root.progress_store = orig_store
+
+		# 22f. Zero-Tofu NotoSansSC Glyph Audit across all PVE UI copy.
+		var pve_copy_samples: Array[String] = [
+			MatchMode.get_difficulty_display_name("easy"),
+			MatchMode.get_difficulty_display_name("medium"),
+			MatchMode.get_difficulty_display_name("hard"),
+			MatchMode.get_group_display_name(MatchMode.Group.OPEN),
+			MatchMode.get_group_display_name(MatchMode.Group.SOLIDS),
+			MatchMode.get_group_display_name(MatchMode.Group.STRIPES),
+			"◆ 陪练小妹对战",
+			"标准中式八球双人对局 · 三档物理 AI",
+			"自动分色 · 自由球 · 小妹亲自上台执杆",
+			"对战战绩：1 胜 · 0 负",
+			"● 轻松 · 周末陪练",
+			"◆ 进阶 · 球房高手",
+			"★ 大师 · 职业赛级",
+			"◆ 本局胜利！",
+			"小妹拿下本局",
+			"再来一局",
+			"切换轻松",
+			"挑战进阶",
+			"挑战大师",
+			"返回主菜单",
+			"我 · 全色",
+			"小妹 · 花色",
+			"你的回合",
+			"摆放自由球",
+			"小妹思考中…",
+			"小妹走位中",
+			"小妹出杆中",
+			"本局结束",
+			"对方犯规！请先点击/确认合法位置摆放自由球",
+			"陪练小妹对战 (进阶 · 球房高手) · 你先开球！",
+			"全力冲球开局",
+			"直攻黑八右上底袋",
+			"尝试一库翻袋攻左下底袋",
+			"借力组合传球攻上中袋",
+			"轻推防守藏球",
+			"稳健解球过渡",
+			"拖动台面摆放白球",
+			"此处不可摆球（重叠/靠袋）",
+			"✓ 确认摆球",
+			str(brk_foul_res.get("banner_text", "")),
+			str(brk_8_res.get("banner_text", "")),
+			str(claim_res.get("banner_text", "")),
+			str(early8_res.get("banner_text", "")),
+			str(win8_res.get("banner_text", "")),
+		]
+		var pve_glyph_missing := 0
+		for p_txt in pve_copy_samples:
+			pve_glyph_missing += UiFont.find_missing_chars(p_txt).size()
+		_assert_true(
+			pve_glyph_missing == 0,
+			"All PVE UI copy across MatchMode/AiPlayer/MenuController/HudController/main.gd has 0 missing NotoSansSC glyphs (missing=%d)" % pve_glyph_missing
+		)
+
+		# 22g. Regression: Real AI scratch foul playback finish -> Mandatory BIH (no SIMULATING deadlock, real Ball_0 visible, clamped drag, confirm -> AIM & shootable!)
+		_pending_root.enter_pve_match("medium")
+		_pending_root.match_mode.current_turn = MatchMode.Side.AI
+		_pending_root.match_mode.is_break_shot = false
+		_pending_root.match_mode.table_open = false
+		_pending_root.match_mode.player_group = MatchMode.Group.SOLIDS
+		_pending_root.match_mode.ai_group = MatchMode.Group.STRIPES
+		var pre_ai_foul_state := {"balls": [
+			{"id": 0, "pos": [0.10, ball_r, 0.05], "vel": [0, 0, 0], "omega": [0, 0, 0], "quat": [0, 0, 0, 1], "state": "stationary"},
+			{"id": 1, "pos": [0.55, ball_r, 0.20], "vel": [0, 0, 0], "omega": [0, 0, 0], "quat": [0, 0, 0, 1], "state": "stationary"},
+			{"id": 8, "pos": [0.75, ball_r, -0.18], "vel": [0, 0, 0], "omega": [0, 0, 0], "quat": [0, 0, 0, 1], "state": "stationary"},
+			{"id": 9, "pos": [0.35, ball_r, -0.25], "vel": [0, 0, 0], "omega": [0, 0, 0], "quat": [0, 0, 0, 1], "state": "stationary"},
+		]}
+		var post_ai_scratch_state := {"balls": [
+			{"id": 0, "pos": [1.24, ball_r, 0.60], "vel": [0, 0, 0], "omega": [0, 0, 0], "quat": [0, 0, 0, 1], "state": "pocketed"},
+			{"id": 1, "pos": [0.55, ball_r, 0.20], "vel": [0, 0, 0], "omega": [0, 0, 0], "quat": [0, 0, 0, 1], "state": "stationary"},
+			{"id": 8, "pos": [0.75, ball_r, -0.18], "vel": [0, 0, 0], "omega": [0, 0, 0], "quat": [0, 0, 0, 1], "state": "stationary"},
+			{"id": 9, "pos": [0.35, ball_r, -0.25], "vel": [0, 0, 0], "omega": [0, 0, 0], "quat": [0, 0, 0, 1], "state": "stationary"},
+		]}
+		_pending_root.current_state = pre_ai_foul_state.duplicate(true)
+		_pending_root.match_mode.current_state = pre_ai_foul_state.duplicate(true)
+		_pending_root.ball_manager.apply_state(pre_ai_foul_state, false)
+		_pending_root.phase = _pending_root.PlayPhase.SIMULATING
+		_pending_root._ai_shot_in_flight = true
+		_pending_root._pending_shot_summary = {
+			"events": [
+				{"time": 0.12, "type": "ball_ball", "ball_a": 0, "ball_b": 9},
+				{"time": 0.45, "type": "ball_pocketed", "ball_a": 0, "pocket_index": 5},
+			],
+			"final_state": post_ai_scratch_state,
+		}
+		_pending_root._on_playback_finished(false)
+
+		var bih_ball0_node: MeshInstance3D = _pending_root.ball_manager._nodes[0]
+		_assert_true(
+			_pending_root.phase == _pending_root.PlayPhase.BALL_IN_HAND
+			and _pending_root._bih_mandatory == true
+			and _pending_root.camera_rig.mode == CameraRig.Mode.TOP_DOWN
+			and bih_ball0_node.visible == true
+			and _pending_root._bih_ring_mesh != null
+			and _pending_root._bih_ring_mesh.visible == true
+			and _pending_root._bih_valid == true
+			and mc.is_bih_valid() == true,
+			"AI scratch _on_playback_finished(false) transitions cleanly out of SIMULATING -> BALL_IN_HAND (TOP_DOWN, real Ball_0 & ring visible, phase=%d)" % _pending_root.phase
+		)
+
+		# Snap camera into TOP_DOWN & verify canopy stays hidden even mid-transition.
+		_pending_root.camera_rig.update_camera(_pending_root._bih_pos, _pending_root.aim_yaw, 0.016, true, _pending_root.effective_elevation_deg)
+		_pending_root._process(0.05)
+		_assert_true(
+			_pending_root.table_builder._canopy_root != null and not _pending_root.table_builder._canopy_root.visible,
+			"Table canopy remains hidden immediately in TOP_DOWN Ball-in-Hand"
+		)
+
+		# Dragging far off-screen / outside rail must clamp cue ball inside table and keep Ball_0 + ring visible.
+		var bih_t_geom := sb.get_table_geometry()
+		var max_bx := float(bih_t_geom.get("length", 2.540)) * 0.5 - ball_r
+		var max_bz := float(bih_t_geom.get("width", 1.270)) * 0.5 - ball_r
+		_pending_root._update_ball_in_hand_cursor(Vector2(-4000.0, -4000.0))
+		var clamped_pos: Vector3 = _pending_root._bih_pos
+		_assert_true(
+			bih_ball0_node.visible == true
+			and _pending_root._bih_ring_mesh.visible == true
+			and absf(clamped_pos.x) <= max_bx + 0.0005
+			and absf(clamped_pos.z) <= max_bz + 0.0005
+			and _pending_root.ball_manager.get_ball_position(0).distance_to(clamped_pos) < 0.0005,
+			"Off-screen BIH drag clamps real Ball_0 inside table bounds and stays visible (pos=%s)" % str(clamped_pos)
+		)
+
+		# Dragging onto an overlapping object ball (ball 1 at 0.55, 0.20) must mark BIH invalid & update MobileControls bar.
+		var overlap_screen: Vector2 = _pending_root.camera_rig.unproject_position(Vector3(0.55, ball_r, 0.20))
+		_pending_root._update_ball_in_hand_cursor(overlap_screen)
+		_assert_true(
+			not _pending_root._bih_valid
+			and not mc.is_bih_valid()
+			and _pending_root._bih_preview_mesh.visible == true
+			and bih_ball0_node.visible == true,
+			"Dragging BIH over occupied ball marks placement invalid, shows red alert dome & syncs MobileControls invalid hint"
+		)
+
+		# Dragging to a clean legal table spot syncs Ball_0 precisely with _bih_pos & enables confirm.
+		var target_bih := Vector3(-0.35, ball_r, 0.20)
+		var legal_screen: Vector2 = _pending_root.camera_rig.unproject_position(target_bih)
+		_pending_root._update_ball_in_hand_cursor(legal_screen)
+		var synced_pos: Vector3 = _pending_root._bih_pos
+		_assert_true(
+			_pending_root._bih_valid == true
+			and mc.is_bih_valid() == true
+			and _pending_root._bih_preview_mesh.visible == false
+			and _pending_root._bih_ring_mesh.visible == true
+			and synced_pos.distance_to(target_bih) < 0.03
+			and _pending_root.ball_manager.get_ball_position(0).distance_to(synced_pos) < 0.0005,
+			"Dragging BIH to legal spot syncs real Ball_0 exactly with _bih_pos (%s) & hides red alert dome" % str(synced_pos)
+		)
+
+		# Confirm BIH -> returns to AIMING + Mode.AIM, hides ring, keeps Ball_0 at placed spot, and allows normal shooting!
+		_pending_root._on_intent_bih_confirm()
+		var after_confirm_pos: Vector3 = _pending_root.ball_manager.get_ball_position(0)
+		var confirm_ok: bool = (
+			_pending_root.phase == _pending_root.PlayPhase.AIMING
+			and _pending_root.camera_rig.mode == CameraRig.Mode.AIM
+			and _pending_root._bih_ring_mesh.visible == false
+			and _pending_root._bih_preview_mesh.visible == false
+			and after_confirm_pos.distance_to(synced_pos) < 0.001
+		)
+		var post_bih_shot: Dictionary = _pending_root.trigger_shot(2.4)
+		var post_shot_ok: bool = (not post_bih_shot.is_empty() and not post_bih_shot.has("error") and _pending_root.phase == _pending_root.PlayPhase.SIMULATING)
+		_pending_root.replay_ctrl.stop()
+		_pending_root.enter_free_play()
+		_assert_true(
+			confirm_ok and post_shot_ok,
+			"Confirming BIH restores AIMING + Mode.AIM, hides BIH ring, preserves placed cue position & allows normal shooting (confirm=%s, shot=%s)" % [str(confirm_ok), str(post_shot_ok)]
+		)
+
+		# ------------------------------------------------------------------
+		# 23. Android Linear HapticsManager, Vernier Gear Ticks,
+		#     Impulse Mapping, Roll-Yield & Settings Audit
+		# ------------------------------------------------------------------
+		print("--- Section 23: Android Linear HapticsManager, Vernier Gear Ticks, Impulse Mapping, Roll-Yield & Settings Audit ---")
+		var hm: HapticsManager = _pending_root.haptics
+		_assert_true(hm != null, "main.tscn mounts HapticsManager child node cleanly")
+		if hm != null:
+			# 23a. Defaults & non-graphics settings persistence (must preserve 'ultra' preset).
+			gset.apply_preset("ultra")
+			gset.set_value("haptics_strength", "medium")
+			gset.set_value("haptics_roll_enabled", true)
+			gmgr.apply_all(gset)
+			var hcfg_def: Dictionary = hm.get_haptics_settings()
+			_assert_true(
+				gset.haptics_strength == "medium"
+				and gset.haptics_roll_enabled == true
+				and str(hcfg_def.get("strength", "")) == "medium"
+				and bool(hcfg_def.get("roll_enabled", false)) == true
+				and hm.get_backend_mode() == "none",
+				"HapticsManager defaults cleanly to strength='medium', roll_enabled=true, backend='none' on desktop headless"
+			)
+
+			gset.set_value("haptics_strength", "strong")
+			gset.set_value("haptics_roll_enabled", false)
+			gmgr.apply_all(gset)
+			var hcfg_mod: Dictionary = hm.get_haptics_settings()
+			_assert_true(
+				gset.preset == "ultra"
+				and str(gset.get_value("haptics_strength")) == "strong"
+				and bool(gset.get_value("haptics_roll_enabled")) == false
+				and str(hcfg_mod.get("strength", "")) == "strong"
+				and bool(hcfg_mod.get("roll_enabled", true)) == false,
+				"Changing haptics_strength/haptics_roll_enabled syncs to HapticsManager without altering 'ultra' preset"
+			)
+			_assert_true(gset.save_settings(), "GraphicsSettings saves haptics settings to isolated JSON")
+			var gset_h_reload := GraphicsSettings.new(TEST_GFX_PATH)
+			_assert_true(
+				gset_h_reload.preset == "ultra"
+				and gset_h_reload.haptics_strength == "strong"
+				and gset_h_reload.haptics_roll_enabled == false,
+				"GraphicsSettings reloads haptics settings cleanly without altering 'ultra' preset"
+			)
+			# Restore defaults for deterministic physics & gesture checks.
+			gset.set_value("haptics_strength", "medium")
+			gset.set_value("haptics_roll_enabled", true)
+			gmgr.apply_all(gset)
+
+			# 23b. Deterministic Vernier tick primitives & 18ms throttling (major preempts minor).
+			hm.reset_telemetry()
+			hm._test_clock_ms = 1000
+			var v_minor_ok := hm.play_vernier_tick(false)
+			var v_minor_prim := hm.last_primitive_name
+			var v_minor_scale := hm.last_scale
+			hm._test_clock_ms = 1008
+			var v_minor_drop := hm.play_vernier_tick(false)
+			hm._test_clock_ms = 1010
+			var v_major_preempt := hm.play_vernier_tick(true)
+			var v_major_prim := hm.last_primitive_name
+			var v_major_scale := hm.last_scale
+			hm._test_clock_ms = 1016
+			var v_major_drop := hm.play_vernier_tick(true)
+			_assert_true(
+				v_minor_ok and v_minor_prim == "LOW_TICK" and is_equal_approx(v_minor_scale, 0.22)
+				and not v_minor_drop
+				and v_major_preempt and v_major_prim == "TICK" and is_equal_approx(v_major_scale, 0.44)
+				and not v_major_drop
+				and hm.throttled_drop_count == 2,
+				"Vernier ticks emit LOW_TICK(0.22) / TICK(0.44), enforce 18ms throttle, and allow major to preempt minor"
+			)
+
+			# 23c. Ball hit 4-tier cross-primitive impulse grading, strict monotonicity & 28ms high-impulse preemption.
+			hm._test_clock_ms = 2000
+			var bh_ignore := hm.play_ball_hit(0.02)
+			var bh_t1_ok := hm.play_ball_hit(0.08)
+			var bh_t1_prim := hm.last_primitive_name
+			var bh_t1_scale := hm.last_scale
+			var bh_t1_steps := hm.last_step_count
+			hm._test_clock_ms = 2040
+			var bh_t2_ok := hm.play_ball_hit(0.24)
+			var bh_t2_prim := hm.last_primitive_name
+			var bh_t2_scale := hm.last_scale
+			var bh_t2_steps := hm.last_step_count
+			var drops_pre_bh := hm.throttled_drop_count
+			hm._test_clock_ms = 2050
+			var bh_weak_drop := hm.play_ball_hit(0.26)
+			hm._test_clock_ms = 2055
+			var bh_t3_preempt := hm.play_ball_hit(0.55)
+			var bh_t3_prim := hm.last_primitive_name
+			var bh_t3_scale := hm.last_scale
+			var bh_t3_steps := hm.last_step_count
+			hm._test_clock_ms = 2100
+			var bh_t4_ok := hm.play_ball_hit(1.10)
+			var bh_t4_prim := hm.last_primitive_name
+			var bh_t4_scale := hm.last_scale
+			var bh_t4_steps := hm.last_step_count
+			_assert_true(
+				not bh_ignore
+				and bh_t1_ok and bh_t1_prim == "LOW_TICK" and bh_t1_scale < 0.22 and bh_t1_steps == 1
+				and bh_t2_ok and bh_t2_prim == "TICK" and bh_t2_scale > 0.22 and bh_t2_scale < 0.52 and bh_t2_steps == 1
+				and not bh_weak_drop and hm.throttled_drop_count == drops_pre_bh + 1
+				and bh_t3_preempt and bh_t3_prim == "CLICK" and bh_t3_scale > 0.55 and bh_t3_scale < 0.95 and bh_t3_steps == 1
+				and bh_t4_ok and bh_t4_prim == "CLICK" and bh_t4_scale >= 0.90 and bh_t4_steps == 2
+				and bh_t1_scale < bh_t2_scale and bh_t2_scale < bh_t3_scale and bh_t3_scale < bh_t4_scale,
+				"play_ball_hit 4-tier cross-primitive scales strictly (%.3f[LOW_TICK] < %.3f[TICK] < %.3f[CLICK] < %.3f[CLICK+THUD 2-step]) with 28ms high-impulse preemption" % [bh_t1_scale, bh_t2_scale, bh_t3_scale, bh_t4_scale]
+			)
+
+			# 23d. Cushion & Jaw light/heavy grading + 7-step Pocket rail-roll + 4-step Scratch + Hot Ignition + Cancel/UI.
+			hm._test_clock_ms = 3000
+			var cush_lo_ok := hm.play_cushion(0.12) and hm.last_primitive_name == "LOW_TICK"
+			var cush_lo_scale := hm.last_scale
+			hm._test_clock_ms = 3050
+			var cush_hi_ok := hm.play_cushion(1.15) and hm.last_primitive_name == "THUD"
+			var cush_hi_scale := hm.last_scale
+			hm._test_clock_ms = 3100
+			var jaw_lo_ok := hm.play_jaw(0.10) and hm.last_primitive_name == "LOW_TICK"
+			var jaw_lo_scale := hm.last_scale
+			hm._test_clock_ms = 3150
+			var jaw_hi_ok := hm.play_jaw(0.75) and hm.last_primitive_name == "TICK"
+			var jaw_hi_scale := hm.last_scale
+			hm._test_clock_ms = 3200
+			var pot_ok := hm.play_pocket(false) and hm.last_primitive_name == "TICK" and hm.last_step_count == 7
+			hm._test_clock_ms = 3300
+			var scratch_ok := hm.play_pocket(true) and hm.last_primitive_name == "THUD" and hm.last_step_count == 4
+			hm._test_clock_ms = 3400
+			var hot_ok := hm.play_hot_ignition(3) and hm.last_primitive_name == "QUICK_RISE" and hm.last_step_count == 2
+			hm._test_clock_ms = 3500
+			var notch_compat_ok := hm.play_power_notch(0.50) and hm.last_primitive_name == "TICK"
+			hm._test_clock_ms = 3600
+			var cancel_ok := hm.play_cancel_zone_enter() and hm.last_primitive_name == "THUD"
+			hm._test_clock_ms = 3700
+			var tap_ok := hm.play_ui_tap() and hm.last_primitive_name == "TICK"
+			_assert_true(
+				cush_lo_ok and cush_hi_ok and cush_hi_scale > cush_lo_scale
+				and jaw_lo_ok and jaw_hi_ok and jaw_hi_scale > jaw_lo_scale
+				and pot_ok and scratch_ok and hot_ok and notch_compat_ok and cancel_ok and tap_ok,
+				"Cushion (LOW_TICK %.2f -> THUD %.2f), Jaw (LOW_TICK %.2f -> TICK %.2f), Pocket (7-step TICK rail-roll), Scratch (4-step THUD), Hot/Cancel/UI map cleanly" % [cush_lo_scale, cush_hi_scale, jaw_lo_scale, jaw_hi_scale]
+			)
+
+			# 23e. Bow-draw 3-tier tension curve, release easing, max-draw detent, full-draw hold pulse, non-linear ratchet & 3-tier cue strike.
+			hm.reset_telemetry()
+			hm._test_clock_ms = 3800
+			var bow_lo_ok := hm.play_power_bow_tick(0.18, true) and hm.last_primitive_name == "LOW_TICK" and hm.last_step_count == 1
+			var bow_lo_scale := hm.last_scale
+			hm._test_clock_ms = 3840
+			var bow_mid_ok := hm.play_power_bow_tick(0.55, true) and hm.last_primitive_name == "TICK" and hm.last_step_count == 1
+			var bow_mid_scale := hm.last_scale
+			hm._test_clock_ms = 3880
+			var bow_hi_ok := hm.play_power_bow_tick(0.90, true) and hm.last_primitive_name == "CLICK" and hm.last_step_count == 2
+			var bow_hi_scale := hm.last_scale
+			hm._test_clock_ms = 3920
+			var bow_rel_ok := hm.play_power_bow_tick(0.90, false) and hm.last_primitive_name == "LOW_TICK" and hm.last_step_count == 1
+			var bow_rel_scale := hm.last_scale
+			hm._test_clock_ms = 3960
+			var bow_max_ok := hm.play_power_bow_max() and hm.last_primitive_name == "QUICK_RISE" and hm.last_step_count == 2
+			hm._test_clock_ms = 4020
+			var bow_max_throttled := not hm.play_power_bow_max()
+			var hold_mid_silent := not hm.update_power_bow_hold(0.50, 0.30) and hm.bow_hold_pulse_count == 0
+			var hold_hi_fired := hm.update_power_bow_hold(0.95, 0.20) and hm.bow_hold_pulse_count == 1 and hm.last_primitive_name == "LOW_TICK"
+			hm.stop_power_bow_hold()
+
+			var idx0 := MobileControls.PullPowerGauge.compute_bow_tick_index(0.0)
+			var idx35 := MobileControls.PullPowerGauge.compute_bow_tick_index(0.35)
+			var idx72 := MobileControls.PullPowerGauge.compute_bow_tick_index(0.72)
+			var idx100 := MobileControls.PullPowerGauge.compute_bow_tick_index(1.0)
+			var dens_lo := float(idx35 - idx0) / 0.35
+			var dens_mid := float(idx72 - idx35) / 0.37
+			var dens_hi := float(idx100 - idx72) / 0.28
+			var ratchet_dense_ok := (dens_hi > dens_mid and dens_mid > dens_lo)
+
+			hm._test_clock_ms = 4100
+			var cs_lo_ok := hm.play_cue_strike(1.2) and hm.last_primitive_name == "TICK" and hm.last_step_count == 1
+			var cs_lo_scale := hm.last_scale
+			hm._test_clock_ms = 4150
+			var cs_mid_ok := hm.play_cue_strike(5.5) and hm.last_primitive_name == "CLICK" and hm.last_step_count == 1
+			var cs_mid_scale := hm.last_scale
+			hm._test_clock_ms = 4200
+			var cs_hi_ok := hm.play_cue_strike(9.5) and hm.last_primitive_name == "CLICK" and hm.last_step_count == 2
+			var cs_hi_scale := hm.last_scale
+			_assert_true(
+				bow_lo_ok and bow_mid_ok and bow_hi_ok and bow_rel_ok and bow_hi_scale > bow_rel_scale
+				and bow_lo_scale < bow_mid_scale and bow_mid_scale < bow_hi_scale
+				and bow_max_ok and bow_max_throttled
+				and hold_mid_silent and hold_hi_fired
+				and ratchet_dense_ok
+				and cs_lo_ok and cs_mid_ok and cs_hi_ok and cs_lo_scale < cs_mid_scale and cs_mid_scale < cs_hi_scale,
+				"Bow-draw (%.2f[LOW_TICK]<%.2f[TICK]<%.2f[CLICK+THUD], rel=%.2f, max=2-step, hold=%d, dens=%.1f<%.1f<%.1f) & 3-tier cue strike (%.2f<%.2f<%.2f) verified" % [bow_lo_scale, bow_mid_scale, bow_hi_scale, bow_rel_scale, hm.bow_hold_pulse_count, dens_lo, dens_mid, dens_hi, cs_lo_scale, cs_mid_scale, cs_hi_scale]
+			)
+
+			# 23f. Post-impact 140ms roll-yield, high-speed cloth roll pulses, and slow-speed silence.
+			hm._test_clock_ms = 4500
+			hm.play_ball_hit(1.0)
+			var rolls_before := hm.roll_pulse_count
+			hm._test_clock_ms = 4550 # 50ms < 140ms yield window
+			var roll_yielded := not hm.update_rolling(4.0, 0.06)
+			hm._test_clock_ms = 4670 # 170ms > 140ms yield window
+			var roll_fired := false
+			for _ri in range(4):
+				hm._test_clock_ms += 60
+				if hm.update_rolling(4.0, 0.06):
+					roll_fired = true
+			var rolls_after_fast := hm.roll_pulse_count
+			hm._test_clock_ms += 100
+			var roll_slow_silent := not hm.update_rolling(0.5, 0.20) and hm.roll_pulse_count == rolls_after_fast
+			_assert_true(
+				roll_yielded and rolls_after_fast > rolls_before and roll_fired and hm.last_primitive_name == "LOW_TICK" and roll_slow_silent,
+				"update_rolling yields for 140ms after impact, fires LOW_TICK pulses at high speed (pulses=%d), and stays silent at 0.5 m/s" % (rolls_after_fast - rolls_before)
+			)
+
+			# 23g. strength = "off" suppresses every haptic call cleanly.
+			hm.set_haptics_settings("off", true)
+			hm._test_clock_ms = 5500
+			var off_all_false := (
+				not hm.play_vernier_tick(true)
+				and not hm.play_power_notch(0.8)
+				and not hm.play_power_bow_tick(0.9, true)
+				and not hm.play_power_bow_max()
+				and not hm.update_power_bow_hold(0.95, 0.30)
+				and not hm.play_cancel_zone_enter()
+				and not hm.play_cue_strike(7.0)
+				and not hm.play_ball_hit(2.0)
+				and not hm.play_cushion(1.5)
+				and not hm.play_jaw(1.0)
+				and not hm.play_pocket(false)
+				and not hm.play_hot_ignition(3)
+				and not hm.update_rolling(4.5, 0.20)
+				and not hm.play_ui_tap()
+			)
+			_assert_true(off_all_false, "haptics_strength='off' cleanly suppresses all haptic API calls")
+			hm.set_haptics_settings("medium", true)
+			hm._test_clock_ms = -1
+
+			# 23h. MobileControls VernierWheel & PullPowerGauge bow signals wired live into HapticsManager (zero double-trigger).
+			var vernier_ticks: Array[bool] = []
+			var on_vtick := func(is_major: bool) -> void: vernier_ticks.append(is_major)
+			mc.haptic_vernier_tick.connect(on_vtick)
+			hm.reset_telemetry()
+			hm._test_clock_ms = 6000
+			mc._vernier._raw_scroll = 0.0
+			mc._vernier._last_tick_bucket = 0
+			for _vi in range(5):
+				hm._test_clock_ms += 25
+				mc._vernier.apply_drag_delta(10.0)
+			mc.haptic_vernier_tick.disconnect(on_vtick)
+			_assert_true(
+				vernier_ticks.size() == 5
+				and vernier_ticks[0] == false
+				and vernier_ticks[4] == true
+				and hm.total_events_fired == 5
+				and hm.last_primitive_name == "TICK",
+				"MobileControls VernierWheel drag emits minor/major haptic_vernier_tick signals wired live to HapticsManager (%s)" % str(vernier_ticks)
+			)
+
+			var bow_max_hits: Array[int] = [0]
+			var on_bow_max := func() -> void: bow_max_hits[0] += 1
+			mc.haptic_power_bow_max.connect(on_bow_max)
+			hm.reset_telemetry()
+			hm._test_clock_ms = 7000
+			mc._power_gauge._begin_drag(Vector2(43.0, 50.0))
+			mc._power_gauge._mouse_dragging = true
+			# Pull progressively across low -> mid -> high -> full bow (99%+).
+			var pull_ratios_test: Array[float] = [0.15, 0.45, 0.85, 0.995]
+			var active_ratio_at_max := 0.0
+			for pr in pull_ratios_test:
+				hm._test_clock_ms += 45
+				mc._power_gauge._update_drag(Vector2(43.0, 50.0 + pr * MobileControls.PullPowerGauge.PULL_TRAVEL_PX))
+			active_ratio_at_max = mc.get_active_bow_pull_ratio()
+			mc._power_gauge.cancel_active_drag(false)
+			mc.haptic_power_bow_max.disconnect(on_bow_max)
+			hm._test_clock_ms = -1
+			_assert_true(
+				bow_max_hits[0] == 1
+				and active_ratio_at_max >= 0.985
+				and hm.total_events_fired == 5
+				and hm.last_event_kind == "power_bow_max"
+				and hm.last_primitive_name == "QUICK_RISE"
+				and hm.last_step_count == 2
+				and is_equal_approx(mc.get_active_bow_pull_ratio(), 0.0),
+				"PullPowerGauge live drag emits single-fired bow ticks + bow_max_reached into HapticsManager (events=%d, max_hits=%d, peak_r=%.3f)" % [hm.total_events_fired, bow_max_hits[0], active_ratio_at_max]
+			)
+
+		# 23h. export_presets.cfg vibrate permission & Zero-Tofu NotoSansSC check on new haptics UI copy.
+		var presets_txt := FileAccess.get_file_as_string("res://export_presets.cfg")
+		_assert_true(
+			presets_txt.contains("permissions/vibrate=true") and presets_txt.contains("gradle_build/use_gradle_build=false"),
+			"export_presets.cfg enables permissions/vibrate=true with zero Gradle build dependency"
+		)
+		var haptics_copy_samples: Array[String] = [
+			"线性触感反馈",
+			"安卓线性马达碰撞、微调齿轮与蓄力手感",
+			"关闭", "轻柔", "标准", "强劲",
+			"滚球台呢微震",
+			"高速滚球时叠加极轻低频滚布颗粒触感",
+			"开启",
+		]
+		var haptics_glyph_missing := 0
+		for h_txt in haptics_copy_samples:
+			haptics_glyph_missing += UiFont.find_missing_chars(h_txt).size()
+		_assert_true(
+			haptics_glyph_missing == 0,
+			"All new Haptics Settings UI strings have 0 missing NotoSansSC glyphs (missing=%d)" % haptics_glyph_missing
+		)
+
+		# ------------------------------------------------------------------
+		# 24. Quest 2 VR Crisp 90Hz GPU Profile, Zero-Nausea Static World
+		#     Stability, Single-Right / Single-Left Controller & High-Res UI Audit
+		# ------------------------------------------------------------------
+		print("--- Section 24: Quest 2 VR Crisp 90Hz & Zero-Nausea Comfort Audit ---")
+
+		# 24a. Desktop/headless must NOT report VR platform and preserves 'ultra' preset.
+		gset.apply_preset("ultra")
+		gmgr.apply_all(gset, false)
+		_assert_true(
+			not GraphicsSettings.is_vr_platform()
+			and not _pending_root.is_vr_mode
+			and _pending_root.camera_rig.current == true
+			and gset.preset == "ultra",
+			"Desktop/headless keeps is_vr_platform() == false, is_vr_mode == false, CameraRig active, and 'ultra' preset untouched"
+		)
+
+		# 24b. Crisp Quest 2 VR 90Hz GPU Profile (MSAA_4X + 1.0x Native + Low Foveation) & Desktop/Mobile Zero-Regression!
+		var vrs: VrSessionManager = _pending_root.vr_session
+		var vp_vr := _pending_root.get_viewport()
+		var env_vr: Environment = _pending_root.world_env.environment
+		gmgr.set_vr_coach_enabled(false)
+		gmgr.apply_all(gset, true)
+		var vr_gpu_profile_ok: bool = (
+			vp_vr != null
+			and vp_vr.msaa_3d == Viewport.MSAA_4X
+			and vp_vr.screen_space_aa == Viewport.SCREEN_SPACE_AA_DISABLED
+			and not vp_vr.use_taa
+			and not vp_vr.use_debanding
+			and is_equal_approx(vp_vr.scaling_3d_scale, 1.0)
+			and env_vr != null
+			and env_vr.background_mode == Environment.BG_COLOR
+			and env_vr.ambient_light_source == Environment.AMBIENT_SOURCE_COLOR
+			and is_equal_approx(env_vr.ambient_light_energy, 0.48)
+			and not env_vr.ssao_enabled
+			and not env_vr.ssil_enabled
+			and not env_vr.ssr_enabled
+			and not env_vr.glow_enabled
+			and not env_vr.adjustment_enabled
+			and env_vr.tonemap_mode == Environment.TONE_MAPPER_LINEAR
+			and is_equal_approx(env_vr.tonemap_exposure, 1.0)
+			and tb.is_vr_low_spec_lighting()
+			and tb.get_active_canopy_light_count() == 1
+			and tb.get_shadow_casting_light_count() == 0
+			and not tb.is_reflection_probe_enabled()
+			and not tb.is_contact_ao_enabled()
+			and not coach.is_avatar_enabled()
+			and not _pending_root.vfx.is_vfx_enabled()
+			and is_equal_approx(_pending_root.ball_manager.get_wear_strength(), 0.0)
+			and is_equal_approx(vrs.render_target_size_multiplier, 1.0)
+			and vrs.foveation_level == 1
+			and vrs.foveation_dynamic == true
+		)
+		_assert_true(
+			vr_gpu_profile_ok,
+			"Crisp VR 90Hz profile enforces MSAA_4X, rt_mult=1.0, foveation_level=1(dynamic), 1 shadowless spotlight, BG_COLOR, LINEAR tonemap, adjustment=false, probe=off, AO=off, coach=off"
+		)
+
+		# Restore desktop 'ultra' profile and confirm zero regression on desktop & mobile preset definitions.
+		gmgr.apply_all(gset, false)
+		var desktop_restored_ok: bool = (
+			gset.preset == "ultra"
+			and not tb.is_vr_low_spec_lighting()
+			and tb.get_active_canopy_light_count() == 3
+			and tb.get_shadow_casting_light_count() == 3
+			and tb.is_reflection_probe_enabled()
+			and tb.is_contact_ao_enabled()
+			and env_vr.background_mode == Environment.BG_SKY
+			and env_vr.adjustment_enabled == true
+			and env_vr.tonemap_mode == Environment.TONE_MAPPER_AGX
+			and coach.is_avatar_enabled() == true
+			and int(GraphicsSettings.PRESETS["high"]["shadow_quality"]) == 2
+			and int(GraphicsSettings.PRESETS["ultra"]["shadow_quality"]) == 3
+		)
+		_assert_true(
+			desktop_restored_ok,
+			"Desktop 'ultra' & mobile 'high' graphics profiles restore 100% untouched after Crisp VR 90Hz check"
+		)
+
+		# 24c. Quest-Home Static LOCAL Rig (+0.56m), Single-Shot Initial Align (never 8-frame head-fighting!), & Discrete Comfort Teleports.
+		_assert_true(
+			vrs != null
+			and not vrs.is_vr_active()
+			and vrs.xr_origin != null
+			and is_equal_approx(VrSessionManager.FIRST_PERSON_EYE_Y, 0.56)
+			and is_equal_approx(vrs.xr_origin.position.y, 0.56)
+			and vrs.preferred_play_area_mode == XRInterface.XR_PLAY_AREA_SITTING
+			and is_equal_approx(vrs.render_target_size_multiplier, 1.0)
+			and vrs._align_frames_remaining == 1
+			and vrs.xr_camera != null
+			and not vrs.xr_camera.current
+			and vrs.left_controller != null
+			and vrs.left_controller.tracker == "left_hand"
+			and vrs.right_controller != null
+			and vrs.right_controller.tracker == "right_hand",
+			"VrSessionManager initializes LOCAL eye-level XROrigin3D (+0.56m), rt_mult=1.0, single-shot align (_align_frames_remaining=1), inactive headless XRCamera3D & controllers"
+		)
+		_assert_true(
+			is_equal_approx(VrSessionManager._pick_preferred_refresh_rate([72.0, 80.0, 90.0]), 90.0)
+			and is_equal_approx(VrSessionManager._pick_preferred_refresh_rate([72.0, 80.0]), 80.0)
+			and is_equal_approx(VrSessionManager._pick_preferred_refresh_rate([72.0]), 72.0),
+			"VrSessionManager selects 90Hz first with clean 80Hz / 72Hz fallback"
+		)
+
+		# Simulate real off-center & rotated LOCAL head pose -> discrete snap_behind_cue_ball places eyes at exact Y=0.56m facing +X!
+		vrs.reset_height_offset()
+		vrs.xr_camera.transform = Transform3D(Basis(Vector3.UP, 0.68), Vector3(0.16, -0.24, 0.12))
+		vrs.snap_behind_cue_ball(Vector3(-0.635, ball_r, 0.0), 0.0)
+		var eye_world_xf: Transform3D = vrs.xr_camera.global_transform
+		var eye_pos: Vector3 = eye_world_xf.origin
+		var eye_fwd: Vector3 = -eye_world_xf.basis.z
+		vrs.xr_camera.transform = Transform3D.IDENTITY
+		vrs.snap_behind_cue_ball(Vector3(-0.635, ball_r, 0.0), 0.0)
+		var pos_before_orbit: Vector3 = vrs.xr_origin.position
+		vrs.orbit_around_cue_ball(Vector3(-0.635, ball_r, 0.0), deg_to_rad(30.0))
+		var pos_after_orbit: Vector3 = vrs.xr_origin.position
+		var rail_clamped: Vector2 = VrSessionManager.clamp_xz_outside_table(Vector2(0.10, 0.10), 1.27, 0.635)
+		vrs.pulse_hand("right", 160.0, 0.5, 0.03)
+		_assert_true(
+			eye_pos.x < -1.45
+			and absf(eye_pos.z) < 0.01
+			and absf(eye_pos.y - 0.56) < 0.002
+			and eye_fwd.dot(Vector3(1.0, 0.0, 0.0)) > 0.99
+			and pos_before_orbit.distance_to(pos_after_orbit) > 0.30
+			and absf(pos_after_orbit.y - 0.56) < 0.005
+			and (absf(rail_clamped.x) >= 1.27 + 0.34 or absf(rail_clamped.y) >= 0.635 + 0.34)
+			and vrs.haptic_pulse_count == 1,
+			"LOCAL discrete snap_behind_cue_ball compensates real head pose to exact Y=%.2fm & discrete orbit_around_cue_ball steps cleanly" % eye_pos.y
+		)
+
+		# Verify strictly single-shot initial align (even if 8 requested!), 1-frame IDENTITY settle wait in active VR, & NO yank on session_focussed!
+		vrs.request_first_person_align(8)
+		var clamped_to_one := (vrs._align_frames_remaining == 1)
+		var align_1 := vrs.consume_pending_first_person_align()
+		var align_2 := vrs.consume_pending_first_person_align()
+
+		vrs.vr_active = true
+		vrs.xr_camera.transform = Transform3D.IDENTITY
+		vrs.request_first_person_align()
+		var settle_wait_frame := (not vrs.consume_pending_first_person_align()) and vrs.is_first_person_align_pending()
+		var settle_snap_once := vrs.consume_pending_first_person_align() and (not vrs.is_first_person_align_pending())
+		var settle_done := not vrs.consume_pending_first_person_align()
+		vrs._on_openxr_session_focussed()
+		var focus_no_yank := not vrs.is_first_person_align_pending()
+		vrs.vr_active = false
+
+		vrs.reset_height_offset()
+		var h1 := vrs.cycle_height_preset()
+		var off1 := vrs.get_height_offset()
+		var h2 := vrs.cycle_height_preset()
+		var off2 := vrs.get_height_offset()
+		var h3 := vrs.cycle_height_preset()
+		var off3 := vrs.get_height_offset()
+		_assert_true(
+			clamped_to_one and align_1 and not align_2
+			and settle_wait_frame and settle_snap_once and settle_done and focus_no_yank
+			and h1.contains("低姿") and is_equal_approx(off1, -0.16)
+			and h2.contains("高视") and is_equal_approx(off2, 0.24)
+			and h3.contains("标准") and is_equal_approx(off3, 0.0)
+			and is_equal_approx(vrs.xr_origin.position.y, 0.56),
+			"Single-shot align (_align_frames_remaining=1), 1-frame IDENTITY settle wait, zero focus-yank & LOCAL height presets (%.2f -> %.2f -> %.2f) verified" % [off1, off2, off3]
+		)
+
+		# 24d. Crisp High-Res VrWorldUi SubViewports (1152x384 / 1024x136 / 880x770), Anisotropic Filtering, 2Hz Throttle & 1.05m Menu Click.
+		var vr_ui := VrWorldUi.new()
+		vr_ui.name = "TestVrWorldUi"
+		_pending_root.add_child(vr_ui)
+		var vr_cue := VrCueController.new()
+		vr_cue.name = "TestVrCueController"
+		_pending_root.add_child(vr_cue)
+		vr_cue.setup(vrs, vr_ui, _pending_root)
+
+		var board_mat := vr_ui._board_mesh.material_override as StandardMaterial3D
+		var quick_mat := vr_ui._quick_mesh.material_override as StandardMaterial3D
+		var menu_mat := vr_ui._menu_mesh.material_override as StandardMaterial3D
+		var vp_sizes_ok := (
+			vr_ui._board_vp.size == Vector2i(1152, 384)
+			and vr_ui._quick_vp.size == Vector2i(1024, 136)
+			and vr_ui._menu_vp.size == Vector2i(880, 770)
+			and board_mat != null and board_mat.texture_filter == BaseMaterial3D.TEXTURE_FILTER_LINEAR_WITH_MIPMAPS_ANISOTROPIC
+			and quick_mat != null and quick_mat.texture_filter == BaseMaterial3D.TEXTURE_FILTER_LINEAR_WITH_MIPMAPS_ANISOTROPIC
+			and menu_mat != null and menu_mat.texture_filter == BaseMaterial3D.TEXTURE_FILTER_LINEAR_WITH_MIPMAPS_ANISOTROPIC
+			and vr_ui.get_controls_hint_text() == VrWorldUi.CONTROLS_HINT_RIGHT
+			and VrWorldUi.CONTROLS_HINT_RIGHT.contains("A键站到白球后")
+		)
+		# Initial tick draws frame 1 immediately.
+		vr_ui.tick(0.016)
+		var draws_after_init := vr_ui.board_redraw_count
+		# Repeated telemetry changes within < 0.50s must be throttled (0 extra redraws!).
+		for _ti in range(5):
+			vr_ui.update_telemetry("自由练球", _ti + 1, 3.0 + float(_ti) * 0.5, false, 0.0, 0.0, 3.0, "专业简洁", "green")
+			vr_ui.tick(0.05)
+		var draws_throttled := vr_ui.board_redraw_count
+		# Passing the 0.50s interval triggers exactly 1 throttled redraw.
+		vr_ui.tick(0.30)
+		var draws_after_half_sec := vr_ui.board_redraw_count
+		# Urgent shot callout bypasses the 2Hz throttle immediately!
+		vr_ui.show_callout({"title": "空心入袋", "points": 300, "is_scratch": false}, 3, 2)
+		vr_ui.tick(0.016)
+		var draws_after_callout := vr_ui.board_redraw_count
+
+		var head_xf := Transform3D(Basis.IDENTITY, Vector3(0.0, 0.56, 1.50))
+		vr_ui.open_menu(head_xf)
+		var menu_dist := vr_ui._menu_root.global_position.distance_to(Vector3(head_xf.origin.x, vr_ui._menu_root.global_position.y, head_xf.origin.z))
+		var ray_hit := vr_ui.intersect_menu_ray(head_xf.origin, -head_xf.basis.z)
+		var clicked_actions: Array[String] = []
+		vr_ui.menu_action_requested.connect(func(aid: String) -> void: clicked_actions.append(aid))
+		vr_ui.set_menu_hover_uv(Vector2(0.5, 0.15), true)
+		var click_ok := vr_ui.click_hovered_button()
+		vr_ui.close_menu()
+		_assert_true(
+			vp_sizes_ok
+			and draws_after_init == 1
+			and draws_throttled == 1
+			and draws_after_half_sec == 2
+			and draws_after_callout == 3
+			and absf(menu_dist - 1.05) < 0.02
+			and bool(ray_hit.get("hit", false))
+			and click_ok
+			and clicked_actions == ["free_play"]
+			and not vr_ui.is_menu_open(),
+			"VrWorldUi enforces 1152x384/1024x136/880x770 SubViewports, anisotropic filtering, 2Hz throttle (1->1->2->3), zero-nausea hint & 1.05m Menu click"
+		)
+
+		# 24e. Zero-Nausea Static World Comfort Regression + Subtle Rings + Single Right-Controller Full Flow!
+		var l_torus := vr_cue._left_ring.mesh as TorusMesh
+		var r_torus := vr_cue._right_ring.mesh as TorusMesh
+		var subtle_rings_ok := (
+			l_torus != null and r_torus != null
+			and l_torus.outer_radius <= 0.0155 and l_torus.inner_radius <= 0.0115
+			and r_torus.outer_radius <= 0.0155 and r_torus.inner_radius <= 0.0115
+			and vr_cue._left_ring_mat.albedo_color.a <= 0.40
+			and vr_cue._right_ring_mat.albedo_color.a <= 0.40
+		)
+		_assert_true(
+			subtle_rings_ok,
+			"Controller rings shrunk to sleek non-distracting radius (outer=%.3fm, inner=%.3fm, idle alpha=%.2f)" % [r_torus.outer_radius, r_torus.inner_radius, vr_cue._right_ring_mat.albedo_color.a]
+		)
+
+		_pending_root.enter_free_play()
+		_pending_root.aim_yaw = 0.0
+		_pending_root.tip_x = 0.0
+		_pending_root.tip_y = 0.0
+		vrs.clear_test_controller_overrides()
+		vrs.hand_tracker.clear_test_overrides()
+		vrs.set_test_controller_active("left", false)
+		vrs.set_test_controller_active("right", true)
+		vrs.reset_height_offset()
+		vrs.snap_behind_cue_ball(_pending_root.vr_get_cue_ball_pos(), 0.0)
+		vr_cue.clear_test_controller_inputs()
+
+		# Wildly wave Right Controller -> aim_yaw MUST NOT change & laser MUST stay hidden!
+		var wild_poses: Array[Dictionary] = [
+			{"pos": Vector3(-1.10, 0.35, 0.25), "dir": Vector3(0.6, -0.5, -0.5).normalized(), "primary": Vector2.ZERO},
+			{"pos": Vector3(-0.30, 0.40, -0.35), "dir": Vector3(-0.7, -0.4, 0.6).normalized(), "primary": Vector2.ZERO},
+			{"pos": Vector3(-0.85, 0.28, 0.45), "dir": Vector3(0.2, -0.8, -0.5).normalized(), "primary": Vector2.ZERO},
+			{"pos": Vector3(-1.25, 0.42, -0.15), "dir": Vector3(0.9, -0.3, 0.2).normalized(), "primary": Vector2.ZERO},
+		]
+		var laser_leaked := false
+		for wp in wild_poses:
+			vr_cue.set_test_controller_input("right", wp)
+			vr_cue.update_vr(0.016, true)
+			if vr_cue.is_laser_visible():
+				laser_leaked = true
+		var passive_zero_spin: bool = is_equal_approx(_pending_root.aim_yaw, 0.0) and not laser_leaked
+
+		# Non-linear precision aim curve sanity check.
+		var spd_dead := VrCueController.compute_aim_angular_speed(0.10)
+		var spd_nudge := VrCueController.compute_aim_angular_speed(0.32)
+		var spd_full := VrCueController.compute_aim_angular_speed(1.0)
+		var spd_left := VrCueController.compute_aim_angular_speed(-1.0)
+		var aim_curve_ok := (
+			is_equal_approx(spd_dead, 0.0)
+			and spd_nudge > 0.05 and spd_nudge < 0.25
+			and is_equal_approx(spd_full, 1.35)
+			and is_equal_approx(spd_left, -1.35)
+		)
+
+		# ZERO-NAUSEA ASSERTION: Right Thumbstick Left/Right AND Up/Down MUST rotate aim_yaw cleanly
+		# WITHOUT moving XROrigin3D.position or XROrigin3D.rotation by even 1e-5!
+		var orig_pos_pre_r := vrs.xr_origin.position
+		var orig_rot_pre_r := vrs.xr_origin.rotation
+		for _si in range(12):
+			vr_cue.set_test_controller_input("right", {"pos": Vector3(-1.2, 0.35, 0.0), "dir": Vector3(1.0, -0.2, 0.0), "primary": Vector2(0.85, 0.0)})
+			vr_cue.update_vr(0.025, true)
+		var yaw_after_r_stick: float = _pending_root.aim_yaw
+		var pos_drift_lr := orig_pos_pre_r.distance_to(vrs.xr_origin.position)
+		var rot_drift_lr := orig_rot_pre_r.distance_to(vrs.xr_origin.rotation)
+		for _ui in range(12):
+			vr_cue.set_test_controller_input("right", {"pos": Vector3(-1.2, 0.35, 0.0), "dir": Vector3(1.0, -0.2, 0.0), "primary": Vector2(0.0, 0.90)})
+			vr_cue.update_vr(0.025, true)
+		var pos_drift_ud := orig_pos_pre_r.distance_to(vrs.xr_origin.position)
+		var rot_drift_ud := orig_rot_pre_r.distance_to(vrs.xr_origin.rotation)
+		var static_world_r_ok := (pos_drift_lr < 1e-5 and rot_drift_lr < 1e-5 and pos_drift_ud < 1e-5 and rot_drift_ud < 1e-5)
+
+		# Right Grip + Right Stick adjusts English/Spin (still 100% static world!), Stick Click resets tip to (0, 0)!
+		var yaw_before_r_spin: float = _pending_root.aim_yaw
+		for _spi in range(10):
+			vr_cue.set_test_controller_input("right", {"pos": Vector3(-1.2, 0.35, 0.0), "dir": Vector3(1.0, -0.2, 0.0), "grip": 0.95, "primary": Vector2(0.85, 0.75)})
+			vr_cue.update_vr(0.025, true)
+		var r_spin_moved_ok: bool = (
+			_pending_root.tip_x > 0.08 and _pending_root.tip_y > 0.08
+			and is_equal_approx(_pending_root.aim_yaw, yaw_before_r_spin)
+			and orig_pos_pre_r.distance_to(vrs.xr_origin.position) < 1e-5
+		)
+		vr_cue.set_test_controller_input("right", {"pos": Vector3(-1.2, 0.35, 0.0), "dir": Vector3(1.0, -0.2, 0.0), "grip": 0.0, "primary": Vector2.ZERO, "primary_click": true})
+		vr_cue.update_vr(0.016, true)
+		vr_cue.set_test_controller_input("right", {"pos": Vector3(-1.2, 0.35, 0.0), "dir": Vector3(1.0, -0.2, 0.0), "primary_click": false})
+		vr_cue.update_vr(0.016, true)
+		var r_spin_reset_ok: bool = (is_equal_approx(_pending_root.tip_x, 0.0) and is_equal_approx(_pending_root.tip_y, 0.0))
+
+		# Right A button cleanly performs 1 discrete Comfort Snap behind the cue ball facing the new aim_yaw!
+		vr_cue.set_test_controller_input("right", {"pos": Vector3(-1.2, 0.35, 0.0), "dir": Vector3(1.0, -0.2, 0.0), "ax_button": true})
+		vr_cue.update_vr(0.016, true)
+		vr_cue.set_test_controller_input("right", {"pos": Vector3(-1.2, 0.35, 0.0), "dir": Vector3(1.0, -0.2, 0.0), "ax_button": false})
+		vr_cue.update_vr(0.016, true)
+		var r_a_snapped_ok := (
+			orig_pos_pre_r.distance_to(vrs.xr_origin.position) > 0.15
+			and (-vrs.xr_origin.basis.z).dot(Vector3(cos(yaw_after_r_stick), 0.0, sin(yaw_after_r_stick))) > 0.99
+		)
+
+		# Right B button opens Menu at 1.05m & Right Trigger clicks button 0!
+		clicked_actions.clear()
+		vr_cue.set_test_controller_input("right", {"pos": Vector3(-1.2, 0.35, 0.0), "dir": Vector3(1.0, 0.0, 0.0), "by_button": true})
+		vr_cue.update_vr(0.016, true)
+		var r_b_opened := vr_ui.is_menu_open()
+		var r_btn0_pos := vr_ui.get_menu_button_world_center(0)
+		var r_ctrl_o := vrs.get_head_world_position() + Vector3(0.0, -0.10, 0.0)
+		var r_ray_to_btn0 := (r_btn0_pos - r_ctrl_o).normalized()
+		vr_cue.set_test_controller_input("right", {"pos": r_ctrl_o, "dir": r_ray_to_btn0, "by_button": false, "trigger": 0.90, "trigger_click": true})
+		vr_cue.update_vr(0.016, true)
+		var r_menu_click_ok := (vr_cue.is_laser_visible() and clicked_actions == ["free_play"])
+		vr_cue.set_test_controller_input("right", {"pos": r_ctrl_o, "dir": r_ray_to_btn0, "by_button": true, "trigger": 0.0, "trigger_click": false})
+		vr_cue.update_vr(0.016, true)
+		var r_b_closed := not vr_ui.is_menu_open()
+
+		# Right Trigger physical pullback+release AND seated stick-power fire!
+		_pending_root.enter_free_play()
+		_pending_root.aim_yaw = 0.0
+		var r_hap_pre := vrs.haptic_pulse_count
+		vr_cue.set_test_controller_input("right", {"pos": Vector3(-1.00, 0.35, 0.0), "dir": Vector3(1.0, -0.2, 0.0), "trigger": 0.90})
+		vr_cue.update_vr(0.016, true)
+		var r_chg_started := (vr_cue.is_charging_stroke() and vr_cue.get_charging_hand_side() == "right")
+		vr_cue.set_test_controller_input("right", {"pos": Vector3(-1.16, 0.35, 0.0), "dir": Vector3(1.0, -0.2, 0.0), "trigger": 0.90})
+		vr_cue.update_vr(0.016, true)
+		vr_cue.set_test_controller_input("right", {"pos": Vector3(-1.16, 0.35, 0.0), "dir": Vector3(1.0, -0.2, 0.0), "trigger": 0.0})
+		vr_cue.update_vr(0.016, true)
+		var r_phys_fire_ok: bool = (_pending_root.phase == _pending_root.PlayPhase.SIMULATING and vrs.haptic_pulse_count > r_hap_pre and vrs.last_haptic_hand == "right")
+		_pending_root.replay_ctrl.stop()
+		_pending_root.enter_free_play()
+		_pending_root.aim_yaw = 0.0
+
+		vr_cue.set_test_controller_input("right", {"pos": Vector3(-1.00, 0.35, 0.0), "dir": Vector3(1.0, -0.2, 0.0), "trigger": 0.90, "primary": Vector2.ZERO})
+		vr_cue.update_vr(0.016, true)
+		for _rpi in range(12):
+			vr_cue.set_test_controller_input("right", {"pos": Vector3(-1.00, 0.35, 0.0), "dir": Vector3(1.0, -0.2, 0.0), "trigger": 0.90, "primary": Vector2(0.0, -0.95)})
+			vr_cue.update_vr(0.03, true)
+		var r_stick_pull_m := vr_cue.get_current_pullback_m()
+		vr_cue.set_test_controller_input("right", {"pos": Vector3(-1.00, 0.35, 0.0), "dir": Vector3(1.0, -0.2, 0.0), "trigger": 0.0, "primary": Vector2.ZERO})
+		vr_cue.update_vr(0.016, true)
+		var r_stick_fire_ok: bool = (r_stick_pull_m >= 0.10 and _pending_root.phase == _pending_root.PlayPhase.SIMULATING)
+		_pending_root.replay_ctrl.stop()
+		vr_cue.clear_test_controller_inputs()
+		_assert_true(
+			passive_zero_spin and aim_curve_ok and yaw_after_r_stick > 0.15 and static_world_r_ok
+			and r_spin_moved_ok and r_spin_reset_ok and r_a_snapped_ok
+			and r_b_opened and r_menu_click_ok and r_b_closed
+			and r_chg_started and r_phys_fire_ok and r_stick_fire_ok,
+			"Single Right-Controller verified: 0 passive drift, stick aims (yaw=%.2f) with 0.0000m world drift, Grip+Stick English, A discrete snap, B menu click & Trigger phys/stick fire (%.2fm)" % [yaw_after_r_stick, r_stick_pull_m]
+		)
+
+		# 24f. Single Left-Controller Full Flow (Static World, Safe <4cm Cancel, Push-Through, Seated Stick-Power, X Snap, Y Menu) + Zero Auto-Yank After Shot/Replay/BIH!
+		_pending_root.enter_free_play()
+		_pending_root.aim_yaw = 0.0
+		vrs.set_test_controller_active("left", true)
+		vrs.set_test_controller_active("right", false)
+		vrs.snap_behind_cue_ball(_pending_root.vr_get_cue_ball_pos(), 0.0)
+		vr_cue.clear_test_controller_inputs()
+
+		# Left Stick aim must ALSO keep XROrigin3D 100% static!
+		var orig_pos_pre_l := vrs.xr_origin.position
+		var orig_rot_pre_l := vrs.xr_origin.rotation
+		for _lsi in range(10):
+			vr_cue.set_test_controller_input("left", {"pos": Vector3(-1.2, 0.35, 0.0), "dir": Vector3(1.0, -0.2, 0.0), "primary": Vector2(0.85, 0.0)})
+			vr_cue.update_vr(0.025, true)
+		var l_static_aim_ok: bool = (
+			float(_pending_root.aim_yaw) > 0.12
+			and orig_pos_pre_l.distance_to(vrs.xr_origin.position) < 1e-5
+			and orig_rot_pre_l.distance_to(vrs.xr_origin.rotation) < 1e-5
+		)
+		_pending_root.aim_yaw = 0.0
+
+		# Pullback curve & push-through math check (0..0.30m -> 0.5..10.5 m/s).
+		var s0 := VrCueController.map_pullback_to_speed(0.0)
+		var s1 := VrCueController.map_pullback_to_speed(0.04)
+		var s2 := VrCueController.map_pullback_to_speed(0.15)
+		var s3 := VrCueController.map_pullback_to_speed(0.30)
+		var push_soft := VrCueController.compute_push_through_speed(0.15, 0.45)
+		var push_hard := VrCueController.compute_push_through_speed(0.15, 2.20)
+		var curve_ok := (is_equal_approx(s0, 0.5) and is_equal_approx(s3, 10.5) and s0 < s1 and s1 < s2 and s2 < s3 and push_hard > push_soft)
+
+		# 1) Safe <0.04m pullback cancel.
+		vr_cue.set_test_controller_input("left", {"pos": Vector3(-1.00, 0.35, 0.0), "dir": Vector3(1.0, -0.2, 0.0), "trigger": 0.90})
+		vr_cue.update_vr(0.016, true)
+		var chg_started := (vr_cue.is_charging_stroke() and vr_cue.get_charging_hand_side() == "left")
+		vr_cue.set_test_controller_input("left", {"pos": Vector3(-1.02, 0.35, 0.0), "dir": Vector3(1.0, -0.2, 0.0), "trigger": 0.90})
+		vr_cue.update_vr(0.016, true)
+		vr_cue.set_test_controller_input("left", {"pos": Vector3(-1.02, 0.35, 0.0), "dir": Vector3(1.0, -0.2, 0.0), "trigger": 0.0})
+		vr_cue.update_vr(0.016, true)
+		var safe_cancel_ok: bool = (not vr_cue.is_charging_stroke() and _pending_root.phase == _pending_root.PlayPhase.AIMING)
+
+		# 2) Physical pullback 16cm + release -> real C++ shot + left haptics!
+		var haptics_pre := vrs.haptic_pulse_count
+		vr_cue.set_test_controller_input("left", {"pos": Vector3(-1.00, 0.35, 0.0), "dir": Vector3(1.0, -0.2, 0.0), "trigger": 0.90})
+		vr_cue.update_vr(0.016, true)
+		vr_cue.set_test_controller_input("left", {"pos": Vector3(-1.16, 0.35, 0.0), "dir": Vector3(1.0, -0.2, 0.0), "trigger": 0.90})
+		vr_cue.update_vr(0.016, true)
+		vr_cue.set_test_controller_input("left", {"pos": Vector3(-1.16, 0.35, 0.0), "dir": Vector3(1.0, -0.2, 0.0), "trigger": 0.0})
+		vr_cue.update_vr(0.016, true)
+		var phys_release_ok: bool = (_pending_root.phase == _pending_root.PlayPhase.SIMULATING and vrs.haptic_pulse_count > haptics_pre and vrs.last_haptic_hand == "left")
+		_pending_root.replay_ctrl.stop()
+		_pending_root.enter_free_play()
+		_pending_root.aim_yaw = 0.0
+
+		# 3) Physical push-through strike while holding Trigger.
+		vr_cue.set_test_controller_input("left", {"pos": Vector3(-1.00, 0.35, 0.0), "dir": Vector3(1.0, -0.2, 0.0), "trigger": 0.90})
+		vr_cue.update_vr(0.016, true)
+		vr_cue.set_test_controller_input("left", {"pos": Vector3(-1.20, 0.35, 0.0), "dir": Vector3(1.0, -0.2, 0.0), "trigger": 0.90})
+		vr_cue.update_vr(0.016, true)
+		vr_cue.set_test_controller_input("left", {"pos": Vector3(-0.96, 0.35, 0.0), "dir": Vector3(1.0, -0.2, 0.0), "trigger": 0.90})
+		vr_cue.update_vr(0.04, true)
+		var phys_push_ok: bool = (_pending_root.phase == _pending_root.PlayPhase.SIMULATING and not vr_cue.is_charging_stroke())
+		vr_cue.set_test_controller_input("left", {"pos": Vector3(-0.96, 0.35, 0.0), "dir": Vector3(1.0, -0.2, 0.0), "trigger": 0.0})
+		vr_cue.update_vr(0.016, true)
+		_pending_root.replay_ctrl.stop()
+		_pending_root.enter_free_play()
+		_pending_root.aim_yaw = 0.0
+
+		# 4) Seated Thumbstick Power Fallback (Trigger held + stationary hand + Stick Down -> release fires!).
+		vr_cue.set_test_controller_input("left", {"pos": Vector3(-1.00, 0.35, 0.0), "dir": Vector3(1.0, -0.2, 0.0), "trigger": 0.90, "primary": Vector2.ZERO})
+		vr_cue.update_vr(0.016, true)
+		for _pi in range(12):
+			vr_cue.set_test_controller_input("left", {"pos": Vector3(-1.00, 0.35, 0.0), "dir": Vector3(1.0, -0.2, 0.0), "trigger": 0.90, "primary": Vector2(0.0, -0.95)})
+			vr_cue.update_vr(0.03, true)
+		var stick_pull_m := vr_cue.get_current_pullback_m()
+		vr_cue.set_test_controller_input("left", {"pos": Vector3(-1.00, 0.35, 0.0), "dir": Vector3(1.0, -0.2, 0.0), "trigger": 0.0, "primary": Vector2.ZERO})
+		vr_cue.update_vr(0.016, true)
+		var stick_fire_ok: bool = (stick_pull_m >= 0.10 and _pending_root.phase == _pending_root.PlayPhase.SIMULATING)
+		_pending_root.replay_ctrl.stop()
+		_pending_root.enter_free_play()
+		_pending_root.aim_yaw = 0.0
+
+		# 5) X button discrete Comfort Snap + Y button opens Menu & Left Trigger laser clicks button 0!
+		vrs.xr_origin.position = Vector3(2.0, 0.9, 1.5)
+		vr_cue.set_test_controller_input("left", {"pos": Vector3(-1.0, 0.35, 0.0), "dir": Vector3(1.0, 0.0, 0.0), "ax_button": true})
+		vr_cue.update_vr(0.016, true)
+		vr_cue.set_test_controller_input("left", {"pos": Vector3(-1.0, 0.35, 0.0), "dir": Vector3(1.0, 0.0, 0.0), "ax_button": false})
+		vr_cue.update_vr(0.016, true)
+		var x_recenter_ok := (vrs.xr_origin.position.x < -1.45 and absf(vrs.xr_origin.position.y - 0.56) < 0.005)
+
+		clicked_actions.clear()
+		vr_cue.set_test_controller_input("left", {"pos": Vector3(-1.0, 0.35, 0.0), "dir": Vector3(1.0, 0.0, 0.0), "by_button": true})
+		vr_cue.update_vr(0.016, true)
+		var y_opened := vr_ui.is_menu_open()
+		var btn0_pos := vr_ui.get_menu_button_world_center(0)
+		var ctrl_o := vrs.get_head_world_position() + Vector3(0.0, -0.10, 0.0)
+		var ray_to_btn0 := (btn0_pos - ctrl_o).normalized()
+		vr_cue.set_test_controller_input("left", {"pos": ctrl_o, "dir": ray_to_btn0, "by_button": false, "trigger": 0.90, "trigger_click": true})
+		vr_cue.update_vr(0.016, true)
+		var menu_laser_on := vr_cue.is_laser_visible()
+		vr_cue.set_test_controller_input("left", {"pos": ctrl_o, "dir": ray_to_btn0, "by_button": true, "trigger": 0.0, "trigger_click": false})
+		vr_cue.update_vr(0.016, true)
+		var y_closed := not vr_ui.is_menu_open()
+		vr_cue.clear_test_controller_inputs()
+
+		# 6) main.gd MUST NOT auto-yank XROrigin3D after shot settle, replay end, or BIH confirm in VR!
+		_pending_root.is_vr_mode = true
+		var anchor_pos := Vector3(1.35, 0.56, 1.15)
+		var anchor_rot := Vector3(0.0, 0.42, 0.0)
+		vrs.xr_origin.position = anchor_pos
+		vrs.xr_origin.rotation = anchor_rot
+		_pending_root.phase = _pending_root.PlayPhase.SETTLING
+		_pending_root._finish_settling()
+		var no_yank_settle := (vrs.xr_origin.position.distance_to(anchor_pos) < 1e-5 and vrs.xr_origin.rotation.distance_to(anchor_rot) < 1e-5)
+		_pending_root._on_playback_finished(true)
+		var no_yank_replay := (vrs.xr_origin.position.distance_to(anchor_pos) < 1e-5 and vrs.xr_origin.rotation.distance_to(anchor_rot) < 1e-5)
+		_pending_root.toggle_ball_in_hand()
+		_pending_root.vr_update_ball_in_hand_world(Vector3(-0.40, ball_r, 0.12))
+		_pending_root.vr_confirm_ball_in_hand()
+		var no_yank_bih := (vrs.xr_origin.position.distance_to(anchor_pos) < 1e-5 and vrs.xr_origin.rotation.distance_to(anchor_rot) < 1e-5)
+		_pending_root.is_vr_mode = false
+
+		_assert_true(
+			l_static_aim_ok and curve_ok and chg_started and safe_cancel_ok and phys_release_ok and phys_push_ok and stick_fire_ok
+			and x_recenter_ok and y_opened and menu_laser_on and clicked_actions == ["free_play"] and y_closed
+			and no_yank_settle and no_yank_replay and no_yank_bih,
+			"Single Left-Controller (static aim, safe cancel, phys/push/stick fire %.2fm, X snap, Y menu) & zero post-shot/replay/BIH auto-yank verified" % stick_pull_m
+		)
+
+		# 24g. VrWorldUi auto-side-flipping & Quick Bar upward-ray clicks!
+		vr_ui.update_viewer_side(Vector3(0.0, 0.56, 1.20))
+		var side_neg := not vr_ui.is_rail_ui_on_pos_z()
+		vr_ui.update_viewer_side(Vector3(0.0, 0.56, -0.80))
+		var side_pos := vr_ui.is_rail_ui_on_pos_z()
+		vr_ui.update_viewer_side(Vector3(0.0, 0.56, 0.05))
+		var side_hyst := vr_ui.is_rail_ui_on_pos_z()
+		vr_ui.update_viewer_side(Vector3(0.0, 0.56, 1.20))
+		var side_back := not vr_ui.is_rail_ui_on_pos_z()
+
+		vrs.set_test_controller_active("left", true)
+		vrs.set_test_controller_active("right", false)
+		clicked_actions.clear()
+		for q_idx in [0, 3, 4, 6]:
+			var q_center := vr_ui.get_quick_button_world_center(q_idx)
+			var hand_o := Vector3(q_center.x, 0.35, 0.40)
+			var ray_d := (q_center - hand_o).normalized()
+			vr_cue.set_test_controller_input("left", {"pos": hand_o, "dir": ray_d, "trigger": 0.90, "trigger_click": true})
+			vr_cue.update_vr(0.016, true)
+			vr_cue.set_test_controller_input("left", {"pos": hand_o, "dir": ray_d, "trigger": 0.0, "trigger_click": false})
+			vr_cue.update_vr(0.016, true)
+		var spin_lbl_1: String = _pending_root.vr_cycle_spin_preset()
+		_pending_root._on_vr_menu_action("quick_cycle_height")
+		var main_h_after: float = vrs.get_height_offset()
+		vrs.reset_height_offset()
+		vr_cue.clear_test_controller_inputs()
+		vrs.clear_test_controller_overrides()
+		_assert_true(
+			side_neg and side_pos and side_hyst and side_back
+			and clicked_actions == ["quick_snap", "quick_cycle_spin", "quick_cycle_height", "toggle_menu"]
+			and spin_lbl_1 == "高杆"
+			and is_equal_approx(main_h_after, -0.16),
+			"VrWorldUi auto-flips rails with hysteresis & Quick Bar upward-ray clicks dispatch %s cleanly (spin=%s, h=%.2f)" % [str(clicked_actions), spin_lbl_1, main_h_after]
+		)
+
+		# 24h. Main VR gameplay bridge (charge/cancel/fire/BIH) & Input Mode labels.
+		_pending_root.enter_free_play()
+		var vr_chg_ok: bool = _pending_root.vr_begin_charge(0.5)
+		_pending_root.vr_update_charge(4.2)
+		var vr_chg_active: bool = (_pending_root.phase == _pending_root.PlayPhase.CHARGING and is_equal_approx(_pending_root.charge_power, 4.2))
+		_pending_root.vr_cancel_charge()
+		var vr_cancel_ok: bool = (_pending_root.phase == _pending_root.PlayPhase.AIMING)
+		_pending_root.vr_begin_charge(0.5)
+		_pending_root.vr_update_charge(3.6)
+		var vr_shot_res: Dictionary = _pending_root.vr_fire_shot(3.6)
+		var vr_fire_ok: bool = (not vr_shot_res.is_empty() and not vr_shot_res.has("error") and _pending_root.phase == _pending_root.PlayPhase.SIMULATING)
+		_pending_root.replay_ctrl.stop()
+		_pending_root.enter_free_play()
+		_pending_root.toggle_ball_in_hand()
+		var vr_bih_valid: bool = _pending_root.vr_update_ball_in_hand_world(Vector3(-0.45, ball_r, 0.15))
+		var vr_bih_ok: bool = _pending_root.vr_confirm_ball_in_hand()
+		var vr_bih_pos_ok: bool = _pending_root.vr_get_cue_ball_pos().distance_to(Vector3(-0.45, ball_r, 0.15)) < 0.002
+		_pending_root.enter_free_play()
+		vrs.set_test_controller_active("left", true)
+		vrs.set_test_controller_active("right", false)
+		var lbl_single_l := vrs.get_input_mode_label()
+		vrs.set_test_controller_active("left", false)
+		vrs.set_test_controller_active("right", true)
+		var lbl_single_r := vrs.get_input_mode_label()
+		vrs.set_test_controller_active("left", true)
+		var lbl_dual := vrs.get_input_mode_label()
+		vrs.clear_test_controller_overrides()
+		_assert_true(
+			vr_chg_ok and vr_chg_active and vr_cancel_ok and vr_fire_ok and vr_bih_valid and vr_bih_ok and vr_bih_pos_ok
+			and lbl_single_l == "单左手柄" and lbl_single_r == "单右手柄" and lbl_dual == "手柄模式",
+			"Main VR bridge (charge/cancel/fire/BIH) & controller mode labels (%s / %s / %s) verified" % [lbl_single_l, lbl_single_r, lbl_dual]
+		)
+
+		# 24i. Zero-Tofu & Zero-Emoji audit across ALL godot/scripts/vr/*.gd files and static VR UI strings.
+		var vr_missing_glyphs := 0
+		var vr_emoji_count := 0
+		for ui_s in VrWorldUi.get_all_static_ui_strings():
+			vr_missing_glyphs += UiFont.find_missing_chars(ui_s).size()
+		for vr_path in [
+			"res://scripts/vr/vr_hand_tracker.gd",
+			"res://scripts/vr/vr_session_manager.gd",
+			"res://scripts/vr/vr_cue_controller.gd",
+			"res://scripts/vr/vr_world_ui.gd",
+		]:
+			var src := FileAccess.get_file_as_string(vr_path)
+			vr_missing_glyphs += UiFont.find_missing_chars(src).size()
+			for ci in range(src.length()):
+				var cp := src.unicode_at(ci)
+				if cp >= 0x1F000 or (cp >= 0x2600 and cp <= 0x27BF and cp != 0x2605 and cp != 0x2606 and cp != 0x2713):
+					vr_emoji_count += 1
+		_assert_true(
+			vr_missing_glyphs == 0 and vr_emoji_count == 0,
+			"All godot/scripts/vr/*.gd files & VR UI strings pass Zero-Tofu (missing=%d) and Zero-Emoji (emojis=%d)" % [vr_missing_glyphs, vr_emoji_count]
+		)
+
+		# 24j. Zero GPUParticles3D anywhere in the scene tree (including all VR nodes).
+		var total_gpu_particles := 0
+		var stack: Array[Node] = [_pending_root]
+		while not stack.is_empty():
+			var cur: Node = stack.pop_back()
+			if cur is GPUParticles3D:
+				total_gpu_particles += 1
+			for ch in cur.get_children():
+				stack.append(ch)
+		_assert_true(
+			total_gpu_particles == 0,
+			"Zero GPUParticles3D nodes exist anywhere in the scene tree including VR subsystems (found=%d)" % total_gpu_particles
+		)
+
+		vr_cue.queue_free()
+		vr_ui.queue_free()
 
 		# Clean up isolated test settings file.
 		gset.delete_file()

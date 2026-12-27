@@ -95,6 +95,31 @@ func is_striking() -> bool:
 	return _striking
 
 
+func _get_stick_world_xform() -> Transform3D:
+	if _stick_pivot.is_inside_tree():
+		return _stick_pivot.global_transform
+	return transform * _stick_pivot.transform
+
+
+func get_tip_world_pos() -> Vector3:
+	if _stick_pivot == null:
+		return global_position if is_inside_tree() else position
+	return _get_stick_world_xform().origin
+
+
+func get_shaft_back_dir() -> Vector3:
+	if _stick_pivot == null:
+		return Vector3.BACK
+	return _get_stick_world_xform().basis.z.normalized()
+
+
+func get_world_point_along_shaft(dist_from_tip: float) -> Vector3:
+	if _stick_pivot == null:
+		return global_position if is_inside_tree() else position
+	var xf := _get_stick_world_xform()
+	return xf.origin + xf.basis.z.normalized() * dist_from_tip
+
+
 func update_transform(
 	visible_now: bool,
 	cue_pos: Vector3,

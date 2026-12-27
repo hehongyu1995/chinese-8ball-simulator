@@ -1,4 +1,4 @@
-[gd_scene load_steps=18 format=3 uid="uid://c8b_main_scene"]
+[gd_scene load_steps=26 format=3 uid="uid://c8b_main_scene"]
 
 [ext_resource type="Script" path="res://scripts/presentation/main.gd" id="1_main"]
 [ext_resource type="Script" path="res://scripts/presentation/table_builder.gd" id="2_table"]
@@ -14,6 +14,14 @@
 [ext_resource type="Script" path="res://scripts/presentation/graphics_manager.gd" id="12_gfx"]
 [ext_resource type="Script" path="res://scripts/presentation/settings_menu.gd" id="13_settings"]
 [ext_resource type="Script" path="res://scripts/presentation/voice_manager.gd" id="14_voice"]
+[ext_resource type="Script" path="res://scripts/presentation/mobile_controls.gd" id="15_mobile"]
+[ext_resource type="Script" path="res://scripts/presentation/input_router.gd" id="16_input_router"]
+[ext_resource type="Script" path="res://scripts/presentation/crash_report_modal.gd" id="17_crash_modal"]
+[ext_resource type="Script" path="res://scripts/presentation/music_manager.gd" id="18_music"]
+[ext_resource type="Script" path="res://scripts/presentation/coach_avatar_controller.gd" id="19_coach"]
+[ext_resource type="Script" path="res://scripts/presentation/glossary_modal.gd" id="20_glossary"]
+[ext_resource type="Script" path="res://scripts/presentation/shot_callout_hud.gd" id="21_callout"]
+[ext_resource type="Script" path="res://scripts/presentation/haptics_manager.gd" id="22_haptics"]
 
 [sub_resource type="ProceduralSkyMaterial" id="SkyMat_room"]
 sky_top_color = Color(0.04, 0.06, 0.09, 1)
@@ -86,6 +94,9 @@ script = ExtResource("9_sand")
 [node name="VfxManager" type="Node3D" parent="."]
 script = ExtResource("11_vfx")
 
+[node name="CoachAvatar" type="Node3D" parent="."]
+script = ExtResource("19_coach")
+
 [node name="CameraRig" type="Camera3D" parent="."]
 current = true
 fov = 48.0
@@ -96,17 +107,42 @@ script = ExtResource("6_cam")
 [node name="HudController" type="CanvasLayer" parent="."]
 script = ExtResource("7_hud")
 
+[node name="MobileControls" type="CanvasLayer" parent="."]
+layer = 6
+script = ExtResource("15_mobile")
+
+[node name="ShotCalloutHud" type="CanvasLayer" parent="."]
+layer = 8
+script = ExtResource("21_callout")
+
+[node name="InputRouter" type="Node" parent="."]
+script = ExtResource("16_input_router")
+
 [node name="MenuController" type="CanvasLayer" parent="."]
 script = ExtResource("10_menu")
 
 [node name="SettingsMenu" type="CanvasLayer" parent="."]
 script = ExtResource("13_settings")
 
+[node name="GlossaryModal" type="CanvasLayer" parent="."]
+layer = 16
+script = ExtResource("20_glossary")
+
+[node name="CrashReportModal" type="CanvasLayer" parent="."]
+layer = 20
+script = ExtResource("17_crash_modal")
+
 [node name="ProceduralAudio" type="Node" parent="."]
 script = ExtResource("8_audio")
 
 [node name="VoiceManager" type="Node" parent="."]
 script = ExtResource("14_voice")
+
+[node name="MusicManager" type="Node" parent="."]
+script = ExtResource("18_music")
+
+[node name="HapticsManager" type="Node" parent="."]
+script = ExtResource("22_haptics")
 
 [node name="GraphicsManager" type="Node" parent="."]
 script = ExtResource("12_gfx")
