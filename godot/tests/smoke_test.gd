@@ -361,24 +361,101 @@ func _process(_delta: float) -> bool:
 		_assert_true(ghost_shader != null, "ghost_ball.gdshader loads cleanly")
 
 		var assist: AimAssist = _pending_root.aim_assist
-		_assert_true(assist.level == AimAssist.Level.CLEAN_PRO and assist.get_level_name() == "简洁实战", "Default AimAssist level is CLEAN_PRO (简洁实战)")
+		_pending_root.sim_bridge.reset_preview_counts()
+		_assert_true(
+			assist.level == AimAssist.Level.GEOMETRIC_PRO
+			and assist.get_mode_id() == AimAssist.MODE_GEOMETRIC_PRO
+			and assist.get_level_name() == "实战短线"
+			and not assist.uses_physics_preview()
+			and not assist.shows_spin_arrow(),
+			"Default AimAssist level is GEOMETRIC_PRO (实战短线) without physics preview"
+		)
 		var lv1 := assist.cycle_level()
-		_assert_true(lv1 == AimAssist.Level.TRAINING and assist.get_level_name() == "教学详解" and assist.shows_spin_arrow() and assist.uses_physics_preview(), "Cycle 1 -> TRAINING (教学详解) with spin arrow")
+		_assert_true(
+			lv1 == AimAssist.Level.SIGHT_LINE
+			and assist.get_mode_id() == AimAssist.MODE_SIGHT_LINE
+			and assist.get_level_name() == "老炮准星"
+			and not assist.uses_physics_preview()
+			and not assist.shows_spin_arrow(),
+			"Cycle 1 -> SIGHT_LINE (老炮准星)"
+		)
 		var lv2 := assist.cycle_level()
-		_assert_true(lv2 == AimAssist.Level.BASIC and assist.get_level_name() == "基础瞄准" and not assist.shows_spin_arrow() and not assist.uses_physics_preview(), "Cycle 2 -> BASIC (基础瞄准)")
+		_assert_true(
+			lv2 == AimAssist.Level.PRO_NONE
+			and assist.get_mode_id() == AimAssist.MODE_PRO_NONE
+			and assist.get_level_name() == "职业盲打"
+			and not assist.uses_physics_preview()
+			and not assist.shows_spin_arrow(),
+			"Cycle 2 -> PRO_NONE (职业盲打)"
+		)
 		var lv3 := assist.cycle_level()
-		_assert_true(lv3 == AimAssist.Level.OFF and assist.get_level_name() == "关闭", "Cycle 3 -> OFF (关闭)")
+		_assert_true(
+			lv3 == AimAssist.Level.PHYSICS_LAB
+			and assist.get_mode_id() == AimAssist.MODE_PHYSICS_LAB
+			and assist.get_level_name() == "物理透视"
+			and assist.uses_physics_preview()
+			and assist.shows_spin_arrow(),
+			"Cycle 3 -> PHYSICS_LAB (物理透视) with physics preview & spin arrow"
+		)
 		var lv4 := assist.cycle_level()
-		_assert_true(lv4 == AimAssist.Level.CLEAN_PRO and not assist.shows_spin_arrow() and assist.uses_physics_preview(), "Cycle 4 -> CLEAN_PRO (简洁实战)")
+		_assert_true(
+			lv4 == AimAssist.Level.GEOMETRIC_PRO
+			and assist.get_mode_id() == AimAssist.MODE_GEOMETRIC_PRO
+			and not assist.uses_physics_preview()
+			and not assist.shows_spin_arrow(),
+			"Cycle 4 -> GEOMETRIC_PRO (实战短线)"
+		)
 
-		# Verify sandbox_two_ball pocketed shot renders crisp triangle ribbons, kiss dot, ghost ball & pocket ring with zero NaNs.
+		# Verify default GEOMETRIC_PRO on sandbox_two_ball: neutral stub/ring/kiss, NO TargetPocketRing/cue_run/GhostBall, ZERO preview_shot calls!
 		_pending_root.load_rack_preset("sandbox_two_ball")
 		_pending_root.aim_yaw = PI * 0.25
 		var cue_2: Vector3 = _pending_root.ball_manager.get_ball_position(0)
+		_pending_root.sim_bridge.reset_preview_counts()
 		assist.update_overlay(cue_2, PI * 0.25, _pending_root.sim_bridge, _pending_root.current_state, _pending_root.build_shot_input(3.0))
-		_assert_true(assist.is_ghost_visible(), "CLEAN_PRO shows Fresnel GhostBall on sandbox_two_ball")
+		_assert_true(
+			_pending_root.sim_bridge.realtime_aim_preview_count == 0
+			and not assist.is_ghost_visible()
+			and assist.get_layer_mesh("aim_beam").get_surface_count() > 0
+			and assist.get_layer_mesh("ghost_ring").get_surface_count() > 0
+			and assist.get_layer_mesh("kiss_dot").get_surface_count() > 0
+			and assist.get_layer_mesh("obj_arrow").get_surface_count() > 0
+			and assist.get_layer_mesh("pocket_ring").get_surface_count() == 0
+			and assist.get_layer_mesh("cue_run").get_surface_count() == 0,
+			"GEOMETRIC_PRO renders neutral short stub with zero preview_shot, no GhostBall, no TargetPocketRing, no cue_run"
+		)
+
+		# Verify SIGHT_LINE mode renders ONLY aim_beam (zero preview_shot).
+		assist.set_mode_id(AimAssist.MODE_SIGHT_LINE)
+		assist.update_overlay(cue_2, PI * 0.25, _pending_root.sim_bridge, _pending_root.current_state, _pending_root.build_shot_input(3.0))
+		_assert_true(
+			_pending_root.sim_bridge.realtime_aim_preview_count == 0
+			and assist.get_layer_mesh("aim_beam").get_surface_count() > 0
+			and assist.get_layer_mesh("ghost_ring").get_surface_count() == 0
+			and assist.get_layer_mesh("obj_arrow").get_surface_count() == 0
+			and assist.get_layer_mesh("cue_run").get_surface_count() == 0
+			and assist.get_layer_mesh("pocket_ring").get_surface_count() == 0
+			and not assist.is_ghost_visible(),
+			"SIGHT_LINE mode renders aim_beam only with zero preview_shot"
+		)
+
+		# Verify PRO_NONE mode renders completely empty (zero preview_shot).
+		assist.set_mode_id(AimAssist.MODE_PRO_NONE)
+		assist.update_overlay(cue_2, PI * 0.25, _pending_root.sim_bridge, _pending_root.current_state, _pending_root.build_shot_input(3.0))
+		var pro_none_empty := not assist.is_ghost_visible()
+		for pnk in ["aim_beam", "ghost_ring", "kiss_dot", "obj_arrow", "obj_head", "pocket_ring", "cue_run", "tangent", "straight_ref"]:
+			if assist.get_layer_mesh(pnk).get_surface_count() != 0:
+				pro_none_empty = false
+		_assert_true(
+			_pending_root.sim_bridge.realtime_aim_preview_count == 0 and pro_none_empty,
+			"PRO_NONE mode renders zero layers with zero preview_shot"
+		)
+
+		# Verify PHYSICS_LAB mode renders full 7 layers + Fresnel GhostBall + TargetPocketRing on zero-spin pocket shot.
+		assist.set_mode_id(AimAssist.MODE_PHYSICS_LAB)
+		assist.update_overlay(cue_2, PI * 0.25, _pending_root.sim_bridge, _pending_root.current_state, _pending_root.build_shot_input(3.0))
+		_assert_true(assist.is_ghost_visible(), "PHYSICS_LAB shows Fresnel GhostBall on sandbox_two_ball")
 		var pocket_ring_m := assist.get_layer_mesh("pocket_ring")
-		_assert_true(pocket_ring_m != null and pocket_ring_m.get_surface_count() > 0, "CLEAN_PRO renders TargetPocketRing when object ball pockets")
+		_assert_true(pocket_ring_m != null and pocket_ring_m.get_surface_count() > 0, "PHYSICS_LAB renders TargetPocketRing when object ball pockets")
 		var required_layers := ["aim_beam", "ghost_ring", "kiss_dot", "obj_arrow", "obj_head", "pocket_ring", "cue_run"]
 		var all_layers_valid := true
 		var nan_count := 0
@@ -394,27 +471,17 @@ func _process(_delta: float) -> bool:
 			for fv in faces:
 				if not (is_finite(fv.x) and is_finite(fv.y) and is_finite(fv.z)):
 					nan_count += 1
-		_assert_true(all_layers_valid and nan_count == 0, "All 7 CLEAN_PRO ribbon/marker layers emit valid non-NaN triangle meshes on sandbox_two_ball (nans=%d)" % nan_count)
-
-		# Verify TRAINING mode emits tangent + straight reference when English is applied.
-		assist.cycle_level() # -> TRAINING
+		_assert_true(all_layers_valid and nan_count == 0, "All 7 PHYSICS_LAB ribbon/marker layers emit valid non-NaN triangle meshes on sandbox_two_ball (nans=%d)" % nan_count)
+		# Verify PHYSICS_LAB mode emits 90-deg tangent + straight cue-axis reference when side spin active.
 		var spin_shot: Dictionary = _pending_root.build_shot_input(3.0)
 		spin_shot["tip_x"] = 0.35
 		assist.update_overlay(cue_2, PI * 0.25, _pending_root.sim_bridge, _pending_root.current_state, spin_shot)
 		var tan_m := assist.get_layer_mesh("tangent")
 		var ref_m := assist.get_layer_mesh("straight_ref")
-		_assert_true(tan_m != null and tan_m.get_surface_count() > 0, "TRAINING mode renders 90-deg tangent indicator")
-		_assert_true(ref_m != null and ref_m.get_surface_count() > 0, "TRAINING mode renders straight cue-axis reference when side spin active")
+		_assert_true(tan_m != null and tan_m.get_surface_count() > 0, "PHYSICS_LAB mode renders 90-deg tangent indicator")
+		_assert_true(ref_m != null and ref_m.get_surface_count() > 0, "PHYSICS_LAB mode renders straight cue-axis reference when side spin active")
 
-		# Verify BASIC mode renders only aim beam + ghost ring (no object arrow, no cue run, no ghost sphere).
-		assist.cycle_level() # -> BASIC
-		assist.update_overlay(cue_2, PI * 0.25, _pending_root.sim_bridge, _pending_root.current_state, _pending_root.build_shot_input(3.0))
-		_assert_true(assist.get_layer_mesh("aim_beam").get_surface_count() > 0 and assist.get_layer_mesh("ghost_ring").get_surface_count() > 0, "BASIC mode renders aim beam + subtle ghost ring")
-		_assert_true(assist.get_layer_mesh("obj_arrow").get_surface_count() == 0 and assist.get_layer_mesh("cue_run").get_surface_count() == 0 and not assist.is_ghost_visible(), "BASIC mode hides object arrow, cue run, and ghost sphere")
-
-		# Verify chinese_8ball 16-ball rack break truncates post-contact cue path cleanly (no spaghetti!).
-		assist.cycle_level() # -> OFF
-		assist.cycle_level() # -> CLEAN_PRO
+		# Verify chinese_8ball 16-ball rack break in PHYSICS_LAB truncates post-contact cue path cleanly (no spaghetti!).
 		_pending_root.load_rack_preset("chinese_8ball")
 		var cue_16: Vector3 = _pending_root.ball_manager.get_ball_position(0)
 		assist.update_overlay(cue_16, 0.0, _pending_root.sim_bridge, _pending_root.current_state, _pending_root.build_shot_input(9.5))
@@ -436,6 +503,7 @@ func _process(_delta: float) -> bool:
 				max_z = maxf(max_z, fv.z)
 			max_cue_run_len = Vector2(max_x - min_x, max_z - min_z).length()
 		_assert_true(break_nans == 0 and max_cue_run_len <= 0.92, "16-ball break cue_run cleanly truncated with zero NaNs (bbox_diag=%.3f m, nans=%d)" % [max_cue_run_len, break_nans])
+		assist.set_mode_id(AimAssist.MODE_GEOMETRIC_PRO)
 
 		# 9. Main-scene Frozen-to-Rail Auto-Elevation, HUD Indicator & Elevated Swerve Preview.
 		_pending_root.current_state = {
@@ -3609,18 +3677,26 @@ func _process(_delta: float) -> bool:
 			and nick_fb == "台球手"
 		)
 		var rules_ok := (
-			LanProtocol.clamp_aim_assist_level(-5) == 0
+			LanProtocol.PROTOCOL_VERSION == 2
+			and LanProtocol.clamp_aim_assist_level(-5) == 0
 			and LanProtocol.clamp_aim_assist_level(0) == 0
 			and LanProtocol.clamp_aim_assist_level(2) == 2
 			and LanProtocol.clamp_aim_assist_level(3) == 3
 			and LanProtocol.clamp_aim_assist_level(9) == 3
-			and LanProtocol.get_aim_assist_label(0) == "简洁实战"
-			and LanProtocol.get_aim_assist_label(1) == "教学详解"
-			and LanProtocol.get_aim_assist_label(2) == "基础瞄准"
-			and LanProtocol.get_aim_assist_label(3) == "关闭"
-			and LanProtocol.get_aim_assist_label(99) == "关闭"
-			and LanProtocol.format_room_rules_short(0, true) == "简洁实战 · 允许俯视"
-			and LanProtocol.format_room_rules_short(3, false) == "关闭辅助 · 禁俯视"
+			and LanProtocol.get_aim_assist_label(0) == "实战短线"
+			and LanProtocol.get_aim_assist_label(1) == "老炮准星"
+			and LanProtocol.get_aim_assist_label(2) == "职业盲打"
+			and LanProtocol.get_aim_assist_label(3) == "物理透视"
+			and LanProtocol.get_aim_assist_label(99) == "物理透视"
+			and LanProtocol.validate_network_aim_mode("geometric_pro") == "geometric_pro"
+			and LanProtocol.validate_network_aim_mode("sight_line") == "sight_line"
+			and LanProtocol.validate_network_aim_mode("pro_none") == "pro_none"
+			and LanProtocol.validate_network_aim_mode("physics_lab") == "physics_lab"
+			and LanProtocol.validate_network_aim_mode("clean_pro") == ""
+			and LanProtocol.validate_network_aim_mode(0) == ""
+			and LanProtocol.format_room_rules_short("geometric_pro", true) == "实战短线 · 允许俯视"
+			and LanProtocol.format_room_rules_short("pro_none", false) == "职业盲打 · 禁俯视"
+			and LanProtocol.format_room_rules_short("physics_lab", true) == "物理透视 · 允许俯视"
 		)
 		_assert_true(
 			sticky_ok and half_ok and reject_framing_ok and ipv4_ok and ep_ok and nick_ok and rules_ok,
@@ -3641,7 +3717,7 @@ func _process(_delta: float) -> bool:
 			"port": 29848,
 			"state": "waiting",
 			"players": 1,
-			"aim_assist_level": 2,
+			"aim_assist_mode": "pro_none",
 			"allow_top_down": false,
 		}, test_disc_port, ["127.0.0.1"])
 		var found_room := {}
@@ -3663,8 +3739,10 @@ func _process(_delta: float) -> bool:
 			and int(found_room.get("port", 0)) == 29848
 			and str(found_room.get("state", "")) == "waiting"
 			and int(found_room.get("players", 0)) == 1
+			and str(found_room.get("aim_assist_mode", "")) == "pro_none"
 			and int(found_room.get("aim_assist_level", -1)) == 2
 			and bool(found_room.get("allow_top_down", true)) == false
+			and not str(found_room.get("profile_hash", "")).is_empty()
 			and LanProtocol.is_valid_ipv4(str(found_room.get("ip", "")))
 		)
 		var events_before_upd := disc_events.size()
@@ -3675,7 +3753,7 @@ func _process(_delta: float) -> bool:
 			"port": 29848,
 			"state": "waiting",
 			"players": 1,
-			"aim_assist_level": 3,
+			"aim_assist_mode": "physics_lab",
 			"allow_top_down": true,
 		})
 		var rules_upd_ok := false
@@ -3685,6 +3763,7 @@ func _process(_delta: float) -> bool:
 			for r_d in disc_browser.get_discovered_rooms():
 				if (
 					str(r_d.get("room_id", "")) == "test_room_25b"
+					and str(r_d.get("aim_assist_mode", "")) == "physics_lab"
 					and int(r_d.get("aim_assist_level", -1)) == 3
 					and bool(r_d.get("allow_top_down", false)) == true
 				):
@@ -3702,7 +3781,7 @@ func _process(_delta: float) -> bool:
 			"port": 29848,
 			"state": "playing",
 			"players": 2,
-			"aim_assist_level": 3,
+			"aim_assist_mode": "physics_lab",
 			"allow_top_down": false,
 		})
 		var upd_ok := false
@@ -3714,6 +3793,7 @@ func _process(_delta: float) -> bool:
 					str(r_d.get("room_id", "")) == "test_room_25b"
 					and int(r_d.get("players", 0)) == 2
 					and str(r_d.get("state", "")) == "playing"
+					and str(r_d.get("aim_assist_mode", "")) == "physics_lab"
 					and int(r_d.get("aim_assist_level", -1)) == 3
 					and bool(r_d.get("allow_top_down", true)) == false
 				):
@@ -3774,7 +3854,7 @@ func _process(_delta: float) -> bool:
 			test_game_port,
 			false,
 			LanProtocol.DEFAULT_DISCOVERY_PORT,
-			2,
+			"pro_none",
 			false
 		)
 		var h_port := int(h_res.get("port", 0))
@@ -3782,7 +3862,7 @@ func _process(_delta: float) -> bool:
 		for _hi in range(60):
 			s_host.poll(0.02)
 			s_guest.poll(0.02)
-			if s_host.state == LanSession.State.LOBBY_CONNECTED and s_guest.state == LanSession.State.LOBBY_CONNECTED:
+			if s_host.state == LanSession.State.LOBBY_CONNECTED and s_guest.state == LanSession.State.LOBBY_CONNECTED and s_host.peer_rules_confirmed:
 				break
 			OS.delay_msec(10)
 		var handshake_ok := (
@@ -3791,28 +3871,39 @@ func _process(_delta: float) -> bool:
 			and s_guest.state == LanSession.State.LOBBY_CONNECTED
 			and host_joined_names == ["客队乙"]
 			and guest_joined_names == ["房主甲"]
+			and s_guest.aim_assist_mode == "pro_none"
 			and s_guest.aim_assist_level == 2
 			and s_guest.allow_top_down == false
+			and s_host.peer_rules_confirmed
+			and s_host.peer_confirmed_hash == s_host.profile_hash
 		)
 
 		var cfg_count_before := guest_lobby_cfgs.size()
-		s_host.set_lobby_rules("guest", 3, false)
+		s_host.set_lobby_rules("guest", "physics_lab", false)
+		var reset_confirm_ok := (not s_host.peer_rules_confirmed)
+		var blocked_before_ack := (not s_host.send_match_start(0, {"balls": []}, 1))
 		for _ci in range(40):
 			s_host.poll(0.02)
 			s_guest.poll(0.02)
-			if guest_lobby_cfgs.size() > cfg_count_before:
+			if guest_lobby_cfgs.size() > cfg_count_before and s_host.peer_rules_confirmed:
 				break
 			OS.delay_msec(10)
 		var last_cfg: Dictionary = guest_lobby_cfgs[guest_lobby_cfgs.size() - 1] if not guest_lobby_cfgs.is_empty() else {}
 		var rules_sync_ok := (
-			guest_lobby_cfgs.size() > cfg_count_before
+			reset_confirm_ok
+			and blocked_before_ack
+			and s_host.peer_rules_confirmed
+			and guest_lobby_cfgs.size() > cfg_count_before
 			and s_host.starter_policy == "guest"
+			and s_host.aim_assist_mode == "physics_lab"
 			and s_host.aim_assist_level == 3
 			and s_host.allow_top_down == false
 			and s_guest.starter_policy == "guest"
+			and s_guest.aim_assist_mode == "physics_lab"
 			and s_guest.aim_assist_level == 3
 			and s_guest.allow_top_down == false
 			and str(last_cfg.get("starter_policy", "")) == "guest"
+			and str(last_cfg.get("aim_assist_mode", "")) == "physics_lab"
 			and int(last_cfg.get("aim_assist_level", -1)) == 3
 			and bool(last_cfg.get("allow_top_down", true)) == false
 		)
@@ -3920,7 +4011,10 @@ func _process(_delta: float) -> bool:
 			if not ver_reject_msg.is_empty():
 				break
 			OS.delay_msec(10)
-		var ver_mismatch_ok := (ver_reject_msg.contains("版本不匹配") and s_ver_host.state == LanSession.State.HOSTING_WAITING)
+		var ver_mismatch_ok := (
+			(ver_reject_msg.contains("版本不兼容") or ver_reject_msg.contains("版本不匹配"))
+			and s_ver_host.state == LanSession.State.HOSTING_WAITING
+		)
 		raw_cli.disconnect_from_host()
 
 		s_ver_host.leave_room(false)
@@ -4045,7 +4139,7 @@ func _process(_delta: float) -> bool:
 			for _di in range(60):
 				h_sess.poll(0.02)
 				g_sess.poll(0.02)
-				if h_sess.state == LanSession.State.LOBBY_CONNECTED and g_sess.state == LanSession.State.LOBBY_CONNECTED:
+				if h_sess.state == LanSession.State.LOBBY_CONNECTED and g_sess.state == LanSession.State.LOBBY_CONNECTED and h_sess.peer_rules_confirmed:
 					break
 				OS.delay_msec(10)
 
@@ -4163,13 +4257,13 @@ func _process(_delta: float) -> bool:
 				]
 			)
 
-			# Step 5: Hardcore competitive fairness rules (aim_assist=OFF, allow_top_down=false)
+			# Step 5: Hardcore competitive fairness rules (aim_assist=PRO_NONE, allow_top_down=false)
 			# lock HUD/mobile controls, intercept camera/assist actions, switch BIH to ORBIT,
 			# and restore singleplayer preferences on exit.
 			hm_n.enter_main_menu()
 			gm_n.enter_main_menu()
-			hm_n.aim_assist.set_level(AimAssist.Level.TRAINING)
-			gm_n.aim_assist.set_level(AimAssist.Level.TRAINING)
+			hm_n.aim_assist.set_level(AimAssist.Level.PHYSICS_LAB)
+			gm_n.aim_assist.set_level(AimAssist.Level.PHYSICS_LAB)
 			hm_n.camera_rig.post_shot_policy = CameraRig.PostShotPolicy.TOP_DOWN
 			gm_n.camera_rig.post_shot_policy = CameraRig.PostShotPolicy.TOP_DOWN
 			hm_n.camera_rig.set_mode(CameraRig.Mode.TOP_DOWN)
@@ -4182,7 +4276,7 @@ func _process(_delta: float) -> bool:
 				29852,
 				false,
 				LanProtocol.DEFAULT_DISCOVERY_PORT,
-				AimAssist.Level.OFF,
+				"pro_none",
 				false
 			)
 			var hc_port := int(hc_host_res.get("port", 0))
@@ -4190,7 +4284,7 @@ func _process(_delta: float) -> bool:
 			for _hci in range(60):
 				h_sess.poll(0.02)
 				g_sess.poll(0.02)
-				if h_sess.state == LanSession.State.LOBBY_CONNECTED and g_sess.state == LanSession.State.LOBBY_CONNECTED:
+				if h_sess.state == LanSession.State.LOBBY_CONNECTED and g_sess.state == LanSession.State.LOBBY_CONNECTED and h_sess.peer_rules_confirmed:
 					break
 				OS.delay_msec(10)
 			hm_n._on_lan_start_match_requested()
@@ -4206,8 +4300,10 @@ func _process(_delta: float) -> bool:
 			var hc_enter_ok: bool = (
 				hm_n.app_mode == hm_n.AppMode.LAN_PVP
 				and gm_n.app_mode == gm_n.AppMode.LAN_PVP
-				and hm_n.aim_assist.level == AimAssist.Level.OFF
-				and gm_n.aim_assist.level == AimAssist.Level.OFF
+				and hm_n.aim_assist.level == AimAssist.Level.PRO_NONE
+				and gm_n.aim_assist.level == AimAssist.Level.PRO_NONE
+				and hm_n.aim_assist.get_mode_id() == "pro_none"
+				and gm_n.aim_assist.get_mode_id() == "pro_none"
 				and hm_n.camera_rig.mode != CameraRig.Mode.TOP_DOWN
 				and gm_n.camera_rig.mode != CameraRig.Mode.TOP_DOWN
 				and hm_n.camera_rig.post_shot_policy != CameraRig.PostShotPolicy.TOP_DOWN
@@ -4238,7 +4334,7 @@ func _process(_delta: float) -> bool:
 			for _hc_c in range(4):
 				hm_n._on_hud_action("cycle_shot_cam")
 			var hc_intercept_ok: bool = (
-				hm_n.aim_assist.level == AimAssist.Level.OFF
+				hm_n.aim_assist.level == AimAssist.Level.PRO_NONE
 				and hm_n.camera_rig.mode != CameraRig.Mode.TOP_DOWN
 				and hm_n.camera_rig.post_shot_policy != CameraRig.PostShotPolicy.TOP_DOWN
 			)
@@ -4265,8 +4361,8 @@ func _process(_delta: float) -> bool:
 			hm_n.enter_main_menu()
 			gm_n.enter_main_menu()
 			var hc_restore_ok: bool = (
-				hm_n.aim_assist.level == AimAssist.Level.TRAINING
-				and gm_n.aim_assist.level == AimAssist.Level.TRAINING
+				hm_n.aim_assist.level == AimAssist.Level.PHYSICS_LAB
+				and gm_n.aim_assist.level == AimAssist.Level.PHYSICS_LAB
 				and hm_n.camera_rig.post_shot_policy == CameraRig.PostShotPolicy.TOP_DOWN
 				and gm_n.camera_rig.post_shot_policy == CameraRig.PostShotPolicy.TOP_DOWN
 			)
@@ -4334,6 +4430,910 @@ func _process(_delta: float) -> bool:
 			"25f Zero GPUParticles3D nodes exist anywhere in scene tree incl. LAN nodes (found=%d)" % lan_gpu_particles
 		)
 
+		# ------------------------------------------------------------------
+		# 26. v1.3a Pure Geometric Aim, Peek Crouch & Mastery Trial Audit
+		# ------------------------------------------------------------------
+		print("--- Section 26: v1.3a GeometricAim, Peek Crouch & Mastery Trial ---")
+		var sb: SimBridge = _pending_root.sim_bridge
+		var v13_orig_store: ProgressStore = _pending_root.progress_store
+		var v13_iso_store := ProgressStore.new("user://test_v13a_progress.json")
+		v13_iso_store.clear_all(true)
+		_pending_root.progress_store = v13_iso_store
+
+		var v13_gfx: GraphicsSettings = _pending_root.graphics_settings
+		v13_gfx.apply_preset("ultra")
+		v13_gfx.set_value("aim_assist_mode", "geometric_pro")
+		_pending_root.enter_free_play()
+		_pending_root.load_rack_preset("sandbox_two_ball")
+		_pending_root.aim_yaw = PI * 0.25
+
+		var v13_geom: Dictionary = sb.get_table_geometry()
+		var v13_r := float(v13_geom.get("ball_radius", 0.028575))
+		var v13_hx := float(v13_geom.get("length", 2.540)) * 0.5
+		var v13_hz := float(v13_geom.get("width", 1.270)) * 0.5
+
+		# 26a. Non-physics_lab real-time aim + HUD update keeps realtime_aim_preview_count == 0.
+		var rt_zero_ok := true
+		for mode_id in ["geometric_pro", "sight_line", "pro_none"]:
+			sb.reset_preview_counts()
+			_pending_root.aim_assist.set_mode_id(mode_id)
+			_pending_root.aim_assist.update_overlay(
+				_pending_root.ball_manager.get_ball_position(0),
+				_pending_root.aim_yaw,
+				sb,
+				_pending_root.current_state,
+				_pending_root.build_shot_input(3.0)
+			)
+			_pending_root._refresh_hud()
+			if sb.realtime_aim_preview_count != 0:
+				rt_zero_ok = false
+				push_error("Mode %s called preview_shot realtime_aim %d times!" % [mode_id, sb.realtime_aim_preview_count])
+		_assert_true(rt_zero_ok, "26a Non-physics_lab modes (geometric_pro/sight_line/pro_none) have realtime_aim_preview_count == 0")
+
+		# 26b. GeometricAim edge cases.
+		var touch_state := {"balls": [
+			{"id": 0, "pos": [0.0, v13_r, 0.0], "state": "stationary"},
+			{"id": 1, "pos": [2.0 * v13_r, v13_r, 0.0], "state": "stationary"},
+		]}
+		var geo_in := GeometricAim.compute_aim(Vector3(0.0, v13_r, 0.0), 0.0, v13_geom, touch_state, 0.0)
+		var geo_out := GeometricAim.compute_aim(Vector3(0.0, v13_r, 0.0), PI, v13_geom, touch_state, 0.0)
+		var edge_touch_ok := (
+			bool(geo_in["has_ball_hit"]) and int(geo_in["hit_ball_id"]) == 1 and float(geo_in["hit_t"]) <= 1e-4
+			and not bool(geo_out["has_ball_hit"])
+		)
+
+		var rail_frozen_st := {"balls": [
+			{"id": 0, "pos": [-v13_hx + v13_r, v13_r, -0.35], "state": "stationary"},
+		]}
+		var geo_rail_par := GeometricAim.compute_aim(Vector3(-v13_hx + v13_r, v13_r, -0.35), PI * 0.5, v13_geom, rail_frozen_st, 0.0)
+		var geo_rail_out := GeometricAim.compute_aim(Vector3(-0.50, v13_r, -v13_hz + v13_r), 0.0, v13_geom, {"balls": [{"id": 0, "pos": [-0.50, v13_r, -v13_hz + v13_r], "state": "stationary"}]}, 0.0)
+		var edge_rail_par_ok := (
+			not bool(geo_rail_par["has_ball_hit"])
+			and float(geo_rail_par["hit_t"]) > 0.7
+			and float(geo_rail_out["hit_t"]) > 0.35
+		)
+
+		var tie_state := {"balls": [
+			{"id": 0, "pos": [0.0, v13_r, 0.0], "state": "stationary"},
+			{"id": 7, "pos": [0.50, v13_r, 0.0], "state": "stationary"},
+			{"id": 3, "pos": [0.50, v13_r, 0.0], "state": "stationary"},
+		]}
+		var geo_tie := GeometricAim.compute_aim(Vector3(0.0, v13_r, 0.0), 0.0, v13_geom, tie_state, 0.0)
+		var edge_tie_ok := (bool(geo_tie["has_ball_hit"]) and int(geo_tie["hit_ball_id"]) == 3)
+
+		var jaw_occ_st := {"balls": [
+			{"id": 0, "pos": [v13_hx - 0.14, v13_r, v13_hz - 0.14], "state": "stationary"},
+			{"id": 1, "pos": [v13_hx - 0.02, v13_r, v13_hz - 0.02], "state": "stationary"},
+		]}
+		var geo_jaw := GeometricAim.compute_aim(Vector3(v13_hx - 0.14, v13_r, v13_hz - 0.14), PI * 0.25, v13_geom, jaw_occ_st, 0.0)
+		var edge_jaw_ok := (str(geo_jaw["hit_kind"]) != "ball" or float(geo_jaw["hit_t"]) > 0.0)
+
+		var self_stub_st := {"balls": [
+			{"id": 0, "pos": [0.0, v13_r, 0.0], "state": "stationary"},
+			{"id": 2, "pos": [0.35, v13_r, 0.0], "state": "stationary"},
+		]}
+		var geo_stub := GeometricAim.compute_aim(Vector3(0.0, v13_r, 0.0), 0.0, v13_geom, self_stub_st, 0.0, 0.16)
+		var stub_len := (geo_stub["obj_center"] as Vector3).distance_to(geo_stub["target_stub_end"] as Vector3)
+		var edge_stub_ok := (bool(geo_stub["show_target_stub"]) and not bool(geo_stub["target_stub_clipped"]) and absf(stub_len - 0.16) < 0.005)
+
+		var thin_off_z := 2.0 * v13_r * sqrt(1.0 - 0.12 * 0.12)
+		var thin_st := {"balls": [
+			{"id": 0, "pos": [0.0, v13_r, 0.0], "state": "stationary"},
+			{"id": 1, "pos": [0.40, v13_r, thin_off_z], "state": "stationary"},
+		]}
+		var geo_thin := GeometricAim.compute_aim(Vector3(0.0, v13_r, 0.0), 0.0, v13_geom, thin_st, 0.0)
+		var edge_thin_ok := (
+			bool(geo_thin["has_ball_hit"])
+			and float(geo_thin["cos_cut"]) < 0.22
+			and float(geo_thin["target_stub_alpha"]) < 0.99
+		)
+		var geo_elev := GeometricAim.compute_aim(Vector3(0.0, v13_r, 0.0), 0.0, v13_geom, self_stub_st, 15.0)
+		var edge_elev_ok := (bool(geo_elev["has_ball_hit"]) and not bool(geo_elev["show_target_stub"]))
+		_assert_true(
+			edge_touch_ok and edge_rail_par_ok and edge_tie_ok and edge_jaw_ok and edge_stub_ok and edge_thin_ok and edge_elev_ok,
+			"26b GeometricAim edge cases passed (touch=%s, rail_par=%s, tie=%s, jaw=%s, stub=%s, thin=%s, elev=%s)" % [
+				str(edge_touch_ok), str(edge_rail_par_ok), str(edge_tie_ok), str(edge_jaw_ok),
+				str(edge_stub_ok), str(edge_thin_ok), str(edge_elev_ok)
+			]
+		)
+
+		# 26c. Zero-spin flat differential vs C++ preview_shot: same first_contact_ball_id & ghost pos delta < 1.5mm.
+		var diff_angles := [0.0, 0.08, -0.11]
+		var diff_ok := true
+		var max_ghost_err_mm := 0.0
+		var diff_state := {
+			"balls": [
+				{"id": 0, "pos": [-0.65, v13_r, 0.0], "vel": [0.0, 0.0, 0.0], "omega": [0.0, 0.0, 0.0], "quat": [0.0, 0.0, 0.0, 1.0], "state": "stationary"},
+				{"id": 1, "pos": [0.15, v13_r, 0.03], "vel": [0.0, 0.0, 0.0], "omega": [0.0, 0.0, 0.0], "quat": [0.0, 0.0, 0.0, 1.0], "state": "stationary"},
+			]
+		}
+		for dyaw in diff_angles:
+			var g_d := GeometricAim.compute_aim(Vector3(-0.65, v13_r, 0.0), dyaw, v13_geom, diff_state, 0.0)
+			var p_d := sb.preview_shot(diff_state, {
+				"cue_ball_id": 0, "aim_yaw": dyaw, "speed": 3.0, "tip_x": 0.0, "tip_y": 0.0, "elevation_deg": 0.0
+			}, 1.5, "analysis")
+			var g_id := int(g_d["hit_ball_id"])
+			var p_id := int(p_d.get("first_contact_ball_id", -1))
+			if g_id != p_id:
+				diff_ok = false
+			if g_id > 0 and p_d.has("ghost_ball_pos"):
+				var pa: Array = p_d["ghost_ball_pos"]
+				var p_ghost := Vector3(float(pa[0]), v13_r, float(pa[2]))
+				var err_mm := (g_d["ghost_pos"] as Vector3).distance_to(p_ghost) * 1000.0
+				max_ghost_err_mm = maxf(max_ghost_err_mm, err_mm)
+				if err_mm >= 1.5:
+					diff_ok = false
+		_assert_true(diff_ok, "26c GeometricAim vs C++ preview_shot zero-spin flat delta < 1.5mm (max=%.3f mm)" % max_ghost_err_mm)
+
+		# 26d. CameraRig independent temporary peek crouch (17 deg -> ~10 deg, occluder lift, restores cleanly).
+		var v13_cam: CameraRig = _pending_root.camera_rig
+		v13_cam.set_mode(CameraRig.Mode.AIM)
+		v13_cam.aim_pitch_deg = 17.0
+		var saved_pitch := v13_cam.aim_pitch_deg
+		var cue_p: Vector3 = _pending_root.ball_manager.get_ball_position(0)
+		v13_cam.set_peek_crouch(false)
+		v13_cam.update_camera(cue_p, 0.0, 0.016, true, 3.0)
+		var base_y := v13_cam.global_position.y
+		v13_cam.set_peek_crouch(true)
+		v13_cam.update_peek_occlusion([], cue_p, 0.0)
+		v13_cam.update_camera(cue_p, 0.0, 0.016, true, 3.0)
+		var crouch_y := v13_cam.global_position.y
+		v13_cam.update_peek_occlusion([{"id": 5, "pos": [cue_p.x - 0.25, v13_r, cue_p.z], "state": "stationary"}], cue_p, 0.0)
+		v13_cam.update_camera(cue_p, 0.0, 0.016, true, 3.0)
+		var occ_y := v13_cam.global_position.y
+		v13_cam.set_peek_crouch(false)
+		v13_cam.update_camera(cue_p, 0.0, 0.016, true, 3.0)
+		var restored_y := v13_cam.global_position.y
+		_assert_true(
+			crouch_y < base_y - 0.08
+			and occ_y > crouch_y + 0.02
+			and is_equal_approx(v13_cam.aim_pitch_deg, saved_pitch)
+			and absf(restored_y - base_y) < 0.005,
+			"26d CameraRig peek crouch lowers/lifts/restores cleanly (base=%.3f, crouch=%.3f, occ=%.3f, rest=%.3f)" % [base_y, crouch_y, occ_y, restored_y]
+		)
+
+		# 26e. ChallengeMode 2nd-run Mastery Trial (non-physics_lab + recipe collapsed -> master badge!).
+		var st_l1: Dictionary = ChallengeCatalog.get_all_stages()[0]
+		var cm_m := ChallengeMode.new(v13_iso_store)
+		cm_m.setup(sb)
+		cm_m.set_mastery_trial(true)
+		var l1_state := cm_m.start_stage(st_l1, false)
+		var l1_card := cm_m.get_task_card_info()
+		cm_m.record_master_eligibility(false)
+		var l1_sum := sb.simulate_shot(l1_state, (st_l1["coach_shots"] as Array)[0])
+		var l1_eval := cm_m.evaluate_player_shot(l1_sum, l1_sum.get("final_state", {}))
+		# Also confirm using physics_lab blocks master badge on L2.
+		var st_l2: Dictionary = ChallengeCatalog.get_all_stages()[1]
+		cm_m.set_mastery_trial(true)
+		var l2_state := cm_m.start_stage(st_l2, false)
+		cm_m.record_master_eligibility(true)
+		var l2_sum := sb.simulate_shot(l2_state, (st_l2["coach_shots"] as Array)[0])
+		var l2_eval := cm_m.evaluate_player_shot(l2_sum, l2_sum.get("final_state", {}))
+		_assert_true(
+			bool(l1_card.get("recipe_collapsed_default", false))
+			and str(l1_eval.get("outcome", "")) == "passed"
+			and bool(l1_eval.get("master_awarded", false))
+			and v13_iso_store.is_stage_master_cleared(str(st_l1["id"]))
+			and not bool(l2_eval.get("master_awarded", false))
+			and not v13_iso_store.is_stage_master_cleared(str(st_l2["id"])),
+			"26e Mastery trial awards master badge without physics_lab and blocks it when physics_lab used"
+		)
+
+		# ------------------------------------------------------------------
+		# 27. v1.3a Causal ShotAnalysis & ShotPracticeSandbox Zero-Pollution
+		# ------------------------------------------------------------------
+		print("--- Section 27: v1.3a ShotAnalysis & Retry Sandbox Audit ---")
+		var an_pre_state := {
+			"balls": [
+				{"id": 0, "pos": [-0.65, v13_r, 0.0], "vel": [0.0, 0.0, 0.0], "omega": [0.0, 0.0, 0.0], "quat": [0.0, 0.0, 0.0, 1.0], "state": "stationary"},
+				{"id": 1, "pos": [0.25, v13_r, 0.0], "vel": [0.0, 0.0, 0.0], "omega": [0.0, 0.0, 0.0], "quat": [0.0, 0.0, 0.0, 1.0], "state": "stationary"},
+			]
+		}
+		var an_intended := {"cue_ball_id": 0, "aim_yaw": 0.0, "speed": 3.6, "tip_x": 0.45, "tip_y": 0.0, "elevation_deg": 2.0}
+		var an_executed := {"cue_ball_id": 0, "aim_yaw": 0.015, "speed": 3.6, "tip_x": 0.45, "tip_y": 0.0, "elevation_deg": 2.0}
+		var an_sum := sb.simulate_shot(an_pre_state, an_executed)
+		var an_rec := ShotAnalysis.build_record(an_pre_state, an_intended, an_executed, an_sum, sb, v13_geom)
+		var an_complex_sum := {"events": [
+			{"time": 0.1, "type": "ball_cushion", "ball_a": 0, "ball_b": -1},
+			{"time": 0.3, "type": "ball_ball", "ball_a": 0, "ball_b": 1},
+		], "duration": 0.6}
+		var an_complex_rec := ShotAnalysis.build_record(an_pre_state, an_intended, an_executed, an_complex_sum, sb, v13_geom)
+		sb.reset_preview_counts()
+		var _hint := ShotAnalysis.verify_correction_hint(sb, an_rec)
+		var hint_isolation_ok := (sb.realtime_aim_preview_count == 0 and sb.analysis_preview_count >= 0)
+		_assert_true(
+			absf(float(an_rec.get("exec_yaw_deg", 0.0))) > 0.5
+			and bool(an_rec.get("squirt_valid", false))
+			and bool(an_rec.get("contact_throw_valid", false))
+			and bool(an_complex_rec.get("is_complex_shot", false))
+			and not bool(an_complex_rec.get("contact_throw_valid", true))
+			and hint_isolation_ok,
+			"27a ShotAnalysis 3-layer decomposition, complex downgrade & preview counter isolation verified (exec=%.2f, squirt=%.2f, rt=%d, an=%d)" % [
+				float(an_rec.get("exec_yaw_deg", 0.0)),
+				float(an_rec.get("squirt_deg", 0.0)),
+				sb.realtime_aim_preview_count,
+				sb.analysis_preview_count
+			]
+		)
+
+		# 27b. Sandbox entry guard checks (reject playing / active LAN).
+		var guard_sb := ShotPracticeSandbox.new()
+		var reject_guards_ok := (
+			not guard_sb.can_enter(true, true, an_rec)
+			and not guard_sb.can_enter(false, false, an_rec)
+			and guard_sb.can_enter(false, true, an_rec)
+		)
+		_assert_true(reject_guards_ok, "27b ShotPracticeSandbox rejects entry during active LAN or unstable phase")
+
+		# 27c. Two full enter/shoot/reset/toggle-lab/mastery/exit cycles with zero pollution & token invalidation.
+		_pending_root.enter_free_play()
+		_pending_root.load_rack_preset("sandbox_two_ball")
+		_pending_root.aim_assist.set_mode_id("geometric_pro")
+		v13_gfx.apply_preset("ultra")
+		v13_gfx.set_value("aim_assist_mode", "geometric_pro")
+		_pending_root.aim_yaw = PI * 0.25
+		_pending_root.trigger_shot(2.8)
+		_pending_root.replay_ctrl.stop()
+		_pending_root._on_playback_finished(false)
+		_pending_root._finish_settling()
+
+		var orig_state_snap: Dictionary = _pending_root.current_state.duplicate(true)
+		var orig_streak: int = _pending_root.shot_callout_hud.get_streak_count()
+		var orig_score: int = _pending_root.shot_callout_hud.get_chain_score()
+		var orig_stars: int = v13_iso_store.get_summary(15)["total_stars"]
+		var orig_pve: Dictionary = v13_iso_store.get_pve_stats()
+		var orig_gfx_mode: String = v13_gfx.aim_assist_mode
+		var orig_preset: String = v13_gfx.preset
+		var orig_shots_cnt: int = _pending_root.active_mode.shot_count
+
+		var two_rounds_ok := true
+		var token_inval_ok := true
+		for _rnd in range(2):
+			if not _pending_root.enter_retry_sandbox():
+				two_rounds_ok = false
+				break
+			var tok_enter: Dictionary = _pending_root.get_sandbox_token()
+			var lab_mode: String = _pending_root.toggle_sandbox_physics_lab()
+			if lab_mode != AimAssist.MODE_PHYSICS_LAB:
+				two_rounds_ok = false
+			if not _pending_root.reset_sandbox_attempt():
+				two_rounds_ok = false
+			if _pending_root.shot_sandbox.is_token_valid(tok_enter):
+				token_inval_ok = false
+			var tok_reset: Dictionary = _pending_root.get_sandbox_token()
+			for _hit_i in range(3):
+				var sb_ev: Dictionary = _pending_root.shot_sandbox.evaluate_sandbox_shot({"events": [{"type": "ball_pocketed", "ball_a": _pending_root.shot_sandbox.get_target_ball_id()}]})
+				if _hit_i == 2 and not bool(sb_ev.get("mastered", false)):
+					two_rounds_ok = false
+			if not _pending_root.exit_retry_sandbox():
+				two_rounds_ok = false
+			if _pending_root.shot_sandbox.is_token_valid(tok_reset):
+				token_inval_ok = false
+
+		var zero_pollution_ok: bool = (
+			_balls_state_close(orig_state_snap, _pending_root.current_state, 0.0005)
+			and _pending_root.shot_callout_hud.get_streak_count() == orig_streak
+			and _pending_root.shot_callout_hud.get_chain_score() == orig_score
+			and int(v13_iso_store.get_summary(15)["total_stars"]) == orig_stars
+			and v13_iso_store.get_pve_stats() == orig_pve
+			and v13_gfx.aim_assist_mode == orig_gfx_mode
+			and v13_gfx.preset == orig_preset
+			and _pending_root.aim_assist.get_mode_id() == "geometric_pro"
+			and _pending_root.active_mode.shot_count == orig_shots_cnt
+			and not _pending_root.is_in_retry_sandbox()
+		)
+		_assert_true(
+			two_rounds_ok and token_inval_ok and zero_pollution_ok,
+			"27c Retry sandbox 2 full rounds zero-pollution & token invalidation passed (rounds=%s, tok=%s, clean=%s)" % [
+				str(two_rounds_ok), str(token_inval_ok), str(zero_pollution_ok)
+			]
+		)
+
+		# ------------------------------------------------------------------
+		# 28. v1.3a Forward Compatibility, Legacy Migration & Strict LAN v2
+		# ------------------------------------------------------------------
+		print("--- Section 28: v1.3a Migration, ProgressStore v2 & Strict LAN v2 ---")
+		# 28a. Legacy aim_assist_mode/level migration (idempotent, never silently enters physics_lab, preserves preset=='ultra').
+		var mig_ok := (
+			GraphicsSettings.migrate_aim_assist_mode(0) == "geometric_pro"
+			and GraphicsSettings.migrate_aim_assist_mode(1) == "geometric_pro"
+			and GraphicsSettings.migrate_aim_assist_mode(2) == "sight_line"
+			and GraphicsSettings.migrate_aim_assist_mode(3) == "pro_none"
+			and GraphicsSettings.migrate_aim_assist_mode("clean_pro") == "geometric_pro"
+			and GraphicsSettings.migrate_aim_assist_mode("training") == "geometric_pro"
+			and GraphicsSettings.migrate_aim_assist_mode("basic") == "sight_line"
+			and GraphicsSettings.migrate_aim_assist_mode("off") == "pro_none"
+			and GraphicsSettings.migrate_aim_assist_mode("bogus_mode") == "geometric_pro"
+			and GraphicsSettings.migrate_aim_assist_mode(GraphicsSettings.migrate_aim_assist_mode("training")) == "geometric_pro"
+		)
+		var g_mig := GraphicsSettings.new("user://test_v13a_mig_gfx.json")
+		g_mig.delete_file()
+		g_mig.apply_preset("ultra")
+		g_mig.from_dict({"aim_assist_level": 1})
+		var mig_ultra_ok := (g_mig.aim_assist_mode == "geometric_pro" and g_mig.preset == "ultra")
+		g_mig.delete_file()
+		_assert_true(mig_ok and mig_ultra_ok, "28a Legacy aim assist migration idempotent, safe from physics_lab, preserves ultra preset")
+
+		# 28b. ProgressStore v1 -> v2 migration + master_cleared / miss_stats / sandbox_mastered persistence.
+		var ps_v2_path := "user://test_v13a_ps_v2.json"
+		var f_v1 := FileAccess.open(ps_v2_path, FileAccess.WRITE)
+		if f_v1 != null:
+			f_v1.store_string(JSON.stringify({"version": 1, "stars": {"L1": 3, "L2": 2}}))
+			f_v1.close()
+		var ps_v2 := ProgressStore.new(ps_v2_path)
+		var v1_kept := (ps_v2.get_stage_stars("L1") == 3 and ps_v2.get_stage_stars("L2") == 2 and ps_v2.get_master_clear_count() == 0)
+		ps_v2.record_stage_master_clear("L1")
+		ps_v2.record_miss_archetype("thin_cut")
+		ps_v2.record_miss_archetype("thin_cut")
+		ps_v2.record_miss_archetype("english_spin")
+		ps_v2.record_sandbox_mastered()
+		var ps_v2_reload := ProgressStore.new(ps_v2_path)
+		var top_miss := ps_v2_reload.get_top_miss_archetypes(2)
+		var v2_persist_ok := (
+			ps_v2_reload.is_stage_master_cleared("L1")
+			and ps_v2_reload.get_master_clear_count() == 1
+			and ps_v2_reload.get_sandbox_mastered_count() == 1
+			and top_miss.size() == 2
+			and str(top_miss[0]["id"]) == "thin_cut"
+			and int(top_miss[0]["count"]) == 2
+		)
+		ps_v2_reload.clear_all(true)
+		_assert_true(v1_kept and v2_persist_ok, "28b ProgressStore v1->v2 migration & master/miss/sandbox persistence verified")
+
+		# 28c. LAN v2 strict rejection on snapshot/discovery/TCP handshake.
+		var base_rules := LanProtocol.build_canonical_rules("geometric_pro", true)
+		var base_hash := LanProtocol.compute_profile_hash(base_rules)
+		var bad_mode_str := base_rules.duplicate(true)
+		bad_mode_str["aim_assist_mode"] = "turbo_laser"
+		var bad_mode_int := base_rules.duplicate(true)
+		bad_mode_int["aim_assist_mode"] = 0
+		var bad_phys := base_rules.duplicate(true)
+		bad_phys["physics_revision"] = "legacy-0"
+		var bad_cap := base_rules.duplicate(true)
+		bad_cap["required_capabilities"] = ["unknown_future_cap"]
+		var bad_hash := base_rules.duplicate(true)
+		bad_hash["profile_hash"] = "0000000000000000"
+		var snap_reject_ok := (
+			bool(LanProtocol.validate_rules_snapshot(base_rules.merged({"profile_hash": base_hash}, true))["ok"])
+			and not bool(LanProtocol.validate_rules_snapshot(bad_mode_str)["ok"])
+			and not bool(LanProtocol.validate_rules_snapshot(bad_mode_int)["ok"])
+			and not bool(LanProtocol.validate_rules_snapshot(bad_phys)["ok"])
+			and not bool(LanProtocol.validate_rules_snapshot(bad_cap)["ok"])
+			and not bool(LanProtocol.validate_rules_snapshot(bad_hash)["ok"])
+		)
+
+		# Discovery strictly ignores forged/unknown beacon packets.
+		var v2_disc_port := 29857
+		var v2_browser := LanDiscovery.new()
+		v2_browser.start_browsing(v2_disc_port)
+		var raw_udp := PacketPeerUDP.new()
+		raw_udp.set_dest_address("127.0.0.1", v2_disc_port)
+		raw_udp.put_packet(JSON.stringify({
+			"magic": LanProtocol.DISCOVERY_MAGIC,
+			"proto": 2,
+			"protocol_version": 2,
+			"room_id": "forged_bad_mode",
+			"room_name": "非法房",
+			"host_name": "黑客",
+			"port": 29860,
+			"physics_revision": LanProtocol.PHYSICS_REVISION,
+			"rules_schema_version": LanProtocol.RULES_SCHEMA_VERSION,
+			"required_capabilities": LanProtocol.SUPPORTED_CAPABILITIES,
+			"aim_assist_mode": "turbo_laser",
+			"allow_top_down": true,
+		}).to_utf8_buffer())
+		raw_udp.put_packet(JSON.stringify({
+			"magic": LanProtocol.DISCOVERY_MAGIC,
+			"proto": 2,
+			"protocol_version": 2,
+			"room_id": "forged_bad_hash",
+			"room_name": "篡改房",
+			"host_name": "黑客",
+			"port": 29861,
+			"physics_revision": LanProtocol.PHYSICS_REVISION,
+			"rules_schema_version": LanProtocol.RULES_SCHEMA_VERSION,
+			"required_capabilities": LanProtocol.SUPPORTED_CAPABILITIES,
+			"aim_assist_mode": "geometric_pro",
+			"allow_top_down": true,
+			"profile_hash": "deadbeefdeadbeef",
+		}).to_utf8_buffer())
+		for _fb_i in range(10):
+			v2_browser.poll(0.02)
+			OS.delay_msec(5)
+		var disc_reject_ok := v2_browser.get_discovered_rooms().is_empty()
+		raw_udp.close()
+		v2_browser.stop_browsing()
+		v2_browser.free()
+
+		# TCP hello rejection of v1 legacy client + missing capabilities + wrong physics_revision.
+		var v2_host := LanSession.new()
+		var v2_hres := v2_host.host_room("V2房主", "严格校验房", "host", 29862, false, LanProtocol.DEFAULT_DISCOVERY_PORT, "geometric_pro", true)
+		var v2_port := int(v2_hres.get("port", 0))
+		var v1_reject_ok := _raw_tcp_hello_rejected(v2_host, v2_port, {"proto": 1, "name": "V1旧客"})
+		var phys_reject_ok := _raw_tcp_hello_rejected(v2_host, v2_port, {
+			"proto": 2, "protocol_version": 2, "name": "坏物理", "physics_revision": "old-phys",
+			"rules_schema_version": 2, "supported_capabilities": LanProtocol.SUPPORTED_CAPABILITIES,
+		})
+		var cap_reject_ok := _raw_tcp_hello_rejected(v2_host, v2_port, {
+			"proto": 2, "protocol_version": 2, "name": "缺能力", "physics_revision": LanProtocol.PHYSICS_REVISION,
+			"rules_schema_version": 2, "supported_capabilities": [],
+		})
+		v2_host.leave_room(false)
+		v2_host.free()
+
+		_assert_true(
+			snap_reject_ok and disc_reject_ok and v1_reject_ok and phys_reject_ok and cap_reject_ok,
+			"28c Strict LAN v2 rejects invalid mode/phys/cap/hash & v1 clients (snap=%s, disc=%s, v1=%s, phys=%s, cap=%s)" % [
+				str(snap_reject_ok), str(disc_reject_ok), str(v1_reject_ok), str(phys_reject_ok), str(cap_reject_ok)
+			]
+		)
+
+		# 28d. Modifying lobby rules resets peer_rules_confirmed until matching rules_ack arrives.
+		var ack_host := LanSession.new()
+		var ack_guest := LanSession.new()
+		var ah_res := ack_host.host_room("ACK房主", "确认测试房", "host", 29863, false, LanProtocol.DEFAULT_DISCOVERY_PORT, "geometric_pro", true)
+		var ah_port := int(ah_res.get("port", 0))
+		ack_guest.join_room("127.0.0.1", ah_port, "ACK客队")
+		for _aki in range(60):
+			ack_host.poll(0.02)
+			ack_guest.poll(0.02)
+			if ack_host.peer_rules_confirmed:
+				break
+			OS.delay_msec(10)
+		var init_acked := ack_host.peer_rules_confirmed
+		ack_host.set_lobby_rules("host", "sight_line", false)
+		var cleared_after_edit := not ack_host.peer_rules_confirmed
+		var blocked_unacked := not ack_host.send_match_start(0, {"balls": []}, 1)
+		for _aki2 in range(60):
+			ack_host.poll(0.02)
+			ack_guest.poll(0.02)
+			if ack_host.peer_rules_confirmed:
+				break
+			OS.delay_msec(10)
+		var reacked_ok := (ack_host.peer_rules_confirmed and ack_host.peer_confirmed_hash == ack_host.profile_hash)
+		var start_after_reack := ack_host.send_match_start(0, {"balls": []}, 1)
+		ack_guest.leave_room(false)
+		ack_host.leave_room(false)
+		ack_guest.free()
+		ack_host.free()
+		_assert_true(
+			init_acked and cleared_after_edit and blocked_unacked and reacked_ok and start_after_reack,
+			"28d Rules edit resets peer_rules_confirmed & blocks match_start until new rules_ack arrives"
+		)
+
+		# ------------------------------------------------------------------
+		# 29. v1.3c Multi-Table, Cue, Tip & Custom Texture Full Regression
+		# ------------------------------------------------------------------
+		print("--- Section 29: v1.3c Equipment Catalog, Physics Snapshot, Textures, AI & LAN v2 ---")
+
+		# 29a. Catalog completeness (4x4x3 = 48 combos, zero 'stability' cheats),
+		#      13 custom textures loadable as Texture2D with compress/mode=2, Zero-Tofu & Zero-Emoji.
+		var eq_tables := EquipmentCatalog.get_all_tables()
+		var eq_cues := EquipmentCatalog.get_all_cues()
+		var eq_tips := EquipmentCatalog.get_all_tips()
+		var eq_combo_count := 0
+		var eq_no_stability := true
+		for t_d in eq_tables:
+			var t_json := JSON.stringify(t_d)
+			if t_json.contains("stability"):
+				eq_no_stability = false
+			for c_d in eq_cues:
+				var c_json := JSON.stringify(c_d)
+				if c_json.contains("stability"):
+					eq_no_stability = false
+				for tp_d in eq_tips:
+					var tp_json := JSON.stringify(tp_d)
+					if tp_json.contains("stability"):
+						eq_no_stability = false
+					eq_combo_count += 1
+		_assert_true(
+			eq_tables.size() == 4 and eq_cues.size() == 4 and eq_tips.size() == 3 and eq_combo_count == 48 and eq_no_stability,
+			"29a Catalog has 4 tables x 4 cues x 3 tips (48 combos) with zero stability cheat keys"
+		)
+
+		var eq_tex_dir := "res://assets/textures/equipment/"
+		var eq_png_files: Array[String] = []
+		var da_eq := DirAccess.open(eq_tex_dir)
+		if da_eq != null:
+			da_eq.list_dir_begin()
+			var fn := da_eq.get_next()
+			while not fn.is_empty():
+				if not da_eq.current_is_dir() and fn.ends_with(".png"):
+					eq_png_files.append(fn)
+				fn = da_eq.get_next()
+			da_eq.list_dir_end()
+		eq_png_files.sort()
+
+		var eq_tex_loaded_ok := (eq_png_files.size() == 13)
+		var eq_tex_etc2_ok := (eq_png_files.size() == 13)
+		var eq_tex_bad_list: Array[String] = []
+		for fn in eq_png_files:
+			var res_path := eq_tex_dir + fn
+			var loaded_tex: Variant = ResourceLoader.load(res_path)
+			if not (loaded_tex is Texture2D):
+				eq_tex_loaded_ok = false
+				eq_tex_bad_list.append("load:" + fn)
+			var imp_path := res_path + ".import"
+			if not FileAccess.file_exists(imp_path):
+				eq_tex_etc2_ok = false
+				eq_tex_bad_list.append("missing_import:" + fn)
+			else:
+				var imp_txt := FileAccess.get_file_as_string(imp_path)
+				if not imp_txt.contains("compress/mode=2"):
+					eq_tex_etc2_ok = false
+					eq_tex_bad_list.append("mode:" + fn)
+		_assert_true(
+			eq_png_files.size() == 13 and eq_tex_loaded_ok and eq_tex_etc2_ok,
+			"29a All 13 custom equipment textures load as Texture2D with compress/mode=2 (count=%d, issues=%s)" % [
+				eq_png_files.size(), ",".join(eq_tex_bad_list)
+			]
+		)
+
+		var eq_missing_glyphs := 0
+		var eq_emoji_count := 0
+		var eq_all_ui_strings: Array[String] = []
+		eq_all_ui_strings.append_array(EquipmentCatalog.get_all_ui_strings())
+		eq_all_ui_strings.append_array(EquipmentModal.get_all_static_ui_strings())
+		for s in eq_all_ui_strings:
+			eq_missing_glyphs += UiFont.find_missing_chars(s).size()
+			eq_emoji_count += _count_disallowed_emojis(s)
+		_assert_true(
+			eq_missing_glyphs == 0 and eq_emoji_count == 0,
+			"29a EquipmentCatalog & EquipmentModal UI strings pass Zero-Tofu (missing=%d) & Zero-Emoji (emojis=%d)" % [
+				eq_missing_glyphs, eq_emoji_count
+			]
+		)
+
+		# 29b. Atomic physics snapshot, measured physical differences, rollback on invalid table_spec,
+		#      and exact restore determinism (< 1e-6) with zero preset pollution.
+		v13_gfx.apply_preset("ultra")
+		var eq_base_spec := sb.get_default_table_spec()
+		var eq_base_cfg := sb.get_default_config()
+		var eq_std_profile := MatchPhysicsProfile.build_standard(eq_base_spec, eq_base_cfg)
+		sb.apply_physics_profile(eq_std_profile)
+
+		var eq_det_state := {
+			"balls": [
+				{"id": 0, "state": "stationary", "pos": [-0.55, v13_r, 0.0], "vel": [0.0, 0.0, 0.0], "omega": [0.0, 0.0, 0.0], "quat": [0.0, 0.0, 0.0, 1.0]},
+				{"id": 1, "state": "stationary", "pos": [0.45, v13_r, 0.08], "vel": [0.0, 0.0, 0.0], "omega": [0.0, 0.0, 0.0], "quat": [0.0, 0.0, 0.0, 1.0]},
+			]
+		}
+		var eq_det_shot := {"cue_ball_id": 0, "aim_yaw": 0.0, "speed": 2.4, "tip_x": 0.25, "tip_y": 0.0, "elevation_deg": 3.0}
+		var eq_base_res := sb.simulate_shot(eq_det_state, eq_det_shot)
+		var eq_base_final: Dictionary = eq_base_res.get("final_state", {})
+
+		# Pure single-cue-ball rolling test states (unobstructed straight roll).
+		var eq_roll_state_px := {
+			"balls": [
+				{"id": 0, "state": "stationary", "pos": [-0.85, v13_r, 0.0], "vel": [0.0, 0.0, 0.0], "omega": [0.0, 0.0, 0.0], "quat": [0.0, 0.0, 0.0, 1.0]},
+			]
+		}
+		var eq_roll_state_nx := {
+			"balls": [
+				{"id": 0, "state": "stationary", "pos": [0.85, v13_r, 0.0], "vel": [0.0, 0.0, 0.0], "omega": [0.0, 0.0, 0.0], "quat": [0.0, 0.0, 0.0, 1.0]},
+			]
+		}
+		var eq_roll_state_ctr := {
+			"balls": [
+				{"id": 0, "state": "stationary", "pos": [0.0, v13_r, 0.0], "vel": [0.0, 0.0, 0.0], "omega": [0.0, 0.0, 0.0], "quat": [0.0, 0.0, 0.0, 1.0]},
+			]
+		}
+		var eq_roll_shot_px := {"cue_ball_id": 0, "aim_yaw": 0.0, "speed": 0.48, "tip_x": 0.0, "tip_y": 0.0, "elevation_deg": 2.0}
+		var eq_roll_shot_nx := {"cue_ball_id": 0, "aim_yaw": PI, "speed": 0.48, "tip_x": 0.0, "tip_y": 0.0, "elevation_deg": 2.0}
+		var eq_squirt_shot := {"cue_ball_id": 0, "aim_yaw": 0.0, "speed": 2.5, "tip_x": 0.60, "tip_y": 0.0, "elevation_deg": 3.0}
+
+		# club_casual (91mm corner opening)
+		var p_club := MatchPhysicsProfile.build("club_casual", "maple_classic", "tip_medium", eq_base_spec, eq_base_cfg)
+		var ap_club := sb.apply_physics_profile(p_club)
+		var club_corner := float((ap_club.get("geometry", {}) as Dictionary).get("corner_opening", 0.0))
+		var club_roll := sb.simulate_shot(eq_roll_state_px, eq_roll_shot_px)
+		var club_x := float(((club_roll["final_state"]["balls"] as Array)[0]["pos"] as Array)[0]) - (-0.85)
+		# Measure maple_classic right-English deflection.
+		sb.simulate_shot(eq_roll_state_ctr, eq_squirt_shot)
+		var sq_maple_s := sb.sample_last_shot(0.08)
+		var sq_maple_z := absf(float(((sq_maple_s["balls"] as Array)[0]["pos"] as Array)[2]))
+
+		# joy_fast (mu_r = 0.0115) + carbon_ld (k_squirt = 0.028)
+		var p_joy := MatchPhysicsProfile.build("joy_fast", "carbon_ld", "tip_medium", eq_base_spec, eq_base_cfg)
+		var ap_joy := sb.apply_physics_profile(p_joy)
+		var joy_corner := float((ap_joy.get("geometry", {}) as Dictionary).get("corner_opening", 0.0))
+		var joy_roll := sb.simulate_shot(eq_roll_state_px, eq_roll_shot_px)
+		var joy_x := float(((joy_roll["final_state"]["balls"] as Array)[0]["pos"] as Array)[0]) - (-0.85)
+		sb.simulate_shot(eq_roll_state_ctr, eq_squirt_shot)
+		var sq_carbon_s := sb.sample_last_shot(0.08)
+		var sq_carbon_z := absf(float(((sq_carbon_s["balls"] as Array)[0]["pos"] as Array)[2]))
+
+		# vintage_nap (81mm + mu_nap = 0.0015)
+		var p_nap := MatchPhysicsProfile.build("vintage_nap", "maple_classic", "tip_medium", eq_base_spec, eq_base_cfg)
+		var ap_nap := sb.apply_physics_profile(p_nap)
+		var nap_corner := float((ap_nap.get("geometry", {}) as Dictionary).get("corner_opening", 0.0))
+		var nap_roll_px := sb.simulate_shot(eq_roll_state_px, eq_roll_shot_px)
+		var nap_roll_nx := sb.simulate_shot(eq_roll_state_nx, eq_roll_shot_nx)
+		var nap_dist_px := float(((nap_roll_px["final_state"]["balls"] as Array)[0]["pos"] as Array)[0]) - (-0.85)
+		var nap_dist_nx := 0.85 - float(((nap_roll_nx["final_state"]["balls"] as Array)[0]["pos"] as Array)[0])
+
+		var eq_phys_ok := (
+			bool(ap_club["ok"]) and bool(ap_joy["ok"]) and bool(ap_nap["ok"])
+			and is_equal_approx(club_corner, 0.091)
+			and is_equal_approx(joy_corner, 0.084)
+			and is_equal_approx(nap_corner, 0.081)
+			and joy_x > club_x + 0.25
+			and sq_carbon_z < sq_maple_z * 0.65
+			and nap_dist_px > nap_dist_nx + 0.10
+		)
+		_assert_true(
+			eq_phys_ok,
+			"29b Geometry & physics diffs real (corner=%.3f/%.3f/%.3f, joy_x=%.3f>club_x=%.3f, sq_c=%.5f<sq_m=%.5f, nap+=%.3f>nap-=%.3f)" % [
+				club_corner, joy_corner, nap_corner, joy_x, club_x, sq_carbon_z, sq_maple_z, nap_dist_px, nap_dist_nx
+			]
+		)
+
+		# Verify invalid table_spec triggers atomic rollback without polluting vintage_nap geometry/config.
+		var bad_spec_profile := p_nap.duplicate(true)
+		var bad_spec_dict := (bad_spec_profile["table_spec"] as Dictionary).duplicate(true)
+		bad_spec_dict["corner_opening"] = 0.050
+		bad_spec_profile["table_spec"] = bad_spec_dict
+		var bad_ap := sb.apply_physics_profile(bad_spec_profile)
+		var after_rb_corner := float(sb.get_table_geometry().get("corner_opening", 0.0))
+		var after_rb_mu_nap := float(sb.get_active_physics_config().get("mu_nap", 0.0))
+		var rollback_ok := (
+			not bool(bad_ap["ok"])
+			and is_equal_approx(after_rb_corner, 0.081)
+			and is_equal_approx(after_rb_mu_nap, 0.0015)
+		)
+		_assert_true(
+			rollback_ok,
+			"29b Invalid table_spec triggers atomic rollback preserving prior geometry (corner=%.3f, mu_nap=%.4f)" % [
+				after_rb_corner, after_rb_mu_nap
+			]
+		)
+
+		# Restore standard set & verify final ball positions match default baseline (< 1e-6) and ultra preset untouched.
+		sb.apply_physics_profile(eq_std_profile)
+		var eq_restored_res := sb.simulate_shot(eq_det_state, eq_det_shot)
+		var eq_restored_final: Dictionary = eq_restored_res.get("final_state", {})
+		var eq_exact_restore := _balls_state_close(eq_base_final, eq_restored_final, 1e-6)
+		_assert_true(
+			eq_exact_restore and v13_gfx.preset == "ultra",
+			"29b Restored standard profile matches baseline (<1e-6) & preserves preset=='ultra'"
+		)
+
+		# 29c. 3D table/cue/tip swap invariants (zero GPUParticles3D, zero extra shadow lights),
+		#      academy standard lock & restore, AI adaptation, and LAN v2 equipment enforcement.
+		_pending_root.enter_free_play()
+		var base_shadow_lights := 0
+		var sl_stack: Array[Node] = [_pending_root]
+		while not sl_stack.is_empty():
+			var sn: Node = sl_stack.pop_back()
+			if sn is Light3D and (sn as Light3D).shadow_enabled:
+				base_shadow_lights += 1
+			for ch_s in sn.get_children():
+				sl_stack.append(ch_s)
+
+		var swap_all_ok := true
+		for tid in EquipmentCatalog.TABLE_ORDER:
+			var sr: Dictionary = _pending_root.apply_equipment_selection(tid, "maple_classic", "tip_medium", false)
+			if not bool(sr.get("ok", false)) or _pending_root.table_builder.get_table_model_id() != tid:
+				swap_all_ok = false
+		for cid in EquipmentCatalog.CUE_ORDER:
+			var sr: Dictionary = _pending_root.apply_equipment_selection("xingpai_pro", cid, "tip_medium", false)
+			if not bool(sr.get("ok", false)) or _pending_root.cue_visual.get_cue_id() != cid:
+				swap_all_ok = false
+		for tpid in EquipmentCatalog.TIP_ORDER:
+			var sr: Dictionary = _pending_root.apply_equipment_selection("xingpai_pro", "maple_classic", tpid, false)
+			if not bool(sr.get("ok", false)) or _pending_root.cue_visual.get_tip_id() != tpid:
+				swap_all_ok = false
+
+		var eq_gpu_particles := 0
+		var eq_shadow_lights := 0
+		var eq_stack: Array[Node] = [_pending_root]
+		while not eq_stack.is_empty():
+			var en: Node = eq_stack.pop_back()
+			if en is GPUParticles3D:
+				eq_gpu_particles += 1
+			elif en is Light3D and (en as Light3D).shadow_enabled:
+				eq_shadow_lights += 1
+			for ch_e in en.get_children():
+				eq_stack.append(ch_e)
+		_assert_true(
+			swap_all_ok and eq_gpu_particles == 0 and eq_shadow_lights == base_shadow_lights,
+			"29c All 4 tables / 4 cues / 3 tips swap cleanly (gpu_p=%d, shadows=%d==%d)" % [
+				eq_gpu_particles, eq_shadow_lights, base_shadow_lights
+			]
+		)
+
+		# Academy locks to standard set and restores personal equipment on exit.
+		_pending_root.apply_equipment_selection("joy_fast", "carbon_ld", "tip_hard", false)
+		_pending_root.start_challenge_stage(0, false, false)
+		var ac_locked: Dictionary = _pending_root.get_active_equipment()
+		var ac_lock_ok := (
+			str(ac_locked.get("table_id", "")) == EquipmentCatalog.DEFAULT_TABLE_ID
+			and str(ac_locked.get("cue_id", "")) == EquipmentCatalog.DEFAULT_CUE_ID
+			and str(ac_locked.get("tip_id", "")) == EquipmentCatalog.DEFAULT_TIP_ID
+			and is_equal_approx(float(sb.get_table_geometry().get("corner_opening", 0.0)), 0.085)
+		)
+		_pending_root.enter_free_play()
+		var ac_restored: Dictionary = _pending_root.get_active_equipment()
+		var ac_restore_ok := (
+			str(ac_restored.get("table_id", "")) == "joy_fast"
+			and str(ac_restored.get("cue_id", "")) == "carbon_ld"
+			and str(ac_restored.get("tip_id", "")) == "tip_hard"
+			and is_equal_approx(float(sb.get_table_geometry().get("corner_opening", 0.0)), 0.084)
+		)
+		_assert_true(
+			ac_lock_ok and ac_restore_ok,
+			"29c Academy auto-locks standard kit & restores personal kit on exit (lock=%s, restore=%s)" % [
+				str(ac_lock_ok), str(ac_restore_ok)
+			]
+		)
+
+		# AI adaptation on joy_fast+carbon_ld+tip_hard and vintage_nap+heavy_power+tip_soft.
+		var ai_test_state := {
+			"balls": [
+				{"id": 0, "state": "stationary", "pos": [-0.45, v13_r, 0.0], "vel": [0.0, 0.0, 0.0], "omega": [0.0, 0.0, 0.0], "quat": [0.0, 0.0, 0.0, 1.0]},
+				{"id": 1, "state": "stationary", "pos": [0.55, v13_r, 0.30], "vel": [0.0, 0.0, 0.0], "omega": [0.0, 0.0, 0.0], "quat": [0.0, 0.0, 0.0, 1.0]},
+				{"id": 9, "state": "stationary", "pos": [0.40, v13_r, -0.25], "vel": [0.0, 0.0, 0.0], "omega": [0.0, 0.0, 0.0], "quat": [0.0, 0.0, 0.0, 1.0]},
+				{"id": 8, "state": "stationary", "pos": [0.15, v13_r, 0.05], "vel": [0.0, 0.0, 0.0], "omega": [0.0, 0.0, 0.0], "quat": [0.0, 0.0, 0.0, 1.0]},
+			]
+		}
+		var ai_snap := {
+			"current_turn": MatchMode.Side.AI,
+			"table_open": true,
+			"is_break_shot": false,
+			"player_group": MatchMode.Group.OPEN,
+			"ai_group": MatchMode.Group.OPEN,
+			"ball_in_hand_required": false,
+		}
+		var ai_combos := [
+			["joy_fast", "carbon_ld", "tip_hard"],
+			["vintage_nap", "heavy_power", "tip_soft"],
+		]
+		var ai_all_ok := true
+		var ai_diag_parts: Array[String] = []
+		for combo in ai_combos:
+			var t_id := str(combo[0])
+			var c_id := str(combo[1])
+			var tp_id := str(combo[2])
+			sb.apply_physics_profile(MatchPhysicsProfile.build(t_id, c_id, tp_id, eq_base_spec, eq_base_cfg))
+			var ai_inst := AiPlayer.new()
+			ai_inst.set_seed(20261227)
+			var t0_ms := Time.get_ticks_msec()
+			var ai_res := ai_inst.solve_immediately(sb, ai_test_state, ai_snap, "medium")
+			var dt_ms := Time.get_ticks_msec() - t0_ms
+			var si: Dictionary = ai_res.get("shot_input", {})
+			var spd := float(si.get("speed", 0.0))
+			var yaw_ok := not is_nan(float(si.get("aim_yaw", NAN)))
+			var sim_r := sb.simulate_shot(ai_test_state, si)
+			var first_hit_id := -1
+			var first_hit_t := INF
+			for ev_v in (sim_r.get("events", []) as Array):
+				if ev_v is Dictionary and str((ev_v as Dictionary).get("type", "")) == "ball_ball":
+					var ev_d := ev_v as Dictionary
+					var ba := int(ev_d.get("ball_a", -1))
+					var bb := int(ev_d.get("ball_b", -1))
+					var tev := float(ev_d.get("time", INF))
+					if (ba == 0 and bb > 0) or (bb == 0 and ba > 0):
+						if tev < first_hit_t:
+							first_hit_t = tev
+							first_hit_id = bb if ba == 0 else ba
+			var combo_ok := (not si.is_empty() and yaw_ok and spd > 0.1 and dt_ms < 5000 and (first_hit_id == 1 or first_hit_id == 9))
+			if not combo_ok:
+				ai_all_ok = false
+			ai_diag_parts.append("%s+%s:hit=%d,%dms" % [t_id, c_id, first_hit_id, dt_ms])
+		_assert_true(
+			ai_all_ok,
+			"29c AiPlayer produces legal first-contact shots on custom kits (%s)" % ["; ".join(ai_diag_parts)]
+		)
+
+		# LAN PVP v2 equipment strict validation, table-change ack reset, cue normalization, & exit restore.
+		var eq_rules_base := LanProtocol.build_canonical_rules("geometric_pro", true, LanProtocol.PHYSICS_REVISION, LanProtocol.RULES_SCHEMA_VERSION, LanProtocol.SUPPORTED_CAPABILITIES, "joy_fast", false)
+		var eq_bad_tbl := eq_rules_base.duplicate(true)
+		eq_bad_tbl["table_model_id"] = "mars_arena"
+		var eq_lan_snap_ok := (
+			bool(LanProtocol.validate_rules_snapshot(eq_rules_base.merged({"profile_hash": LanProtocol.compute_profile_hash(eq_rules_base)}, true))["ok"])
+			and not bool(LanProtocol.validate_rules_snapshot(eq_bad_tbl)["ok"])
+			and LanProtocol.validate_network_cue_model("plasma_cue").is_empty()
+			and LanProtocol.validate_network_tip_model("diamond_tip").is_empty()
+		)
+
+		var eq_host := LanSession.new()
+		var eq_guest := LanSession.new()
+		var eq_bad_host := eq_host.host_room("房主", "非法台", "host", 29870, false, LanProtocol.DEFAULT_DISCOVERY_PORT, "geometric_pro", true, "mars_arena", true)
+		var eq_bad_host_rejected := not bool(eq_bad_host.get("ok", true))
+		var eq_hres := eq_host.host_room("房主", "器材房", "host", 29871, false, LanProtocol.DEFAULT_DISCOVERY_PORT, "geometric_pro", true, "xingpai_pro", false)
+		var eq_port := int(eq_hres.get("port", 0))
+		eq_guest.join_room("127.0.0.1", eq_port, "客队")
+		for _eqi in range(60):
+			eq_host.poll(0.02)
+			eq_guest.poll(0.02)
+			if eq_host.peer_rules_confirmed:
+				break
+			OS.delay_msec(10)
+		var eq_init_ack := eq_host.peer_rules_confirmed
+		eq_host.set_lobby_rules("host", "geometric_pro", true, "vintage_nap", false)
+		var eq_tbl_reset_ok := not eq_host.peer_rules_confirmed
+		for _eqi2 in range(60):
+			eq_host.poll(0.02)
+			eq_guest.poll(0.02)
+			if eq_host.peer_rules_confirmed:
+				break
+			OS.delay_msec(10)
+		var eq_reack_ok := eq_host.peer_rules_confirmed and eq_host.table_model_id == "vintage_nap"
+		var eq_started := eq_host.send_match_start(1, {"balls": []}, 1)
+		for _eqi3 in range(40):
+			eq_host.poll(0.02)
+			eq_guest.poll(0.02)
+			if eq_guest.state == LanSession.State.IN_MATCH:
+				break
+			OS.delay_msec(10)
+		# Guest requests custom cue while allow_custom_cue=false -> normalized to standard maple_classic + tip_medium.
+		var eq_norm_box := {"cue": "", "tip": "", "got": false}
+		eq_host.shot_requested_with_equipment.connect(func(_si: Dictionary, _ti: int, c_id: String, tp_id: String) -> void:
+			eq_norm_box["cue"] = c_id
+			eq_norm_box["tip"] = tp_id
+			eq_norm_box["got"] = true
+		)
+		var eq_req_sent := eq_guest.send_shot_request(eq_det_shot, 1, "carbon_ld", "tip_hard")
+		for _eqi4 in range(40):
+			eq_host.poll(0.02)
+			eq_guest.poll(0.02)
+			if bool(eq_norm_box["got"]):
+				break
+			OS.delay_msec(10)
+		var eq_cue_norm_ok := (
+			eq_req_sent
+			and bool(eq_norm_box["got"])
+			and str(eq_norm_box["cue"]) == LanProtocol.DEFAULT_CUE_MODEL
+			and str(eq_norm_box["tip"]) == LanProtocol.DEFAULT_TIP_MODEL
+		)
+		eq_guest.leave_room(false)
+		eq_host.leave_room(false)
+		eq_guest.free()
+		eq_host.free()
+
+		# Main scene LAN PVP entry applies room table & standard cue override, and leaving restores personal kit.
+		_pending_root.apply_equipment_selection("joy_fast", "carbon_ld", "tip_hard", false)
+		_pending_root.enter_lan_pvp_match({
+			"starter_side": MatchMode.SIDE_HOST,
+			"initial_state": ai_test_state,
+			"host_name": "房主",
+			"guest_name": "客队",
+			"aim_assist_mode": "geometric_pro",
+			"allow_top_down": true,
+			"table_model_id": "vintage_nap",
+			"allow_custom_cue": false,
+		})
+		var pvp_eq_active: Dictionary = _pending_root.get_active_equipment()
+		var pvp_eq_lock_ok := (
+			str(pvp_eq_active.get("table_id", "")) == "vintage_nap"
+			and str(pvp_eq_active.get("cue_id", "")) == EquipmentCatalog.DEFAULT_CUE_ID
+			and str(pvp_eq_active.get("tip_id", "")) == EquipmentCatalog.DEFAULT_TIP_ID
+		)
+		_pending_root.enter_main_menu(false)
+		var pvp_eq_restored: Dictionary = _pending_root.get_active_equipment()
+		var pvp_eq_restore_ok := (
+			str(pvp_eq_restored.get("table_id", "")) == "joy_fast"
+			and str(pvp_eq_restored.get("cue_id", "")) == "carbon_ld"
+			and str(pvp_eq_restored.get("tip_id", "")) == "tip_hard"
+		)
+		_pending_root.apply_equipment_selection(
+			EquipmentCatalog.DEFAULT_TABLE_ID,
+			EquipmentCatalog.DEFAULT_CUE_ID,
+			EquipmentCatalog.DEFAULT_TIP_ID,
+			false
+		)
+
+		_assert_true(
+			eq_lan_snap_ok and eq_bad_host_rejected and eq_init_ack and eq_tbl_reset_ok and eq_reack_ok and eq_started and eq_cue_norm_ok and pvp_eq_lock_ok and pvp_eq_restore_ok,
+			"29c LAN v2 equipment enforcement & restore (snap=%s, bad_h=%s, init=%s, rst=%s, reack=%s, start=%s, norm=%s, lock=%s, rest=%s)" % [
+				str(eq_lan_snap_ok), str(eq_bad_host_rejected), str(eq_init_ack), str(eq_tbl_reset_ok),
+				str(eq_reack_ok), str(eq_started), str(eq_cue_norm_ok), str(pvp_eq_lock_ok), str(pvp_eq_restore_ok)
+			]
+		)
+
+		_pending_root.progress_store = v13_orig_store
+		v13_iso_store.clear_all(true)
+
 		# Clean up isolated test settings file.
 		if _test_gset != null:
 			_test_gset.delete_file()
@@ -4382,3 +5382,35 @@ func _count_disallowed_emojis(src: String) -> int:
 		if cp >= 0x1F000 or (cp >= 0x2600 and cp <= 0x27BF and cp != 0x2605 and cp != 0x2606 and cp != 0x2713):
 			count += 1
 	return count
+
+
+func _raw_tcp_hello_rejected(host: LanSession, port: int, hello_payload: Dictionary) -> bool:
+	var cli := StreamPeerTCP.new()
+	if cli.connect_to_host("127.0.0.1", port) != OK:
+		return false
+	var sent := false
+	var rejected := false
+	var buf := PackedByteArray()
+	for _i in range(50):
+		host.poll(0.02)
+		cli.poll()
+		if cli.get_status() == StreamPeerTCP.STATUS_CONNECTED:
+			if not sent:
+				sent = true
+				cli.put_data(LanProtocol.encode_message("hello", hello_payload))
+			var avail := cli.get_available_bytes()
+			if avail > 0:
+				var d := cli.get_data(avail)
+				if int(d[0]) == OK:
+					buf.append_array(d[1] as PackedByteArray)
+					var ext := LanProtocol.extract_frames(buf)
+					buf = ext["remaining"]
+					for fr in (ext["frames"] as Array):
+						if str((fr as Dictionary).get("t", "")) == "reject":
+							rejected = true
+							break
+		if rejected:
+			break
+		OS.delay_msec(10)
+	cli.disconnect_from_host()
+	return rejected and host.state == LanSession.State.HOSTING_WAITING

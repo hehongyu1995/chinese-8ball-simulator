@@ -107,6 +107,10 @@ struct PhysicsConfig {
     double eps_spin = 1e-3;
     double max_tip_offset = 0.80;
     double pocket_rest_y = -0.08;
+
+    // Cue shaft taper radii (matches cue_visual.gd defaults: 12.6 mm tip, 32.4 mm butt).
+    double cue_tip_radius = 0.0063;
+    double cue_butt_radius = 0.0162;
 };
 
 struct BallState {

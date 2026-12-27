@@ -65,10 +65,15 @@ var _difficulty: String = "medium"
 var _profile: Dictionary = {}
 
 var _geom: Dictionary = {}
+var _physics_cfg: Dictionary = {}
 var _ball_r: float = 0.028575
+var _ball_mass: float = 0.17
 var _hx: float = 1.270
 var _hz: float = 0.635
+var _corner_opening: float = 0.085
 var _pockets: Array[Dictionary] = []
+var _think_physics_revision_seq: int = 0
+var _invalidated_by_revision: bool = false
 
 var _my_side: int = MatchMode.Side.AI
 var _my_group: int = MatchMode.Group.OPEN
@@ -83,6 +88,8 @@ var _used_ball_in_hand: bool = false
 var _ball_in_hand_pos: Vector3 = Vector3.ZERO
 
 var _candidates: Array[Dictionary] = []
+var _top_evaluated: Array[Dictionary] = []
+var _refine_enqueued: bool = false
 var _cursor: int = 0
 var _evaluated_count: int = 0
 var _best_score: float = -INF
@@ -114,6 +121,16 @@ func get_result() -> Dictionary:
 	return _result.duplicate(true)
 
 
+func get_think_physics_revision_seq() -> int:
+	return _think_physics_revision_seq
+
+
+func has_physics_revision_changed() -> bool:
+	if _bridge == null:
+		return false
+	return _get_bridge_physics_revision_seq() != _think_physics_revision_seq
+
+
 func begin_think(bridge: SimBridge, state: Dictionary, match_snapshot: Dictionary, difficulty: String) -> void:
 	_bridge = bridge
 	_snapshot = match_snapshot.duplicate(true)
@@ -122,6 +139,9 @@ func begin_think(bridge: SimBridge, state: Dictionary, match_snapshot: Dictionar
 
 	_eval_state = state.duplicate(true)
 	_candidates.clear()
+	_top_evaluated.clear()
+	_refine_enqueued = false
+	_invalidated_by_revision = false
 	_cursor = 0
 	_evaluated_count = 0
 	_best_score = -INF
@@ -130,6 +150,7 @@ func begin_think(bridge: SimBridge, state: Dictionary, match_snapshot: Dictionar
 	_used_ball_in_hand = false
 	_ball_in_hand_pos = Vector3.ZERO
 
+	_load_physics_config()
 	_load_geometry()
 	_parse_match_context()
 
@@ -146,6 +167,24 @@ func step_think(max_sims: int = 4) -> bool:
 	if not _thinking:
 		return true
 
+	# Invalidate and restart cleanly if table/equipment physics changed mid-search.
+	if _bridge != null and _get_bridge_physics_revision_seq() != _think_physics_revision_seq:
+		_invalidated_by_revision = true
+		_candidates.clear()
+		_top_evaluated.clear()
+		_refine_enqueued = false
+		_cursor = 0
+		_evaluated_count = 0
+		_best_score = -INF
+		_best_candidate = {}
+		_load_physics_config()
+		_load_geometry()
+		_generate_candidates()
+		if _candidates.is_empty():
+			_finalize_result()
+			return true
+		return false
+
 	var budget := maxi(1, max_sims)
 	var done_this_step := 0
 	while _cursor < _candidates.size() and done_this_step < budget:
@@ -155,6 +194,11 @@ func step_think(max_sims: int = 4) -> bool:
 		_evaluate_candidate(cand)
 
 	if _cursor >= _candidates.size():
+		if not _refine_enqueued:
+			_refine_enqueued = true
+			_enqueue_top_refinements()
+			if _cursor < _candidates.size():
+				return false
 		_finalize_result()
 		return true
 	return false
@@ -171,10 +215,44 @@ func solve_immediately(bridge: SimBridge, state: Dictionary, match_snapshot: Dic
 # Geometry & match context setup
 # ---------------------------------------------------------------------------
 
+func _get_bridge_physics_revision_seq() -> int:
+	if _bridge == null:
+		return 0
+	if _bridge.has_method("get_physics_revision_seq"):
+		return int(_bridge.call("get_physics_revision_seq"))
+	var prop_val: Variant = _bridge.get("physics_revision_seq")
+	if typeof(prop_val) == TYPE_INT or typeof(prop_val) == TYPE_FLOAT:
+		return int(prop_val)
+	return 0
+
+
+func _load_physics_config() -> void:
+	_physics_cfg = {
+		"k_squirt": 0.065,
+		"max_tip_offset": 0.80,
+		"mu_r": 0.015,
+		"mu_nap": 0.0,
+		"e_tip": 0.72,
+		"cue_mass": 0.54,
+	}
+	_think_physics_revision_seq = _get_bridge_physics_revision_seq()
+	if _bridge == null:
+		return
+	var raw_cfg: Dictionary = {}
+	if _bridge.has_method("get_active_physics_config"):
+		var active_var: Variant = _bridge.call("get_active_physics_config")
+		if active_var is Dictionary and not (active_var as Dictionary).is_empty():
+			raw_cfg = active_var as Dictionary
+	if raw_cfg.is_empty():
+		raw_cfg = _bridge.get_default_config()
+	for k in raw_cfg.keys():
+		_physics_cfg[k] = raw_cfg[k]
+
+
 func _load_geometry() -> void:
 	_pockets.clear()
 	if _bridge != null:
-		_geom = _bridge.get_table_geometry()
+		_geom = _bridge.get_table_geometry().duplicate(true)
 		_ball_r = _bridge.get_ball_radius()
 	else:
 		_geom = {}
@@ -182,23 +260,31 @@ func _load_geometry() -> void:
 
 	_hx = float(_geom.get("length", 2.540)) * 0.5
 	_hz = float(_geom.get("width", 1.270)) * 0.5
+	_ball_mass = float(_geom.get("ball_mass", 0.17))
 
 	var raw_pockets: Array = _geom.get("pockets", [])
 	if raw_pockets.is_empty():
 		var defaults := [
-			{"id": 0, "kind": "corner", "center": [-_hx - 0.030, -_hz - 0.030]},
-			{"id": 1, "kind": "side", "center": [0.0, -_hz - 0.082]},
-			{"id": 2, "kind": "corner", "center": [_hx + 0.030, -_hz - 0.030]},
-			{"id": 3, "kind": "corner", "center": [-_hx - 0.030, _hz + 0.030]},
-			{"id": 4, "kind": "side", "center": [0.0, _hz + 0.082]},
-			{"id": 5, "kind": "corner", "center": [_hx + 0.030, _hz + 0.030]},
+			{"id": 0, "kind": "corner", "center": [-_hx - 0.030, -_hz - 0.030], "opening": 0.085},
+			{"id": 1, "kind": "side", "center": [0.0, -_hz - 0.082], "opening": 0.087},
+			{"id": 2, "kind": "corner", "center": [_hx + 0.030, -_hz - 0.030], "opening": 0.085},
+			{"id": 3, "kind": "corner", "center": [-_hx - 0.030, _hz + 0.030], "opening": 0.085},
+			{"id": 4, "kind": "side", "center": [0.0, _hz + 0.082], "opening": 0.087},
+			{"id": 5, "kind": "corner", "center": [_hx + 0.030, _hz + 0.030], "opening": 0.085},
 		]
 		for p in defaults:
 			_pockets.append(p)
 	else:
 		for p_var in raw_pockets:
 			if p_var is Dictionary:
-				_pockets.append(p_var as Dictionary)
+				_pockets.append((p_var as Dictionary).duplicate(true))
+
+	_corner_opening = float(_geom.get("corner_opening", 0.085))
+	if not _geom.has("corner_opening"):
+		for p in _pockets:
+			if str(p.get("kind", "")) == "corner" and p.has("opening"):
+				_corner_opening = float(p["opening"])
+				break
 
 
 func _parse_match_context() -> void:
@@ -504,7 +590,12 @@ func _build_direct_candidates(cue_pos: Vector2, active_balls: Dictionary) -> Arr
 		var cut_rad := float(opp["cut_rad"])
 		var dist_cg := float(opp["dist_cg"])
 		var dist_op := float(opp["dist_op"])
-		var base_spd := clampf(1.30 + dist_cg * 0.85 + dist_op * 1.15 + cut_rad * 0.85, 1.55, 5.2)
+		var base_spd := _scale_speed_for_cloth(
+			clampf(1.30 + dist_cg * 0.85 + dist_op * 1.15 + cut_rad * 0.85, 1.55, 5.2),
+			aim_yaw,
+			_physics_cfg,
+			_ball_mass
+		)
 
 		var variants: Array[Dictionary] = []
 		if _difficulty == "easy":
@@ -512,24 +603,25 @@ func _build_direct_candidates(cue_pos: Vector2, active_balls: Dictionary) -> Arr
 		elif _difficulty == "medium":
 			variants.append({"spd": base_spd, "tx": 0.0, "ty": 0.0})
 			if idx < 6:
-				variants.append({"spd": clampf(base_spd * 1.12, 1.8, 5.6), "tx": 0.0, "ty": 0.42})
-				variants.append({"spd": clampf(base_spd * 1.15, 1.8, 5.6), "tx": 0.0, "ty": -0.40})
+				variants.append({"spd": clampf(base_spd * 1.12, 1.4, 6.2), "tx": 0.0, "ty": 0.42})
+				variants.append({"spd": clampf(base_spd * 1.15, 1.4, 6.2), "tx": 0.0, "ty": -0.40})
 		else:
 			# Hard: rich speed + follow/draw/side-spin position variants.
 			variants.append({"spd": base_spd, "tx": 0.0, "ty": 0.0})
 			if idx < 7:
-				variants.append({"spd": clampf(base_spd * 0.84, 1.35, 4.6), "tx": 0.0, "ty": 0.0})
-				variants.append({"spd": clampf(base_spd * 1.14, 1.8, 5.8), "tx": 0.0, "ty": 0.52})
-				variants.append({"spd": clampf(base_spd * 1.18, 1.9, 5.9), "tx": 0.0, "ty": -0.50})
+				variants.append({"spd": clampf(base_spd * 0.84, 1.1, 5.2), "tx": 0.0, "ty": 0.0})
+				variants.append({"spd": clampf(base_spd * 1.14, 1.4, 6.4), "tx": 0.0, "ty": 0.52})
+				variants.append({"spd": clampf(base_spd * 1.18, 1.5, 6.5), "tx": 0.0, "ty": -0.50})
 			if idx < 4:
-				variants.append({"spd": clampf(base_spd * 1.06, 1.7, 5.4), "tx": 0.30, "ty": 0.12})
-				variants.append({"spd": clampf(base_spd * 1.06, 1.7, 5.4), "tx": -0.30, "ty": 0.12})
+				variants.append({"spd": clampf(base_spd * 1.06, 1.35, 6.0), "tx": 0.30, "ty": 0.12})
+				variants.append({"spd": clampf(base_spd * 1.06, 1.35, 6.0), "tx": -0.30, "ty": 0.12})
 
 		for v in variants:
 			var tx := float(v["tx"])
 			var ty := float(v["ty"])
-			# Mild squirt compensation when intentional side English is applied.
-			var comp_yaw := wrapf(aim_yaw + tx * 0.018, -PI, PI)
+			# Physics-coherent squirt compensation matching core/src/cue_impact.cpp.
+			var squirt := _estimate_squirt_rad(tx, ty, _physics_cfg)
+			var comp_yaw := wrapf(aim_yaw - squirt, -PI, PI)
 			out.append({
 				"shot": _make_shot_dict(comp_yaw, float(v["spd"]), tx, ty, 3.0),
 				"target_ball_id": tid,
@@ -611,7 +703,12 @@ func _build_bank_candidates(cue_pos: Vector2, active_balls: Dictionary) -> Array
 				if _count_segment_blockers(obj_pos, bounce_pt, active_balls, 0, tid) > 0:
 					continue
 
-				var spd := clampf(2.4 + dist_m * 0.65 + dist_cg * 0.55, 2.6, 4.6)
+				var spd := _scale_speed_for_cloth(
+					clampf(2.4 + dist_m * 0.65 + dist_cg * 0.55, 2.6, 4.6),
+					aim_yaw,
+					_physics_cfg,
+					_ball_mass
+				)
 				var geo_score := 110.0 - cut_rad * 95.0 - dist_m * 24.0 - dist_cg * 20.0
 				out.append({
 					"shot": _make_shot_dict(aim_yaw, spd, 0.0, 0.0, 3.0),
@@ -685,7 +782,12 @@ func _build_combo_candidates(cue_pos: Vector2, active_balls: Dictionary) -> Arra
 				if _count_segment_blockers(pos_b, p_aim, active_balls, id_b, id_a) > 0:
 					continue
 
-				var spd := clampf(2.1 + (dist_cg + dist_ab + dist_bp) * 0.72, 2.3, 4.4)
+				var spd := _scale_speed_for_cloth(
+					clampf(2.1 + (dist_cg + dist_ab + dist_bp) * 0.72, 2.3, 4.4),
+					aim_yaw,
+					_physics_cfg,
+					_ball_mass
+				)
 				var geo_score := 120.0 - (cut_a + cut_b) * 85.0 - (dist_cg + dist_ab + dist_bp) * 22.0
 				out.append({
 					"shot": _make_shot_dict(aim_yaw, spd, 0.0, 0.0, 3.0),
@@ -730,7 +832,12 @@ func _build_safety_and_escape_candidates(cue_pos: Vector2, active_balls: Diction
 			has_direct_hit = true
 			var base_yaw := atan2(obj_pos.y - cue_pos.y, obj_pos.x - cue_pos.x)
 			# Solid center push to drive object ball to a rail (guarantees legal hit + cushion).
-			var push_spd := clampf(1.85 + dist * 0.75, 1.9, 3.6)
+			var push_spd := _scale_speed_for_cloth(
+				clampf(1.85 + dist * 0.75, 1.9, 3.6),
+				base_yaw,
+				_physics_cfg,
+				_ball_mass
+			)
 			out.append({
 				"shot": _make_shot_dict(base_yaw, push_spd, 0.0, 0.0, 3.0),
 				"target_ball_id": tid,
@@ -743,8 +850,15 @@ func _build_safety_and_escape_candidates(cue_pos: Vector2, active_balls: Diction
 				# Thin grazing safety cuts to leave cue ball distant / behind blockers.
 				var edge_angle := clampf(asin(clampf((1.72 * _ball_r) / maxf(dist, 0.08), 0.0, 0.92)), 0.04, 0.42)
 				for sgn in [-1.0, 1.0]:
+					var graze_yaw := wrapf(base_yaw + float(sgn) * edge_angle, -PI, PI)
+					var graze_spd := _scale_speed_for_cloth(
+						clampf(1.65 + dist * 0.55, 1.7, 3.1),
+						graze_yaw,
+						_physics_cfg,
+						_ball_mass
+					)
 					out.append({
-						"shot": _make_shot_dict(wrapf(base_yaw + float(sgn) * edge_angle, -PI, PI), clampf(1.65 + dist * 0.55, 1.7, 3.1), 0.0, -0.15, 3.0),
+						"shot": _make_shot_dict(graze_yaw, graze_spd, 0.0, -0.15, 3.0),
 						"target_ball_id": tid,
 						"target_pocket_index": -1,
 						"shot_kind": "safety",
@@ -790,7 +904,12 @@ func _build_safety_and_escape_candidates(cue_pos: Vector2, active_balls: Diction
 				if _count_segment_blockers(bounce_pt, obj_pos, active_balls, 0, tid) > 0:
 					continue
 				var base_kick_yaw := atan2(dir_m.y, dir_m.x)
-				var kick_spd := clampf(2.5 + dist_m * 0.72, 2.7, 4.6)
+				var kick_spd := _scale_speed_for_cloth(
+					clampf(2.5 + dist_m * 0.72, 2.7, 4.6),
+					base_kick_yaw,
+					_physics_cfg,
+					_ball_mass
+				)
 				for dyaw in angle_fans:
 					out.append({
 						"shot": _make_shot_dict(wrapf(base_kick_yaw + dyaw, -PI, PI), kick_spd, 0.0, 0.0, 3.0),
@@ -858,6 +977,49 @@ func _evaluate_candidate(cand: Dictionary) -> void:
 	if score > _best_score:
 		_best_score = score
 		_best_candidate = cand
+
+	_record_top_candidate(cand)
+
+
+func _record_top_candidate(cand: Dictionary) -> void:
+	if _is_break or bool(cand.get("is_refinement", false)):
+		return
+	var kind := str(cand.get("shot_kind", ""))
+	if kind != "direct" and kind != "bank" and kind != "combo":
+		return
+	if not bool(cand.get("is_legal", false)):
+		return
+	_top_evaluated.append(cand)
+	_top_evaluated.sort_custom(func(a: Dictionary, b: Dictionary) -> bool:
+		return float(a.get("score", -INF)) > float(b.get("score", -INF))
+	)
+	if _top_evaluated.size() > 2:
+		_top_evaluated.resize(2)
+
+
+func _enqueue_top_refinements() -> void:
+	if _is_break or _top_evaluated.is_empty():
+		return
+	var is_tight_pocket := _corner_opening <= 0.083
+	for i in range(mini(_top_evaluated.size(), 2)):
+		var cand: Dictionary = _top_evaluated[i]
+		var shot: Dictionary = cand.get("shot", {})
+		if shot.is_empty():
+			continue
+		var tx := float(shot.get("tip_x", 0.0))
+		var ty := float(shot.get("tip_y", 0.0))
+		var tip_mag := sqrt(tx * tx + ty * ty)
+		var is_large_tip := tip_mag >= 0.25 or absf(tx) >= 0.20
+		if not is_tight_pocket and not is_large_tip:
+			continue
+		var base_yaw := float(shot.get("aim_yaw", 0.0))
+		var spd := float(shot.get("cue_speed_mps", shot.get("speed", 2.5)))
+		var elev := float(shot.get("elevation_deg", 3.0))
+		for dyaw in [-0.005, 0.005]:
+			var refined := cand.duplicate(true)
+			refined["shot"] = _make_shot_dict(wrapf(base_yaw + float(dyaw), -PI, PI), spd, tx, ty, elev)
+			refined["is_refinement"] = true
+			_candidates.append(refined)
 
 
 func _score_simulation(cand: Dictionary, summary: Dictionary, final_state: Dictionary, analysis: Dictionary) -> Dictionary:
@@ -1230,6 +1392,8 @@ func _finalize_result() -> void:
 		"plan_summary": _build_plan_summary(shot_kind, target_ball_id, target_pocket_idx),
 		"expected_pot": expected_pot,
 		"evaluated_count": _evaluated_count,
+		"physics_revision_seq": _think_physics_revision_seq,
+		"invalidated_by_revision": _invalidated_by_revision,
 	}
 
 
@@ -1260,9 +1424,10 @@ func _apply_execution_noise(ideal: Dictionary, cut_angle: float, shot_kind: Stri
 	var out_spd := clampf(ideal_spd * spd_mult, 0.7, 9.8)
 	var out_tx := ideal_tx + _rand_gaussian() * tip_sigma * noise_scale
 	var out_ty := ideal_ty + _rand_gaussian() * tip_sigma * noise_scale
+	var max_tip := clampf(float(_physics_cfg.get("max_tip_offset", 0.80)) - 0.02, 0.50, 0.82)
 	var tip_mag := sqrt(out_tx * out_tx + out_ty * out_ty)
-	if tip_mag > 0.78:
-		var s := 0.78 / tip_mag
+	if tip_mag > max_tip:
+		var s := max_tip / tip_mag
 		out_tx *= s
 		out_ty *= s
 
@@ -1270,7 +1435,7 @@ func _apply_execution_noise(ideal: Dictionary, cut_angle: float, shot_kind: Stri
 
 	# For safety/fallback shots that were legally contacting a ball, prevent noise from causing a whiff foul.
 	if is_defensive and ideal_was_legal and _bridge != null:
-		var preview := _bridge.preview_shot(_eval_state, out_shot, 1.5)
+		var preview := _bridge.preview_shot(_eval_state, out_shot, 1.5, "ai")
 		var first_id := int(preview.get("first_contact_ball_id", -1))
 		var valid_contact := first_id > 0 and (_table_open and first_id != 8 or _my_target_ids.has(first_id))
 		if not valid_contact:
@@ -1391,6 +1556,42 @@ func _count_segment_blockers(a: Vector2, b: Vector2, active_balls: Dictionary, i
 		if p.distance_squared_to(proj) < clearance_sq:
 			count += 1
 	return count
+
+
+static func _estimate_squirt_rad(tx: float, ty: float, cfg: Dictionary) -> float:
+	var max_offset := maxf(0.0, float(cfg.get("max_tip_offset", 0.80)))
+	var a := tx
+	var b := ty
+	var norm := sqrt(a * a + b * b)
+	if norm > max_offset and norm > 0.0:
+		var scale := max_offset / norm
+		a *= scale
+		b *= scale
+	var c := sqrt(maxf(0.0, 1.0 - a * a - b * b))
+	var k_squirt := float(cfg.get("k_squirt", 0.065))
+	return -atan(k_squirt * a * c)
+
+
+static func _scale_speed_for_cloth(
+	base_speed: float,
+	aim_yaw: float,
+	cfg: Dictionary,
+	ball_mass: float = 0.17
+) -> float:
+	var mu_r := float(cfg.get("mu_r", 0.015))
+	var mu_nap := float(cfg.get("mu_nap", 0.0))
+	var e_tip := float(cfg.get("e_tip", 0.72))
+	var cue_mass := maxf(0.20, float(cfg.get("cue_mass", 0.54)))
+	var m := maxf(0.05, ball_mass)
+
+	var mu_eff := maxf(0.003, mu_r - mu_nap * cos(aim_yaw))
+	var cloth_scale := sqrt(clampf(mu_eff / 0.015, 0.55, 1.65))
+
+	var ref_transfer := (1.0 + 0.72) / (1.0 + m / 0.54)
+	var cur_transfer := (1.0 + e_tip) / (1.0 + m / cue_mass)
+	var impulse_scale := clampf(ref_transfer / maxf(cur_transfer, 0.25), 0.75, 1.35)
+
+	return clampf(base_speed * cloth_scale * impulse_scale, 0.75, 9.6)
 
 
 static func _angle_diff(a: float, b: float) -> float:

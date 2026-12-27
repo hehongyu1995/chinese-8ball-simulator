@@ -4,7 +4,29 @@ extends RefCounted
 ## Wire framing, IPv4 LAN helpers, endpoint parsing, and zero-tofu nickname
 ## sanitization for Chinese 8-Ball LAN PVP multiplayer.
 
-const PROTOCOL_VERSION := 1
+const PROTOCOL_VERSION := 2
+const PHYSICS_REVISION := "c8b-phys-2"
+const RULES_SCHEMA_VERSION := 3
+const SUPPORTED_CAPABILITIES: Array[String] = ["aim_mode_str_v2", "equipment_v1"]
+const VALID_AIM_MODES: Array[String] = ["geometric_pro", "sight_line", "pro_none", "physics_lab"]
+const AIM_MODE_LABELS := {
+	"geometric_pro": "实战短线",
+	"sight_line": "老炮准星",
+	"pro_none": "职业盲打",
+	"physics_lab": "物理透视",
+}
+const DEFAULT_TABLE_MODEL := "xingpai_pro"
+const DEFAULT_CUE_MODEL := "maple_classic"
+const DEFAULT_TIP_MODEL := "tip_medium"
+const VALID_TABLE_MODELS: Array[String] = ["club_casual", "xingpai_pro", "joy_fast", "vintage_nap"]
+const VALID_CUE_MODELS: Array[String] = ["maple_classic", "ash_snooker", "carbon_ld", "heavy_power"]
+const VALID_TIP_MODELS: Array[String] = ["tip_soft", "tip_medium", "tip_hard"]
+const TABLE_MODEL_LABELS := {
+	"club_casual": "街边休闲厅",
+	"xingpai_pro": "星牌标准赛台",
+	"joy_fast": "大师快呢赛台",
+	"vintage_nap": "复古绒呢紧袋馆",
+}
 const DISCOVERY_MAGIC := "C8B_LAN_V1"
 const DEFAULT_DISCOVERY_PORT := 19847
 const DEFAULT_GAME_PORT := 19848
@@ -293,6 +315,29 @@ static func sanitize_nickname(raw: String, fallback: String = "台球手", max_l
 	return cleaned
 
 
+static func validate_network_aim_mode(raw: Variant) -> String:
+	if not (raw is String):
+		return ""
+	var s := raw as String
+	if VALID_AIM_MODES.has(s):
+		return s
+	return ""
+
+
+static func get_aim_mode_label(mode_id: String) -> String:
+	return str(AIM_MODE_LABELS.get(mode_id, ""))
+
+
+static func aim_level_to_mode(level: int) -> String:
+	if level >= 0 and level < VALID_AIM_MODES.size():
+		return VALID_AIM_MODES[level]
+	return ""
+
+
+static func aim_mode_to_level(mode_id: String) -> int:
+	return VALID_AIM_MODES.find(mode_id)
+
+
 static func clamp_aim_assist_level(level: int) -> int:
 	return clampi(level, 0, 3)
 
@@ -300,22 +345,184 @@ static func clamp_aim_assist_level(level: int) -> int:
 static func get_aim_assist_label(level: int) -> String:
 	match clamp_aim_assist_level(level):
 		0:
-			return "简洁实战"
+			return "实战短线"
 		1:
-			return "教学详解"
+			return "老炮准星"
 		2:
-			return "基础瞄准"
+			return "职业盲打"
 		3:
-			return "关闭"
+			return "物理透视"
 		_:
-			return "简洁实战"
+			return "实战短线"
 
 
-static func format_room_rules_short(aim_level: int, allow_top_down: bool) -> String:
-	var clamped := clamp_aim_assist_level(aim_level)
-	var aim_text := "关闭辅助" if clamped == 3 else get_aim_assist_label(clamped)
+static func validate_network_table_model(raw: Variant) -> String:
+	if not (raw is String):
+		return ""
+	var s := raw as String
+	if VALID_TABLE_MODELS.has(s):
+		return s
+	return ""
+
+
+static func validate_network_cue_model(raw: Variant) -> String:
+	if not (raw is String):
+		return ""
+	var s := raw as String
+	if VALID_CUE_MODELS.has(s):
+		return s
+	return ""
+
+
+static func validate_network_tip_model(raw: Variant) -> String:
+	if not (raw is String):
+		return ""
+	var s := raw as String
+	if VALID_TIP_MODELS.has(s):
+		return s
+	return ""
+
+
+static func get_table_model_label(table_id: String) -> String:
+	return str(TABLE_MODEL_LABELS.get(table_id, ""))
+
+
+static func format_room_rules_short(
+	aim_mode_or_level: Variant,
+	allow_top_down: bool,
+	table_model_id: String = "",
+	allow_custom_cue: bool = true
+) -> String:
+	var aim_text := "未知规则"
+	if aim_mode_or_level is String:
+		var valid_mode := validate_network_aim_mode(aim_mode_or_level)
+		if not valid_mode.is_empty():
+			aim_text = get_aim_mode_label(valid_mode)
+	elif typeof(aim_mode_or_level) == TYPE_INT or typeof(aim_mode_or_level) == TYPE_FLOAT:
+		aim_text = get_aim_assist_label(int(aim_mode_or_level))
 	var td_text := "允许俯视" if allow_top_down else "禁俯视"
-	return "%s · %s" % [aim_text, td_text]
+	var parts: Array[String] = []
+	if not table_model_id.is_empty():
+		var valid_table := validate_network_table_model(table_model_id)
+		parts.append(get_table_model_label(valid_table) if not valid_table.is_empty() else "未知球台")
+	parts.append(aim_text)
+	parts.append(td_text)
+	if not allow_custom_cue:
+		parts.append("统一标准杆")
+	return " · ".join(parts)
+
+
+static func normalize_capabilities(raw_caps: Array) -> Array[String]:
+	var seen: Dictionary = {}
+	var out: Array[String] = []
+	for item in raw_caps:
+		if item is String:
+			var s := (item as String).strip_edges()
+			if not s.is_empty() and not seen.has(s):
+				seen[s] = true
+				out.append(s)
+	out.sort()
+	return out
+
+
+static func build_canonical_rules(
+	aim_assist_mode: String,
+	allow_top_down: bool,
+	physics_rev: String = PHYSICS_REVISION,
+	rules_schema: int = RULES_SCHEMA_VERSION,
+	req_caps: Array = SUPPORTED_CAPABILITIES,
+	table_model_id: String = DEFAULT_TABLE_MODEL,
+	allow_custom_cue: bool = true
+) -> Dictionary:
+	return {
+		"physics_revision": physics_rev,
+		"rules_schema_version": rules_schema,
+		"required_capabilities": normalize_capabilities(req_caps),
+		"aim_assist_mode": aim_assist_mode,
+		"allow_top_down": allow_top_down,
+		"table_model_id": table_model_id,
+		"allow_custom_cue": allow_custom_cue,
+	}
+
+
+static func compute_profile_hash(rules: Dictionary) -> String:
+	var phys := str(rules.get("physics_revision", ""))
+	var schema := int(rules.get("rules_schema_version", -1))
+	var raw_caps_var: Variant = rules.get("required_capabilities", [])
+	var caps: Array[String] = []
+	if raw_caps_var is Array:
+		caps = normalize_capabilities(raw_caps_var as Array)
+	var aim_mode := str(rules.get("aim_assist_mode", ""))
+	var allow_td := bool(rules.get("allow_top_down", false))
+	var table_id := str(rules.get("table_model_id", ""))
+	var allow_cue := bool(rules.get("allow_custom_cue", true))
+	var canonical_str := "physics_revision=%s|rules_schema_version=%d|required_capabilities=%s|aim_assist_mode=%s|allow_top_down=%s|table_model_id=%s|allow_custom_cue=%s" % [
+		phys,
+		schema,
+		",".join(caps),
+		aim_mode,
+		"true" if allow_td else "false",
+		table_id,
+		"true" if allow_cue else "false",
+	]
+	return canonical_str.sha256_text().substr(0, 16)
+
+
+static func validate_rules_snapshot(raw: Variant) -> Dictionary:
+	if not (raw is Dictionary):
+		return {"ok": false, "error": "规则快照不是字典结构", "rules": {}, "profile_hash": ""}
+	var d := raw as Dictionary
+
+	var phys_var: Variant = d.get("physics_revision", null)
+	if not (phys_var is String) or str(phys_var) != PHYSICS_REVISION:
+		return {"ok": false, "error": "物理版本不匹配", "rules": {}, "profile_hash": ""}
+
+	if not d.has("rules_schema_version"):
+		return {"ok": false, "error": "缺少规则架构版本", "rules": {}, "profile_hash": ""}
+	var schema_var: Variant = d["rules_schema_version"]
+	if typeof(schema_var) != TYPE_INT and typeof(schema_var) != TYPE_FLOAT:
+		return {"ok": false, "error": "规则架构版本格式无效", "rules": {}, "profile_hash": ""}
+	var schema_f := float(schema_var)
+	var schema_i := int(schema_f)
+	if not is_equal_approx(schema_f, float(schema_i)) or schema_i != RULES_SCHEMA_VERSION:
+		return {"ok": false, "error": "规则架构版本不匹配", "rules": {}, "profile_hash": ""}
+
+	var aim_mode := validate_network_aim_mode(d.get("aim_assist_mode", null))
+	if aim_mode.is_empty():
+		return {"ok": false, "error": "未知的辅助瞄准模式", "rules": {}, "profile_hash": ""}
+
+	if not d.has("allow_top_down") or typeof(d["allow_top_down"]) != TYPE_BOOL:
+		return {"ok": false, "error": "缺少或无效的俯视规则字段", "rules": {}, "profile_hash": ""}
+	var allow_td := bool(d["allow_top_down"])
+
+	var table_id := validate_network_table_model(d.get("table_model_id", null))
+	if table_id.is_empty():
+		return {"ok": false, "error": "未知的球台型号", "rules": {}, "profile_hash": ""}
+
+	if not d.has("allow_custom_cue") or typeof(d["allow_custom_cue"]) != TYPE_BOOL:
+		return {"ok": false, "error": "缺少或无效的球杆规则字段", "rules": {}, "profile_hash": ""}
+	var allow_cue := bool(d["allow_custom_cue"])
+
+	if not d.has("required_capabilities") or not (d["required_capabilities"] is Array):
+		return {"ok": false, "error": "缺少或无效的必需能力列表", "rules": {}, "profile_hash": ""}
+	var raw_caps := d["required_capabilities"] as Array
+	for item in raw_caps:
+		if not (item is String) or not SUPPORTED_CAPABILITIES.has(str(item)):
+			return {"ok": false, "error": "包含不支持的联机能力：%s" % str(item), "rules": {}, "profile_hash": ""}
+	var canonical := build_canonical_rules(aim_mode, allow_td, str(phys_var), schema_i, raw_caps, table_id, allow_cue)
+	var expected_hash := compute_profile_hash(canonical)
+
+	if d.has("profile_hash"):
+		var ph_var: Variant = d["profile_hash"]
+		if not (ph_var is String) or str(ph_var) != expected_hash:
+			return {"ok": false, "error": "规则配置哈希不一致", "rules": {}, "profile_hash": ""}
+
+	return {
+		"ok": true,
+		"error": "",
+		"rules": canonical,
+		"profile_hash": expected_hash,
+	}
 
 
 static func _is_ascii_digits(s: String) -> bool:

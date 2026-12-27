@@ -56,8 +56,83 @@ var _shot_orbit_dist: float = 2.65
 var _shot_up_blend: float = 0.0
 var _menu_orbit_angle: float = -0.58
 
+# Independent temporary low crouch peek camera state (does not alter aim_pitch_deg default).
+var _peek_crouch_active: bool = false
+var _peek_crouch_blend: float = 0.0
+var _peek_crouch_lift_deg: float = 0.0
+var _default_near: float = 0.05
+
+
+func _ready() -> void:
+	_default_near = near
+
+
+func set_peek_crouch(active: bool) -> void:
+	_peek_crouch_active = active
+	if not active:
+		_peek_crouch_lift_deg = 0.0
+
+
+func is_peek_crouch_active() -> bool:
+	return _peek_crouch_active
+
+
+func get_peek_crouch_blend() -> float:
+	return _peek_crouch_blend
+
+
+func update_peek_occlusion(balls: Array, cue_pos: Vector3, aim_yaw: float) -> void:
+	var yaw := aim_yaw + aim_yaw_offset
+	var back_dir := Vector2(-cos(yaw), -sin(yaw))
+	var right_dir := Vector2(-back_dir.y, back_dir.x)
+	var cue_xz := Vector2(cue_pos.x, cue_pos.z)
+	var occluded := false
+
+	for b_var in balls:
+		if not (b_var is Dictionary):
+			continue
+		var b := b_var as Dictionary
+		if int(b.get("id", -1)) == 0:
+			continue
+		if str(b.get("state", "")) == "pocketed" or bool(b.get("pocketed", false)):
+			continue
+		var pos_val: Variant = b.get("pos", null)
+		var ball_xz := Vector2.ZERO
+		if pos_val is Array and (pos_val as Array).size() >= 3:
+			var arr := pos_val as Array
+			ball_xz = Vector2(float(arr[0]), float(arr[2]))
+		elif pos_val is Vector3:
+			var v3 := pos_val as Vector3
+			ball_xz = Vector2(v3.x, v3.z)
+		elif pos_val is Vector2:
+			ball_xz = pos_val as Vector2
+		else:
+			continue
+
+		var rel := ball_xz - cue_xz
+		var dist := rel.length()
+		if dist <= 0.02 or dist >= 0.55:
+			continue
+		var along := rel.dot(back_dir)
+		if along <= 0.02 or along >= 0.55:
+			continue
+		var lateral := absf(rel.dot(right_dir))
+		if lateral < 0.055:
+			occluded = true
+			break
+
+	_peek_crouch_lift_deg = 2.2 if occluded else 0.0
+
+
+func _restore_default_near() -> void:
+	_peek_crouch_blend = 0.0
+	if not is_equal_approx(near, _default_near):
+		near = _default_near
+
 
 func update_menu_orbit(delta: float) -> void:
+	_peek_crouch_active = false
+	_restore_default_near()
 	var dt := clampf(delta, 0.0001, 0.1)
 	_menu_orbit_angle += 0.13 * dt
 	var pitch := deg_to_rad(33.0)
@@ -78,6 +153,8 @@ func update_menu_orbit(delta: float) -> void:
 
 
 func update_sand_table(delta: float, instant: bool = false) -> void:
+	_peek_crouch_active = false
+	_restore_default_near()
 	var dt := clampf(delta, 0.0001, 0.1)
 	# Elevated 3/4 tactical vantage putting the whole 9ft table cleanly above the bottom briefing dock.
 	_target_pos = Vector3(0.0, 2.08, 1.52)
@@ -99,6 +176,10 @@ func set_mode(new_mode: int) -> void:
 		_prev_non_top_mode = mode
 	if mode == Mode.AIM:
 		aim_yaw_offset = 0.0
+	else:
+		_peek_crouch_active = false
+		_peek_crouch_lift_deg = 0.0
+		_restore_default_near()
 	_shot_orbit_active = false
 
 
@@ -159,6 +240,9 @@ func is_shot_active() -> bool:
 
 
 func begin_shot(cue_pos: Vector3, aim_yaw: float, preview_target: Vector3) -> void:
+	_peek_crouch_active = false
+	_peek_crouch_lift_deg = 0.0
+	_restore_default_near()
 	_shot_active = true
 	_shot_elapsed = 0.0
 	_shot_anchor_pos = _current_pos
@@ -303,13 +387,28 @@ func handle_zoom(delta_steps: float) -> void:
 
 func update_camera(cue_pos: Vector3, aim_yaw: float, delta: float, instant: bool = false, cue_elevation_deg: float = 3.0) -> void:
 	var dt := clampf(delta, 0.0001, 0.1)
+	var want_crouch := _peek_crouch_active and mode == Mode.AIM and not _shot_active
+	var target_blend := 1.0 if want_crouch else 0.0
+	if instant:
+		_peek_crouch_blend = target_blend
+	else:
+		_peek_crouch_blend = lerpf(_peek_crouch_blend, target_blend, 1.0 - exp(-12.0 * dt))
+		if absf(_peek_crouch_blend - target_blend) < 0.001:
+			_peek_crouch_blend = target_blend
+
+	var crouch_near := minf(_default_near, 0.025)
+	near = lerpf(_default_near, crouch_near, _peek_crouch_blend)
+
 	if mode == Mode.AIM:
 		var yaw := aim_yaw + aim_yaw_offset
 		var fwd := Vector3(cos(yaw), 0.0, sin(yaw))
-		var eff_pitch_deg := maxf(aim_pitch_deg, clampf(cue_elevation_deg * 0.75, 6.0, 56.0))
+		var crouch_pitch_deg := clampf(10.0 + _peek_crouch_lift_deg, 9.5, 13.5)
+		var base_pitch_deg := lerpf(aim_pitch_deg, crouch_pitch_deg, _peek_crouch_blend)
+		var eff_pitch_deg := maxf(base_pitch_deg, clampf(cue_elevation_deg * 0.75, 6.0, 56.0))
+		var eff_distance := aim_distance * lerpf(1.0, 0.84, _peek_crouch_blend)
 		var pitch := deg_to_rad(eff_pitch_deg)
-		var horiz := cos(pitch) * aim_distance
-		var vert := sin(pitch) * aim_distance + 0.06
+		var horiz := cos(pitch) * eff_distance
+		var vert := sin(pitch) * eff_distance + 0.06
 		_target_pos = cue_pos - fwd * horiz + Vector3(0.0, vert, 0.0)
 		_target_look = cue_pos + fwd * 0.62 + Vector3(0.0, -0.02, 0.0)
 	elif mode == Mode.TOP_DOWN:
@@ -336,6 +435,8 @@ func update_camera(cue_pos: Vector3, aim_yaw: float, delta: float, instant: bool
 
 
 func update_ai_watch(coach_pos: Vector3, cue_pos: Vector3, aim_yaw: float, delta: float, instant: bool = false) -> void:
+	_peek_crouch_active = false
+	_restore_default_near()
 	var dt := clampf(delta, 0.0001, 0.1)
 	if mode == Mode.TOP_DOWN:
 		_target_pos = Vector3(0.0, top_height, 0.001)

@@ -9,6 +9,7 @@ signal tip_reset_requested()
 signal elevation_changed(deg: float)
 signal power_changed(speed_mps: float)
 signal action_requested(action: String)
+signal peek_crouch_changed(active: bool)
 
 
 class StrikePad extends Control:
@@ -261,12 +262,14 @@ var _power_label: Label = null
 var _power_fill_style: StyleBoxFlat = null
 var _ui_scale_btn: Button = null
 var _cloth_theme_btn: Button = null
+var _equipment_btn: Button = null
 var _settings_btn: Button = null
 var _fps_panel: PanelContainer = null
 var _fps_label: Label = null
 var _fps_visible: bool = false
 var _fps_accum_t: float = 0.0
 var _btn_camera: Button = null
+var _btn_peek_crouch: Button = null
 var _btn_assist: Button = null
 var _btn_ball_in_hand: Button = null
 var _btn_undo: Button = null
@@ -295,6 +298,30 @@ var _match_ai_style: StyleBoxFlat = null
 var _match_ai_title_lbl: Label = null
 var _match_ai_balls: MatchBallsRow = null
 var _match_hud_visible: bool = false
+
+# Peek crouch indicator, post-shot causal error diagnosis card, quick pill, and sandbox bar.
+var _peek_crouch_active: bool = false
+var _peek_crouch_btn_held: bool = false
+var _post_shot_pill: PanelContainer = null
+var _post_pill_review_btn: Button = null
+var _post_pill_retry_btn: Button = null
+var _analysis_panel: PanelContainer = null
+var _analysis_headline_lbl: Label = null
+var _analysis_lines_box: VBoxContainer = null
+var _analysis_tip_lbl: Label = null
+var _analysis_retry_btn: Button = null
+var _post_record: Dictionary = {}
+var _post_review_active: bool = false
+var _post_can_retry: bool = false
+
+var _sandbox_panel: PanelContainer = null
+var _sandbox_title_lbl: Label = null
+var _sandbox_lab_btn: Button = null
+var _sandbox_active: bool = false
+var _sandbox_hits: int = 0
+var _sandbox_mastered: bool = false
+var _sandbox_lab_on: bool = false
+
 var _updating_sliders: bool = false
 var _ui_font: Font = null
 var _show_task_card: bool = false
@@ -318,6 +345,9 @@ func _ready() -> void:
 func set_hud_visible(vis: bool) -> void:
 	if _root != null:
 		_root.visible = vis
+	if not vis and _peek_crouch_btn_held:
+		_peek_crouch_btn_held = false
+		peek_crouch_changed.emit(false)
 
 
 func set_mobile_compact(enabled: bool) -> void:
@@ -353,18 +383,10 @@ func set_mobile_compact(enabled: bool) -> void:
 			_task_panel.offset_top = 58 if _fps_visible else 20
 
 	if _banner_panel != null:
-		var b_top := 82 if _match_hud_visible else (16 if enabled else 20)
-		var b_h := 44 if enabled else 48
-		if enabled:
-			_banner_panel.offset_left = -240
-			_banner_panel.offset_right = 240
-			_banner_panel.offset_top = b_top
-			_banner_panel.offset_bottom = b_top + b_h
-		else:
-			_banner_panel.offset_left = -270
-			_banner_panel.offset_right = 270
-			_banner_panel.offset_top = b_top
-			_banner_panel.offset_bottom = b_top + b_h
+		_update_banner_and_sandbox_offsets()
+	_layout_analysis_panel()
+	_refresh_post_shot_ui()
+	_refresh_sandbox_ui()
 
 	if _fps_panel != null:
 		if enabled:
@@ -536,7 +558,7 @@ func update_telemetry(info: Dictionary) -> void:
 	var mode_str := str(info.get("mode", "自由练习"))
 	var cam_str := str(info.get("camera", "瞄准视角 (1)"))
 	var shot_cam_str := str(info.get("shot_camera", "智能跟拍"))
-	var assist_str := str(info.get("assist", "简洁实战"))
+	var assist_str := str(info.get("assist", "实战短线"))
 	var speed_mult := float(info.get("playback_speed", 1.0))
 	var cue_state := _translate_motion_state(str(info.get("cue_state", "stationary")))
 	var shots := int(info.get("shot_count", 0))
@@ -632,6 +654,222 @@ func update_controls_state(
 			_power_label.text = next_pwr
 
 
+func set_peek_crouch_state(active: bool) -> void:
+	_peek_crouch_active = active
+	if _btn_peek_crouch == null:
+		return
+	_btn_peek_crouch.text = "◉ 趴台(F)" if active else "趴台(F)"
+	if active:
+		var st := StyleBoxFlat.new()
+		st.bg_color = Color(0.10, 0.38, 0.48, 0.96)
+		st.border_color = Color(0.32, 0.94, 1.0, 0.95)
+		st.set_border_width_all(2)
+		st.set_corner_radius_all(6)
+		st.content_margin_left = 8
+		st.content_margin_right = 8
+		st.content_margin_top = 3
+		st.content_margin_bottom = 3
+		_btn_peek_crouch.add_theme_stylebox_override("normal", st)
+		_btn_peek_crouch.add_theme_stylebox_override("hover", st)
+		_btn_peek_crouch.add_theme_stylebox_override("pressed", st)
+		_btn_peek_crouch.add_theme_color_override("font_color", Color(0.92, 1.0, 1.0))
+	else:
+		_btn_peek_crouch.remove_theme_stylebox_override("normal")
+		_btn_peek_crouch.remove_theme_stylebox_override("hover")
+		_btn_peek_crouch.remove_theme_stylebox_override("pressed")
+		_btn_peek_crouch.remove_theme_color_override("font_color")
+
+
+func set_post_shot_analysis(record: Dictionary, review_active: bool, can_retry: bool) -> void:
+	_post_record = record.duplicate(true)
+	_post_review_active = review_active
+	_post_can_retry = can_retry
+	_refresh_post_shot_ui()
+
+
+func clear_post_shot_analysis() -> void:
+	_post_record.clear()
+	_post_review_active = false
+	_post_can_retry = false
+	_refresh_post_shot_ui()
+
+
+func set_sandbox_state(active: bool, consecutive_hits: int = 0, mastered: bool = false, physics_lab_on: bool = false) -> void:
+	_sandbox_active = active
+	_sandbox_hits = maxi(0, consecutive_hits)
+	_sandbox_mastered = mastered
+	_sandbox_lab_on = physics_lab_on
+	_refresh_sandbox_ui()
+	_refresh_post_shot_ui()
+	_update_banner_and_sandbox_offsets()
+
+
+func _refresh_post_shot_ui() -> void:
+	var has_record := not _post_record.is_empty()
+	var show_card := has_record and _post_review_active
+
+	if _analysis_panel != null:
+		_analysis_panel.visible = show_card
+		if show_card:
+			_populate_analysis_card()
+
+	if _post_shot_pill != null:
+		var show_pill := (
+			not _mobile_compact
+			and not _sandbox_active
+			and not show_card
+			and (_post_can_retry or has_record)
+		)
+		_post_shot_pill.visible = show_pill
+		if _post_pill_review_btn != null:
+			_post_pill_review_btn.visible = has_record
+		if _post_pill_retry_btn != null:
+			_post_pill_retry_btn.visible = _post_can_retry
+
+
+func _populate_analysis_card() -> void:
+	if _analysis_lines_box == null:
+		return
+	for ch in _analysis_lines_box.get_children():
+		ch.queue_free()
+
+	var headline := str(_post_record.get("headline", _post_record.get("verdict", ""))).strip_edges()
+	if _analysis_headline_lbl != null:
+		_analysis_headline_lbl.visible = not headline.is_empty()
+		_analysis_headline_lbl.text = headline
+
+	var lines: Array[String] = []
+	var raw_lines: Variant = _post_record.get("summary_lines", [])
+	if raw_lines is Array:
+		for item in raw_lines:
+			var s := str(item).strip_edges()
+			if not s.is_empty():
+				lines.append(s)
+				if lines.size() >= 4:
+					break
+
+	if lines.is_empty():
+		for key in ["aim_error_text", "throw_error_text", "execution_error_text"]:
+			var s := str(_post_record.get(key, "")).strip_edges()
+			if not s.is_empty():
+				lines.append(s)
+				if lines.size() >= 4:
+					break
+
+	if lines.is_empty():
+		lines.append("· 已记录本杆三层因果偏差数据")
+
+	for i in range(lines.size()):
+		var col := Color(0.92, 0.97, 1.0)
+		if i == 0:
+			col = Color(0.46, 0.92, 1.0)
+		elif i == 1:
+			col = Color(1.0, 0.86, 0.44)
+		elif i == 2:
+			col = Color(0.96, 0.72, 0.62)
+		var lbl := _make_label(lines[i], 13, col)
+		lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+		_analysis_lines_box.add_child(lbl)
+
+	var tip_txt := str(
+		_post_record.get(
+			"correction_tip",
+			_post_record.get("suggestion", _post_record.get("advice", ""))
+		)
+	).strip_edges()
+	if _analysis_tip_lbl != null:
+		_analysis_tip_lbl.visible = not tip_txt.is_empty()
+		if not tip_txt.is_empty():
+			_analysis_tip_lbl.text = "▶ 纠偏建议：" + tip_txt
+
+	if _analysis_retry_btn != null:
+		_analysis_retry_btn.visible = _post_can_retry
+
+
+func _refresh_sandbox_ui() -> void:
+	if _sandbox_panel == null:
+		return
+	_sandbox_panel.visible = _sandbox_active and not _mobile_compact
+	if _sandbox_title_lbl != null:
+		if _sandbox_mastered:
+			_sandbox_title_lbl.text = "★ 此杆已掌握 · 连成 %d/3" % _sandbox_hits
+			_sandbox_title_lbl.add_theme_color_override("font_color", Color(1.0, 0.86, 0.34))
+		else:
+			_sandbox_title_lbl.text = "◆ 重打练杆沙盒 · 连成 %d/3" % _sandbox_hits
+			_sandbox_title_lbl.add_theme_color_override("font_color", Color(0.98, 0.88, 0.56))
+	if _sandbox_lab_btn != null:
+		_sandbox_lab_btn.text = "物理透视: 开" if _sandbox_lab_on else "物理透视: 关"
+		if _sandbox_lab_on:
+			var st := StyleBoxFlat.new()
+			st.bg_color = Color(0.10, 0.40, 0.54, 0.96)
+			st.border_color = Color(0.34, 0.92, 1.0, 0.92)
+			st.set_border_width_all(1)
+			st.set_corner_radius_all(6)
+			st.content_margin_left = 10
+			st.content_margin_right = 10
+			st.content_margin_top = 4
+			st.content_margin_bottom = 4
+			_sandbox_lab_btn.add_theme_stylebox_override("normal", st)
+			_sandbox_lab_btn.add_theme_stylebox_override("hover", st)
+			_sandbox_lab_btn.add_theme_stylebox_override("pressed", st)
+			_sandbox_lab_btn.add_theme_color_override("font_color", Color(0.92, 1.0, 1.0))
+		else:
+			_sandbox_lab_btn.remove_theme_stylebox_override("normal")
+			_sandbox_lab_btn.remove_theme_stylebox_override("hover")
+			_sandbox_lab_btn.remove_theme_stylebox_override("pressed")
+			_sandbox_lab_btn.remove_theme_color_override("font_color")
+
+
+func _update_banner_and_sandbox_offsets() -> void:
+	var desktop_sandbox := _sandbox_active and not _mobile_compact
+	if _sandbox_panel != null:
+		var s_top := 80 if _match_hud_visible else 14
+		_sandbox_panel.offset_top = s_top
+		_sandbox_panel.offset_bottom = s_top + 46
+	if _banner_panel != null:
+		var b_top := 16 if _mobile_compact else 20
+		if _match_hud_visible:
+			b_top = 134 if desktop_sandbox else 82
+		elif desktop_sandbox:
+			b_top = 68
+		var b_h := 44 if _mobile_compact else 48
+		if _mobile_compact:
+			_banner_panel.offset_left = -240
+			_banner_panel.offset_right = 240
+		else:
+			_banner_panel.offset_left = -270
+			_banner_panel.offset_right = 270
+		_banner_panel.offset_top = b_top
+		_banner_panel.offset_bottom = b_top + b_h
+
+
+func _layout_analysis_panel() -> void:
+	if _analysis_panel == null:
+		return
+	if _mobile_compact:
+		_analysis_panel.anchor_left = 0.0
+		_analysis_panel.anchor_right = 0.0
+		_analysis_panel.anchor_top = 0.0
+		_analysis_panel.anchor_bottom = 0.0
+		_analysis_panel.grow_horizontal = Control.GROW_DIRECTION_END
+		_analysis_panel.grow_vertical = Control.GROW_DIRECTION_END
+		_analysis_panel.offset_left = 110
+		_analysis_panel.offset_right = 454
+		_analysis_panel.offset_top = 104
+		_analysis_panel.offset_bottom = 104
+	else:
+		_analysis_panel.anchor_left = 1.0
+		_analysis_panel.anchor_right = 1.0
+		_analysis_panel.anchor_top = 1.0
+		_analysis_panel.anchor_bottom = 1.0
+		_analysis_panel.grow_horizontal = Control.GROW_DIRECTION_BEGIN
+		_analysis_panel.grow_vertical = Control.GROW_DIRECTION_BEGIN
+		_analysis_panel.offset_right = -20
+		_analysis_panel.offset_left = -364
+		_analysis_panel.offset_bottom = -364
+		_analysis_panel.offset_top = -364
+
+
 func _build_ui() -> void:
 	_root = Control.new()
 	_root.name = "HudRoot"
@@ -643,9 +881,12 @@ func _build_ui() -> void:
 	_build_top_right_fps_pill()
 	_build_top_right_task_card()
 	_build_match_hud_bar()
+	_build_sandbox_top_bar()
 	_build_top_center_banner()
 	_build_bottom_left_help()
 	_build_bottom_center_power()
+	_build_post_shot_pill()
+	_build_analysis_card()
 	_build_bottom_right_strike_pad()
 
 
@@ -653,11 +894,7 @@ func set_match_hud_visible(vis: bool) -> void:
 	_match_hud_visible = vis
 	if _match_hud_panel != null:
 		_match_hud_panel.visible = vis
-	if _banner_panel != null:
-		var b_top := 82 if vis else (16 if _mobile_compact else 20)
-		var b_h := 44 if _mobile_compact else 48
-		_banner_panel.offset_top = b_top
-		_banner_panel.offset_bottom = b_top + b_h
+	_update_banner_and_sandbox_offsets()
 
 
 func is_match_hud_visible() -> bool:
@@ -1014,9 +1251,9 @@ func _build_bottom_left_help() -> void:
 	_help_panel.anchor_bottom = 1.0
 	_help_panel.grow_vertical = Control.GROW_DIRECTION_BEGIN
 	_help_panel.offset_left = 20
-	_help_panel.offset_right = 336
+	_help_panel.offset_right = 338
 	_help_panel.offset_bottom = -20
-	_help_panel.offset_top = -316
+	_help_panel.offset_top = -340
 	_root.add_child(_help_panel)
 
 	var vbox := VBoxContainer.new()
@@ -1028,16 +1265,157 @@ func _build_bottom_left_help() -> void:
 		"左键拖动(1) / A D : 瞄准 (+Shift微调)\n"
 		+ "左键点拖(2/3) : 指哪打哪直瞄\n"
 		+ "右键拖动 / 滚轮 : 自由视角/缩放\n"
+		+ "F / 中键 : 按住临时趴台观察\n"
 		+ "Tab 瞄准↔俯视 | 1/2/3 视角 | V 镜头\n"
 		+ "按住 Space 后拉松手出杆 (右键/Esc取消)\n"
 		+ "W / S 调预设力度 | Enter 直接出杆\n"
 		+ "按住 E+鼠标 / 盘 / IJKL : 调塞 (C回中)\n"
 		+ "Q / Z 或滑块 : 杆角 (3°~65°, 贴库自动抬杆)\n"
 		+ "R 重打 | T 回放 | [ ] 倍速\n"
-		+ "G 辅助线 | B 摆球 | M 台呢 | N 切歌\n"
-		+ "F1 开球阵 | F2 切球练 | F3 双球 | F10 设置"
+		+ "G 辅助(实战短线/老炮准星/职业盲打/物理透视)\n"
+		+ "B 摆球 | M 台呢 | N 切歌 | F10 设置\n"
+		+ "F1 开球阵 | F2 切球练 | F3 双球"
 	)
 	vbox.add_child(_make_label(help_text, 13, Color(0.78, 0.86, 0.92)))
+
+
+func _build_sandbox_top_bar() -> void:
+	_sandbox_panel = _make_glass_panel(Color(0.068, 0.062, 0.038, 0.92))
+	_sandbox_panel.name = "SandboxTopBar"
+	_sandbox_panel.anchor_left = 0.5
+	_sandbox_panel.anchor_right = 0.5
+	_sandbox_panel.anchor_top = 0.0
+	_sandbox_panel.anchor_bottom = 0.0
+	_sandbox_panel.grow_horizontal = Control.GROW_DIRECTION_BOTH
+	_sandbox_panel.offset_left = -316
+	_sandbox_panel.offset_right = 316
+	_sandbox_panel.offset_top = 14
+	_sandbox_panel.offset_bottom = 60
+	_sandbox_panel.visible = false
+	var st := _sandbox_panel.get_theme_stylebox("panel") as StyleBoxFlat
+	if st != null:
+		st.border_color = Color(0.98, 0.78, 0.28, 0.82)
+		st.set_border_width_all(1)
+		st.set_corner_radius_all(12)
+		st.content_margin_left = 14
+		st.content_margin_right = 12
+		st.content_margin_top = 6
+		st.content_margin_bottom = 6
+	_root.add_child(_sandbox_panel)
+
+	var hbox := HBoxContainer.new()
+	hbox.alignment = BoxContainer.ALIGNMENT_CENTER
+	hbox.add_theme_constant_override("separation", 10)
+	_sandbox_panel.add_child(hbox)
+
+	_sandbox_title_lbl = _make_label("◆ 重打练杆沙盒 · 连成 0/3", 14, Color(0.98, 0.88, 0.56))
+	hbox.add_child(_sandbox_title_lbl)
+
+	var reset_btn := _make_action_button("重摆此杆 (R)", "sandbox_reset_shot")
+	hbox.add_child(reset_btn)
+
+	_sandbox_lab_btn = _make_action_button("物理透视: 关", "sandbox_toggle_physics_lab")
+	hbox.add_child(_sandbox_lab_btn)
+
+	var exit_btn := _make_action_button("返回原局", "exit_retry_sandbox")
+	hbox.add_child(exit_btn)
+
+
+func _build_post_shot_pill() -> void:
+	_post_shot_pill = _make_glass_panel(Color(0.045, 0.075, 0.112, 0.90))
+	_post_shot_pill.name = "PostShotQuickPill"
+	_post_shot_pill.anchor_left = 0.5
+	_post_shot_pill.anchor_right = 0.5
+	_post_shot_pill.anchor_top = 1.0
+	_post_shot_pill.anchor_bottom = 1.0
+	_post_shot_pill.grow_horizontal = Control.GROW_DIRECTION_BOTH
+	_post_shot_pill.grow_vertical = Control.GROW_DIRECTION_BEGIN
+	_post_shot_pill.offset_left = -132
+	_post_shot_pill.offset_right = 132
+	_post_shot_pill.offset_bottom = -164
+	_post_shot_pill.offset_top = -204
+	_post_shot_pill.visible = false
+	var st := _post_shot_pill.get_theme_stylebox("panel") as StyleBoxFlat
+	if st != null:
+		st.border_color = Color(0.32, 0.82, 0.96, 0.66)
+		st.set_corner_radius_all(12)
+		st.content_margin_left = 10
+		st.content_margin_right = 10
+		st.content_margin_top = 5
+		st.content_margin_bottom = 5
+	_root.add_child(_post_shot_pill)
+
+	var hbox := HBoxContainer.new()
+	hbox.alignment = BoxContainer.ALIGNMENT_CENTER
+	hbox.add_theme_constant_override("separation", 8)
+	_post_shot_pill.add_child(hbox)
+
+	_post_pill_review_btn = _make_action_button("◆ 误差复盘", "toggle_error_review")
+	hbox.add_child(_post_pill_review_btn)
+
+	_post_pill_retry_btn = _make_action_button("▶ 重打此杆", "enter_retry_sandbox")
+	hbox.add_child(_post_pill_retry_btn)
+
+
+func _build_analysis_card() -> void:
+	_analysis_panel = _make_glass_panel(Color(0.042, 0.070, 0.106, 0.94))
+	_analysis_panel.name = "ShotAnalysisCard"
+	_analysis_panel.visible = false
+	var st := _analysis_panel.get_theme_stylebox("panel") as StyleBoxFlat
+	if st != null:
+		st.border_color = Color(0.30, 0.84, 0.98, 0.78)
+		st.set_border_width_all(1)
+		st.set_corner_radius_all(12)
+		st.content_margin_left = 14
+		st.content_margin_right = 14
+		st.content_margin_top = 10
+		st.content_margin_bottom = 10
+	_root.add_child(_analysis_panel)
+	_layout_analysis_panel()
+
+	var vbox := VBoxContainer.new()
+	vbox.add_theme_constant_override("separation", 6)
+	_analysis_panel.add_child(vbox)
+
+	var hdr := HBoxContainer.new()
+	hdr.add_theme_constant_override("separation", 8)
+	vbox.add_child(hdr)
+
+	var title_lbl := _make_label("◆ 击球因果复盘", 15, Color(0.42, 0.94, 1.0))
+	title_lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	hdr.add_child(title_lbl)
+
+	var close_x := _make_action_button("×", "toggle_error_review")
+	close_x.custom_minimum_size = Vector2(28, 26)
+	hdr.add_child(close_x)
+
+	_analysis_headline_lbl = _make_label("", 13, Color(1.0, 0.88, 0.44))
+	_analysis_headline_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_analysis_headline_lbl.visible = false
+	vbox.add_child(_analysis_headline_lbl)
+
+	_analysis_lines_box = VBoxContainer.new()
+	_analysis_lines_box.add_theme_constant_override("separation", 4)
+	vbox.add_child(_analysis_lines_box)
+
+	_analysis_tip_lbl = _make_label("", 12, Color(0.46, 0.96, 0.74))
+	_analysis_tip_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_analysis_tip_lbl.visible = false
+	vbox.add_child(_analysis_tip_lbl)
+
+	var sep := HSeparator.new()
+	vbox.add_child(sep)
+
+	var btn_row := HBoxContainer.new()
+	btn_row.alignment = BoxContainer.ALIGNMENT_END
+	btn_row.add_theme_constant_override("separation", 8)
+	vbox.add_child(btn_row)
+
+	var close_btn := _make_action_button("关闭复盘", "toggle_error_review")
+	btn_row.add_child(close_btn)
+
+	_analysis_retry_btn = _make_action_button("▶ 重打此杆", "enter_retry_sandbox")
+	btn_row.add_child(_analysis_retry_btn)
 
 
 func _build_bottom_center_power() -> void:
@@ -1116,12 +1494,30 @@ func _build_bottom_center_power() -> void:
 
 	var btn_row1 := HBoxContainer.new()
 	btn_row1.alignment = BoxContainer.ALIGNMENT_CENTER
-	btn_row1.add_theme_constant_override("separation", 6)
+	btn_row1.add_theme_constant_override("separation", 5)
 	vbox.add_child(btn_row1)
 
 	btn_row1.add_child(_make_action_button("出杆", "shoot"))
 	_btn_camera = _make_action_button("视角(Tab)", "toggle_camera")
 	btn_row1.add_child(_btn_camera)
+	_btn_peek_crouch = Button.new()
+	_btn_peek_crouch.text = "趴台(F)"
+	_btn_peek_crouch.mouse_filter = Control.MOUSE_FILTER_STOP
+	_btn_peek_crouch.focus_mode = Control.FOCUS_NONE
+	_btn_peek_crouch.tooltip_text = "按住临时趴台低机位观察 (F / 鼠标中键)"
+	if _ui_font != null:
+		_btn_peek_crouch.add_theme_font_override("font", _ui_font)
+	_btn_peek_crouch.add_theme_font_size_override("font_size", 13)
+	_btn_peek_crouch.button_down.connect(func() -> void:
+		_peek_crouch_btn_held = true
+		peek_crouch_changed.emit(true)
+	)
+	_btn_peek_crouch.button_up.connect(func() -> void:
+		if _peek_crouch_btn_held:
+			_peek_crouch_btn_held = false
+			peek_crouch_changed.emit(false)
+	)
+	btn_row1.add_child(_btn_peek_crouch)
 	btn_row1.add_child(_make_action_button("镜头(V)", "cycle_shot_cam"))
 	_btn_undo = _make_action_button("重打(R)", "undo")
 	btn_row1.add_child(_btn_undo)
@@ -1143,6 +1539,8 @@ func _build_bottom_center_power() -> void:
 	btn_row2.add_child(_cloth_theme_btn)
 	_ui_scale_btn = _make_action_button("UI 100%", "ui_scale")
 	btn_row2.add_child(_ui_scale_btn)
+	_equipment_btn = _make_action_button("器材", "open_equipment")
+	btn_row2.add_child(_equipment_btn)
 	_settings_btn = _make_action_button("设置(F10)", "open_settings")
 	btn_row2.add_child(_settings_btn)
 

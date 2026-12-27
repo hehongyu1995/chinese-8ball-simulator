@@ -30,8 +30,11 @@ const COL_TURN := Color(0.78, 0.85, 0.94)
 
 var difficulty: String = "medium"
 var is_pvp: bool = false
+var pvp_aim_assist_mode: String = "geometric_pro"
 var pvp_aim_assist_level: int = 0
 var pvp_allow_top_down: bool = true
+var pvp_table_model_id: String = "xingpai_pro"
+var pvp_allow_custom_cue: bool = true
 var host_name: String = "你"
 var guest_name: String = "小妹"
 var local_side: int = Side.PLAYER
@@ -111,6 +114,7 @@ func get_hud_capabilities() -> Dictionary:
 		"show_task_card": false,
 		"allow_aim_assist_cycle": not is_pvp,
 		"allow_top_down": (true if not is_pvp else pvp_allow_top_down),
+		"allow_custom_cue": (true if not is_pvp else pvp_allow_custom_cue),
 		"is_pve_match": not is_pvp,
 		"is_lan_pvp": is_pvp,
 	}
@@ -118,8 +122,11 @@ func get_hud_capabilities() -> Dictionary:
 
 func start_match(diff: String = "medium", starter: int = Side.PLAYER) -> Dictionary:
 	is_pvp = false
+	pvp_aim_assist_mode = "geometric_pro"
 	pvp_aim_assist_level = 0
 	pvp_allow_top_down = true
+	pvp_table_model_id = "xingpai_pro"
+	pvp_allow_custom_cue = true
 	mode_name = "AI 对战"
 	host_name = "你"
 	guest_name = "小妹"
@@ -142,12 +149,17 @@ func start_pvp_match(
 	starter: int = Side.PLAYER,
 	p_local_side: int = Side.PLAYER,
 	initial_state: Dictionary = {},
-	p_aim_assist_level: int = 0,
-	p_allow_top_down: bool = true
+	p_aim_assist_level: Variant = "geometric_pro",
+	p_allow_top_down: bool = true,
+	p_table_model_id: String = "xingpai_pro",
+	p_allow_custom_cue: bool = true
 ) -> Dictionary:
 	is_pvp = true
-	pvp_aim_assist_level = clampi(p_aim_assist_level, 0, 3)
+	pvp_aim_assist_mode = _resolve_pvp_aim_mode(p_aim_assist_level)
+	pvp_aim_assist_level = LanProtocol.aim_mode_to_level(pvp_aim_assist_mode)
 	pvp_allow_top_down = p_allow_top_down
+	pvp_table_model_id = _resolve_pvp_table_model(p_table_model_id)
+	pvp_allow_custom_cue = p_allow_custom_cue
 	mode_name = "局域网对战"
 	var clean_host := p_host_name.strip_edges()
 	var clean_guest := p_guest_name.strip_edges()
@@ -200,8 +212,10 @@ func load_preset(_preset_name: String) -> Dictionary:
 			breaker_side,
 			local_side,
 			{},
-			pvp_aim_assist_level,
-			pvp_allow_top_down
+			pvp_aim_assist_mode,
+			pvp_allow_top_down,
+			pvp_table_model_id,
+			pvp_allow_custom_cue
 		)
 	return start_match(difficulty, breaker_side)
 
@@ -304,8 +318,11 @@ func get_match_snapshot() -> Dictionary:
 		"ai_fouls": ai_fouls,
 		"last_foul_reason": last_foul_reason,
 		"is_pvp": is_pvp,
+		"pvp_aim_assist_mode": pvp_aim_assist_mode,
 		"pvp_aim_assist_level": pvp_aim_assist_level,
 		"pvp_allow_top_down": pvp_allow_top_down,
+		"pvp_table_model_id": pvp_table_model_id,
+		"pvp_allow_custom_cue": pvp_allow_custom_cue,
 		"local_side": local_side,
 		"host_name": host_name,
 		"guest_name": guest_name,
@@ -343,8 +360,11 @@ func export_authoritative_state() -> Dictionary:
 		"last_foul_reason": last_foul_reason,
 		"shot_count": shot_count,
 		"last_scratched": last_scratched,
+		"pvp_aim_assist_mode": pvp_aim_assist_mode,
 		"pvp_aim_assist_level": pvp_aim_assist_level,
 		"pvp_allow_top_down": pvp_allow_top_down,
+		"pvp_table_model_id": pvp_table_model_id,
+		"pvp_allow_custom_cue": pvp_allow_custom_cue,
 	}
 
 
@@ -369,10 +389,18 @@ func import_authoritative_state(auth: Dictionary, state: Dictionary, turn_res: D
 	last_foul_reason = str(auth.get("last_foul_reason", last_foul_reason))
 	shot_count = int(auth.get("shot_count", shot_count))
 	last_scratched = bool(auth.get("last_scratched", last_scratched))
-	if auth.has("pvp_aim_assist_level"):
-		pvp_aim_assist_level = clampi(int(auth.get("pvp_aim_assist_level", pvp_aim_assist_level)), 0, 3)
+	if auth.has("pvp_aim_assist_mode"):
+		pvp_aim_assist_mode = _resolve_pvp_aim_mode(auth["pvp_aim_assist_mode"])
+		pvp_aim_assist_level = LanProtocol.aim_mode_to_level(pvp_aim_assist_mode)
+	elif auth.has("pvp_aim_assist_level"):
+		pvp_aim_assist_mode = _resolve_pvp_aim_mode(auth["pvp_aim_assist_level"])
+		pvp_aim_assist_level = LanProtocol.aim_mode_to_level(pvp_aim_assist_mode)
 	if auth.has("pvp_allow_top_down"):
 		pvp_allow_top_down = bool(auth.get("pvp_allow_top_down", pvp_allow_top_down))
+	if auth.has("pvp_table_model_id"):
+		pvp_table_model_id = _resolve_pvp_table_model(auth["pvp_table_model_id"])
+	if auth.has("pvp_allow_custom_cue"):
+		pvp_allow_custom_cue = bool(auth.get("pvp_allow_custom_cue", pvp_allow_custom_cue))
 
 	if not state.is_empty():
 		current_state = state.duplicate(true)
@@ -834,3 +862,116 @@ func _respot_ball_near(ball_id: int, base_x: float, base_z: float, r: float) -> 
 			balls[i] = b
 			break
 	current_state["balls"] = balls
+
+
+func export_full_snapshot() -> Dictionary:
+	return {
+		"mode_name": mode_name,
+		"difficulty": difficulty,
+		"is_pvp": is_pvp,
+		"pvp_aim_assist_mode": pvp_aim_assist_mode,
+		"pvp_aim_assist_level": pvp_aim_assist_level,
+		"pvp_allow_top_down": pvp_allow_top_down,
+		"pvp_table_model_id": pvp_table_model_id,
+		"pvp_allow_custom_cue": pvp_allow_custom_cue,
+		"host_name": host_name,
+		"guest_name": guest_name,
+		"local_side": local_side,
+		"current_turn": current_turn,
+		"breaker_side": breaker_side,
+		"is_break_shot": is_break_shot,
+		"table_open": table_open,
+		"player_group": player_group,
+		"ai_group": ai_group,
+		"ball_in_hand_required": ball_in_hand_required,
+		"match_over": match_over,
+		"winner_side": winner_side,
+		"win_reason": win_reason,
+		"last_turn_result": last_turn_result.duplicate(true),
+		"turn_index": turn_index,
+		"player_streak": player_streak,
+		"ai_streak": ai_streak,
+		"player_shots": player_shots,
+		"ai_shots": ai_shots,
+		"player_fouls": player_fouls,
+		"ai_fouls": ai_fouls,
+		"last_foul_reason": last_foul_reason,
+		"current_state": current_state.duplicate(true),
+		"potted_ids": potted_ids.duplicate(),
+		"shot_count": shot_count,
+		"last_scratched": last_scratched,
+		"last_summary": last_summary.duplicate(true),
+	}
+
+
+func restore_full_snapshot(snap: Dictionary) -> void:
+	if snap.is_empty():
+		return
+	mode_name = str(snap.get("mode_name", mode_name))
+	difficulty = str(snap.get("difficulty", difficulty))
+	is_pvp = bool(snap.get("is_pvp", is_pvp))
+	if snap.has("pvp_aim_assist_mode"):
+		pvp_aim_assist_mode = _resolve_pvp_aim_mode(snap["pvp_aim_assist_mode"])
+		pvp_aim_assist_level = LanProtocol.aim_mode_to_level(pvp_aim_assist_mode)
+	elif snap.has("pvp_aim_assist_level"):
+		pvp_aim_assist_mode = _resolve_pvp_aim_mode(snap["pvp_aim_assist_level"])
+		pvp_aim_assist_level = LanProtocol.aim_mode_to_level(pvp_aim_assist_mode)
+	pvp_allow_top_down = bool(snap.get("pvp_allow_top_down", pvp_allow_top_down))
+	if snap.has("pvp_table_model_id"):
+		pvp_table_model_id = _resolve_pvp_table_model(snap["pvp_table_model_id"])
+	if snap.has("pvp_allow_custom_cue"):
+		pvp_allow_custom_cue = bool(snap.get("pvp_allow_custom_cue", pvp_allow_custom_cue))
+	host_name = str(snap.get("host_name", host_name))
+	guest_name = str(snap.get("guest_name", guest_name))
+	local_side = int(snap.get("local_side", local_side))
+	current_turn = int(snap.get("current_turn", current_turn))
+	breaker_side = int(snap.get("breaker_side", breaker_side))
+	is_break_shot = bool(snap.get("is_break_shot", is_break_shot))
+	table_open = bool(snap.get("table_open", table_open))
+	player_group = int(snap.get("player_group", player_group))
+	ai_group = int(snap.get("ai_group", ai_group))
+	ball_in_hand_required = bool(snap.get("ball_in_hand_required", ball_in_hand_required))
+	match_over = bool(snap.get("match_over", match_over))
+	winner_side = int(snap.get("winner_side", winner_side))
+	win_reason = str(snap.get("win_reason", win_reason))
+	var ltr_var: Variant = snap.get("last_turn_result", {})
+	last_turn_result = (ltr_var as Dictionary).duplicate(true) if ltr_var is Dictionary else {}
+	turn_index = int(snap.get("turn_index", turn_index))
+	player_streak = int(snap.get("player_streak", player_streak))
+	ai_streak = int(snap.get("ai_streak", ai_streak))
+	player_shots = int(snap.get("player_shots", player_shots))
+	ai_shots = int(snap.get("ai_shots", ai_shots))
+	player_fouls = int(snap.get("player_fouls", player_fouls))
+	ai_fouls = int(snap.get("ai_fouls", ai_fouls))
+	last_foul_reason = str(snap.get("last_foul_reason", last_foul_reason))
+	var cs_var: Variant = snap.get("current_state", {})
+	current_state = (cs_var as Dictionary).duplicate(true) if cs_var is Dictionary else {}
+	potted_ids.clear()
+	var pids_var: Variant = snap.get("potted_ids", [])
+	if pids_var is Array:
+		for pid in (pids_var as Array):
+			potted_ids.append(int(pid))
+	shot_count = int(snap.get("shot_count", shot_count))
+	last_scratched = bool(snap.get("last_scratched", last_scratched))
+	var ls_var: Variant = snap.get("last_summary", {})
+	last_summary = (ls_var as Dictionary).duplicate(true) if ls_var is Dictionary else {}
+
+
+static func _resolve_pvp_aim_mode(raw: Variant) -> String:
+	if raw is String:
+		var v := LanProtocol.validate_network_aim_mode(raw)
+		if not v.is_empty():
+			return v
+	elif typeof(raw) == TYPE_INT or typeof(raw) == TYPE_FLOAT:
+		var v_i := LanProtocol.aim_level_to_mode(int(raw))
+		if not v_i.is_empty():
+			return v_i
+	return "geometric_pro"
+
+
+static func _resolve_pvp_table_model(raw: Variant) -> String:
+	if raw is String:
+		var v := LanProtocol.validate_network_table_model(raw)
+		if not v.is_empty():
+			return v
+	return LanProtocol.DEFAULT_TABLE_MODEL

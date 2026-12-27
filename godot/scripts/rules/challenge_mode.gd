@@ -12,6 +12,8 @@ var guided_mode: bool = false
 var attempt_count: int = 0
 var total_jaw_hits: int = 0
 var last_eval_result: Dictionary = {}
+var mastery_trial: bool = false
+var _master_used_physics_lab: bool = false
 
 
 func _init(store: ProgressStore = null) -> void:
@@ -51,6 +53,7 @@ func start_stage(stage: Dictionary, keep_guided: bool = false) -> Dictionary:
 	last_scratched = false
 	last_summary = {}
 	last_eval_result = {}
+	_master_used_physics_lab = false
 	if not keep_guided:
 		guided_mode = false
 	current_state = {"balls": active_stage.get("balls", []).duplicate(true)}
@@ -64,6 +67,69 @@ func reset_stage(preserve_guided: bool = true) -> Dictionary:
 
 func set_guided_mode(enabled: bool) -> void:
 	guided_mode = enabled
+
+
+func set_mastery_trial(enabled: bool) -> void:
+	mastery_trial = enabled
+	if enabled:
+		_master_used_physics_lab = false
+
+
+func record_master_eligibility(used_physics_lab: bool) -> void:
+	if used_physics_lab:
+		_master_used_physics_lab = true
+
+
+func is_master_eligible() -> bool:
+	return mastery_trial and not _master_used_physics_lab
+
+
+func export_full_snapshot() -> Dictionary:
+	return {
+		"mode_name": mode_name,
+		"active_stage": active_stage.duplicate(true),
+		"step_index": step_index,
+		"shots_taken": shots_taken,
+		"guided_mode": guided_mode,
+		"attempt_count": attempt_count,
+		"total_jaw_hits": total_jaw_hits,
+		"last_eval_result": last_eval_result.duplicate(true),
+		"mastery_trial": mastery_trial,
+		"master_used_physics_lab": _master_used_physics_lab,
+		"current_state": current_state.duplicate(true),
+		"potted_ids": potted_ids.duplicate(),
+		"shot_count": shot_count,
+		"last_scratched": last_scratched,
+		"last_summary": last_summary.duplicate(true),
+	}
+
+
+func restore_full_snapshot(snap: Dictionary) -> void:
+	if snap.is_empty():
+		return
+	mode_name = str(snap.get("mode_name", mode_name))
+	var st_var: Variant = snap.get("active_stage", {})
+	active_stage = (st_var as Dictionary).duplicate(true) if st_var is Dictionary else {}
+	step_index = int(snap.get("step_index", step_index))
+	shots_taken = int(snap.get("shots_taken", shots_taken))
+	guided_mode = bool(snap.get("guided_mode", guided_mode))
+	attempt_count = int(snap.get("attempt_count", attempt_count))
+	total_jaw_hits = int(snap.get("total_jaw_hits", total_jaw_hits))
+	var ler_var: Variant = snap.get("last_eval_result", {})
+	last_eval_result = (ler_var as Dictionary).duplicate(true) if ler_var is Dictionary else {}
+	mastery_trial = bool(snap.get("mastery_trial", mastery_trial))
+	_master_used_physics_lab = bool(snap.get("master_used_physics_lab", _master_used_physics_lab))
+	var cs_var: Variant = snap.get("current_state", {})
+	current_state = (cs_var as Dictionary).duplicate(true) if cs_var is Dictionary else {}
+	potted_ids.clear()
+	var pids_var: Variant = snap.get("potted_ids", [])
+	if pids_var is Array:
+		for pid in (pids_var as Array):
+			potted_ids.append(int(pid))
+	shot_count = int(snap.get("shot_count", shot_count))
+	last_scratched = bool(snap.get("last_scratched", last_scratched))
+	var ls_var: Variant = snap.get("last_summary", {})
+	last_summary = (ls_var as Dictionary).duplicate(true) if ls_var is Dictionary else {}
 
 
 func get_active_target_ball_id() -> int:
@@ -193,6 +259,10 @@ func get_task_card_info() -> Dictionary:
 		"coach_tip": str(active_stage.get("coach_recipe", "")),
 		"guided_mode": guided_mode,
 		"best_stars": get_best_stars(),
+		"mastery_trial": mastery_trial,
+		"master_cleared": (progress_store != null and progress_store.is_stage_master_cleared(str(active_stage.get("id", "")))),
+		"master_eligible": is_master_eligible(),
+		"recipe_collapsed_default": mastery_trial,
 	}
 
 
@@ -344,6 +414,7 @@ func evaluate_player_shot(summary: Dictionary, final_state: Dictionary) -> Dicti
 	var passed := target_ok and no_scratch_ok and no_forbid_hit_ok and no_forbid_pot_ok and bank_ok and combo_ok and cush_ok and zone_pass_ok and shots_ok
 
 	var stars := 0
+	var master_awarded := false
 	if passed:
 		stars = 1
 		if zone_enabled:
@@ -360,7 +431,11 @@ func evaluate_player_shot(summary: Dictionary, final_state: Dictionary) -> Dicti
 			stars = 3 if jaw_hits.is_empty() else 2
 
 		if progress_store != null:
-			progress_store.record_stage_stars(str(active_stage.get("id", "")), stars)
+			var sid := str(active_stage.get("id", ""))
+			progress_store.record_stage_stars(sid, stars)
+			if mastery_trial and not _master_used_physics_lab:
+				progress_store.record_stage_master_clear(sid)
+				master_awarded = true
 
 	var feedback := ""
 	if passed:
@@ -371,6 +446,7 @@ func evaluate_player_shot(summary: Dictionary, final_state: Dictionary) -> Dicti
 	var res := {
 		"outcome": "passed" if passed else "failed",
 		"stars": stars,
+		"master_awarded": master_awarded,
 		"checklist": checklist,
 		"coach_feedback": feedback,
 		"cue_dist_to_zone": cue_dist,

@@ -477,6 +477,28 @@ bool parse_ball_state(const JsonValue& v, BallState& out, std::string* err) {
 // ---------------------------------------------------------------------------
 // Serializers
 // ---------------------------------------------------------------------------
+std::string to_json(const TableSpec& spec) {
+    JsonWriter w;
+    w.raw("{");
+    w.key("length"); w.number(spec.length); w.raw(",");
+    w.key("width"); w.number(spec.width); w.raw(",");
+    w.key("ball_radius"); w.number(spec.ball_radius); w.raw(",");
+    w.key("ball_mass"); w.number(spec.ball_mass); w.raw(",");
+    w.key("cushion_height"); w.number(spec.cushion_height); w.raw(",");
+    w.key("corner_opening"); w.number(spec.corner_opening); w.raw(",");
+    w.key("side_opening"); w.number(spec.side_opening); w.raw(",");
+    w.key("corner_jaw_radius"); w.number(spec.corner_jaw_radius); w.raw(",");
+    w.key("side_jaw_radius"); w.number(spec.side_jaw_radius); w.raw(",");
+    w.key("corner_drop_offset"); w.number(spec.corner_drop_offset); w.raw(",");
+    w.key("corner_drop_radius"); w.number(spec.corner_drop_radius); w.raw(",");
+    w.key("side_drop_offset"); w.number(spec.side_drop_offset); w.raw(",");
+    w.key("side_drop_radius"); w.number(spec.side_drop_radius); w.raw(",");
+    w.key("head_spot_x"); w.number(spec.head_spot_x); w.raw(",");
+    w.key("foot_spot_x"); w.number(spec.foot_spot_x);
+    w.raw("}");
+    return w.str();
+}
+
 std::string to_json(const TableGeometry& geom) {
     JsonWriter w;
     w.raw("{");
@@ -568,7 +590,9 @@ std::string to_json(const PhysicsConfig& cfg) {
     w.key("eps_vel"); w.number(cfg.eps_vel); w.raw(",");
     w.key("eps_spin"); w.number(cfg.eps_spin); w.raw(",");
     w.key("max_tip_offset"); w.number(cfg.max_tip_offset); w.raw(",");
-    w.key("pocket_rest_y"); w.number(cfg.pocket_rest_y);
+    w.key("pocket_rest_y"); w.number(cfg.pocket_rest_y); w.raw(",");
+    w.key("cue_tip_radius"); w.number(cfg.cue_tip_radius); w.raw(",");
+    w.key("cue_butt_radius"); w.number(cfg.cue_butt_radius);
     w.raw("}");
     return w.str();
 }
@@ -682,6 +706,81 @@ std::string to_json(const CueClearanceResult& res) {
 // ---------------------------------------------------------------------------
 // Deserializers
 // ---------------------------------------------------------------------------
+bool from_json(std::string_view json, TableSpec& out, std::string* err_out) {
+    JsonValue root;
+    JsonParser parser(json);
+    if (!parser.parse(root, err_out)) return false;
+    if (!root.is_object()) {
+        if (err_out) *err_out = "TableSpec must be a JSON object";
+        return false;
+    }
+
+    TableSpec spec = out;
+    if (!read_opt_double(root, "length", spec.length, err_out) ||
+        !read_opt_double(root, "width", spec.width, err_out) ||
+        !read_opt_double(root, "ball_radius", spec.ball_radius, err_out) ||
+        !read_opt_double(root, "ball_mass", spec.ball_mass, err_out) ||
+        !read_opt_double(root, "cushion_height", spec.cushion_height, err_out) ||
+        !read_opt_double(root, "corner_opening", spec.corner_opening, err_out) ||
+        !read_opt_double(root, "side_opening", spec.side_opening, err_out) ||
+        !read_opt_double(root, "corner_jaw_radius", spec.corner_jaw_radius, err_out) ||
+        !read_opt_double(root, "side_jaw_radius", spec.side_jaw_radius, err_out) ||
+        !read_opt_double(root, "corner_drop_offset", spec.corner_drop_offset, err_out) ||
+        !read_opt_double(root, "corner_drop_radius", spec.corner_drop_radius, err_out) ||
+        !read_opt_double(root, "side_drop_offset", spec.side_drop_offset, err_out) ||
+        !read_opt_double(root, "side_drop_radius", spec.side_drop_radius, err_out) ||
+        !read_opt_double(root, "head_spot_x", spec.head_spot_x, err_out) ||
+        !read_opt_double(root, "foot_spot_x", spec.foot_spot_x, err_out)) {
+        return false;
+    }
+
+    auto check_range = [&](const char* name, double v, double lo, double hi) -> bool {
+        if (!std::isfinite(v) || v < lo || v > hi) {
+            if (err_out) {
+                *err_out = std::string("TableSpec '") + name + "' out of safe range";
+            }
+            return false;
+        }
+        return true;
+    };
+
+    if (!check_range("length", spec.length, 2.20, 2.90) ||
+        !check_range("width", spec.width, 1.10, 1.45) ||
+        !check_range("ball_radius", spec.ball_radius, 0.024, 0.032) ||
+        !check_range("ball_mass", spec.ball_mass, 0.12, 0.25) ||
+        !check_range("cushion_height", spec.cushion_height, 0.025, 0.045) ||
+        !check_range("corner_opening", spec.corner_opening, 0.076, 0.098) ||
+        !check_range("side_opening", spec.side_opening, 0.078, 0.102) ||
+        !check_range("corner_jaw_radius", spec.corner_jaw_radius, 0.036, 0.054) ||
+        !check_range("side_jaw_radius", spec.side_jaw_radius, 0.032, 0.048) ||
+        !check_range("corner_drop_offset", spec.corner_drop_offset, 0.015, 0.050) ||
+        !check_range("corner_drop_radius", spec.corner_drop_radius, 0.042, 0.068) ||
+        !check_range("side_drop_offset", spec.side_drop_offset, 0.060, 0.105) ||
+        !check_range("side_drop_radius", spec.side_drop_radius, 0.040, 0.064)) {
+        return false;
+    }
+
+    const double min_opening = 2.0 * spec.ball_radius + 0.012;
+    if (!(spec.corner_opening > min_opening)) {
+        if (err_out) *err_out = "TableSpec corner_opening must exceed 2*ball_radius + 0.012";
+        return false;
+    }
+    if (!(spec.side_opening > min_opening)) {
+        if (err_out) *err_out = "TableSpec side_opening must exceed 2*ball_radius + 0.012";
+        return false;
+    }
+
+    const double max_spot_x = spec.half_length() - spec.ball_radius;
+    if (!std::isfinite(spec.head_spot_x) || std::abs(spec.head_spot_x) >= max_spot_x ||
+        !std::isfinite(spec.foot_spot_x) || std::abs(spec.foot_spot_x) >= max_spot_x) {
+        if (err_out) *err_out = "TableSpec head_spot_x/foot_spot_x must lie inside playing length";
+        return false;
+    }
+
+    out = spec;
+    return true;
+}
+
 bool from_json(std::string_view json, PhysicsConfig& out, std::string* err_out) {
     JsonValue root;
     JsonParser parser(json);
@@ -710,11 +809,21 @@ bool from_json(std::string_view json, PhysicsConfig& out, std::string* err_out) 
         !read_opt_double(root, "eps_vel", cfg.eps_vel, err_out) ||
         !read_opt_double(root, "eps_spin", cfg.eps_spin, err_out) ||
         !read_opt_double(root, "max_tip_offset", cfg.max_tip_offset, err_out) ||
-        !read_opt_double(root, "pocket_rest_y", cfg.pocket_rest_y, err_out)) {
+        !read_opt_double(root, "pocket_rest_y", cfg.pocket_rest_y, err_out) ||
+        !read_opt_double(root, "cue_tip_radius", cfg.cue_tip_radius, err_out) ||
+        !read_opt_double(root, "cue_butt_radius", cfg.cue_butt_radius, err_out)) {
         return false;
     }
     if (cfg.cue_mass <= 0.0 || cfg.dt_sub <= 0.0 || cfg.sample_rate <= 0.0 || cfg.max_time <= 0.0) {
         if (err_out) *err_out = "PhysicsConfig parameters cue_mass, dt_sub, sample_rate, max_time must be > 0";
+        return false;
+    }
+    if (!(cfg.cue_tip_radius > 0.003 && cfg.cue_tip_radius < 0.012)) {
+        if (err_out) *err_out = "PhysicsConfig cue_tip_radius must be in (0.003, 0.012)";
+        return false;
+    }
+    if (!(cfg.cue_butt_radius > 0.010 && cfg.cue_butt_radius < 0.025)) {
+        if (err_out) *err_out = "PhysicsConfig cue_butt_radius must be in (0.010, 0.025)";
         return false;
     }
     out = cfg;

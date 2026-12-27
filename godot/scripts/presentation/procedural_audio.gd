@@ -73,6 +73,9 @@ var _last_jaw_impulse: float = 0.0
 var _master_volume: float = 1.0
 var _sfx_volume: float = 1.0
 var _roll_volume: float = 1.0
+var _cue_pitch_mult: float = 1.0
+var _cushion_pitch_mult: float = 1.0
+var _roll_gain_mult: float = 1.0
 
 
 func _ready() -> void:
@@ -140,6 +143,24 @@ func get_volumes() -> Dictionary:
 	}
 
 
+func set_equipment_audio_profile(table_audio: Dictionary, cue_audio: Dictionary, tip_audio: Dictionary) -> void:
+	var cue_pitch := float(cue_audio.get("cue_pitch", 1.0))
+	var tip_pitch := float(tip_audio.get("cue_pitch", 1.0))
+	var cushion_pitch := float(table_audio.get("cushion_pitch", 1.0))
+	var roll_gain := float(table_audio.get("roll_gain", 1.0))
+	_cue_pitch_mult = clampf(cue_pitch * tip_pitch, 0.85, 1.20)
+	_cushion_pitch_mult = clampf(cushion_pitch, 0.85, 1.18)
+	_roll_gain_mult = clampf(roll_gain, 0.75, 1.25)
+
+
+func get_equipment_audio_profile() -> Dictionary:
+	return {
+		"cue_pitch_mult": _cue_pitch_mult,
+		"cushion_pitch_mult": _cushion_pitch_mult,
+		"roll_gain_mult": _roll_gain_mult,
+	}
+
+
 func _apply_master_bus_volume() -> void:
 	if not _enabled:
 		return
@@ -164,7 +185,7 @@ func get_missing_samples() -> Array[String]:
 func play_cue_strike(speed: float, pos: Vector3 = Vector3.ZERO) -> void:
 	var stream: AudioStreamWAV = _sfx_cue_hard if (speed >= 6.8 and _sfx_cue_hard != null) else _pick_variant("cue", _sfx_cue)
 	var gain := pow(clampf(speed / 10.0, 0.08, 1.0), 0.72)
-	var pitch := 0.97 + randf() * 0.06
+	var pitch := (0.97 + randf() * 0.06) * _cue_pitch_mult
 	_play_3d(stream, pos, gain, pitch)
 
 
@@ -207,7 +228,7 @@ func play_cushion(impulse: float, pos: Vector3 = Vector3.ZERO) -> void:
 
 	var stream := _pick_variant("cushion", _sfx_cushion)
 	var gain := clampf(pow(impulse * 0.95, 0.65), 0.08, 0.92)
-	var pitch := 0.95 + randf() * 0.10
+	var pitch := (0.95 + randf() * 0.10) * _cushion_pitch_mult
 	_play_3d(stream, pos, gain, pitch)
 
 
@@ -533,7 +554,7 @@ func update_rolling(total_speed: float, playback_speed: float = 1.0) -> void:
 		var hi := clampf(log(total_speed) / log(12.0), 0.0, 1.0)
 		target_db = lerpf(-28.0, -17.0, hi)
 
-	target_db += linear_to_db(maxf(0.001, _roll_volume))
+	target_db += linear_to_db(maxf(0.001, _roll_volume * _roll_gain_mult))
 	_roll_db = lerpf(_roll_db, target_db, 0.22)
 	var base_pitch := lerpf(0.85, 1.18, clampf(total_speed / 10.0, 0.0, 1.0))
 	var slowmo_scale := clampf(pow(maxf(0.1, playback_speed), 0.35), 0.45, 1.25)

@@ -21,6 +21,7 @@ signal open_diag_log_requested()
 signal replay_briefing_voice_requested()
 signal open_glossary_requested(term_ids: Array, focus_term_id: String)
 signal open_encyclopedia_requested()
+signal equipment_requested()
 
 var _ui_font: Font = null
 var _root: Control = null
@@ -36,14 +37,19 @@ var _cached_store: ProgressStore = null
 var _current_stage_idx: int = -1
 
 # Dynamic widgets updated on open
+var _main_vbox: VBoxContainer = null
 var _main_cards_row: HBoxContainer = null
 var _main_menu_cards: Array[PanelContainer] = []
+var _equipment_summary_lbl: Label = null
 var _hero_progress_lbl: Label = null
+var _hero_master_lbl: Label = null
 var _hero_pve_stats_lbl: Label = null
 var _hero_pvp_stats_lbl: Label = null
 var _stage_summary_lbl: Label = null
 var _stage_grid: GridContainer = null
 var _tier_buttons: Dictionary = {}
+var _mastery_trial_enabled: bool = false
+var _mastery_trial_btn: Button = null
 
 var _brief_dock: PanelContainer = null
 var _brief_badge_lbl: Label = null
@@ -132,14 +138,41 @@ func is_blocking_input() -> bool:
 	return is_main_menu_visible() or is_stage_select_visible() or is_result_visible() or is_match_result_visible()
 
 
+func is_mastery_trial_enabled() -> bool:
+	return _mastery_trial_enabled
+
+
+func set_mastery_trial_enabled(enabled: bool) -> void:
+	_mastery_trial_enabled = enabled
+	_refresh_mastery_trial_btn()
+
+
+func set_equipment_summary(table_name: String, cue_name: String, tip_name: String) -> void:
+	if _equipment_summary_lbl == null:
+		return
+	var t := table_name.strip_edges()
+	var c := cue_name.strip_edges()
+	var tp := tip_name.strip_edges()
+	if t.is_empty():
+		t = "星牌标准赛台"
+	if c.is_empty():
+		c = "经典硬枫木杆"
+	if tp.is_empty():
+		tp = "中硬皮头"
+	_equipment_summary_lbl.text = "◆ %s · %s · %s" % [t, c, tp]
+
+
 func show_main_menu(progress_summary: Dictionary, pve_stats: Dictionary = {}, pvp_stats: Dictionary = {}) -> void:
 	hide_all()
 	var comp := int(progress_summary.get("completed_count", 0))
 	var tot := int(progress_summary.get("total_stages", 15))
 	var stars := int(progress_summary.get("total_stars", 0))
 	var max_s := int(progress_summary.get("max_stars", 45))
+	var master_cnt := int(progress_summary.get("master_count", 0))
 	if _hero_progress_lbl != null:
 		_hero_progress_lbl.text = "已完成 %d / %d 关   ★ %d / %d" % [comp, tot, stars, max_s]
+	if _hero_master_lbl != null:
+		_hero_master_lbl.text = "★ 大师金章 %d / %d" % [master_cnt, tot]
 	if _hero_pve_stats_lbl != null:
 		var wins := int(pve_stats.get("wins", 0))
 		var losses := int(pve_stats.get("losses", 0))
@@ -164,16 +197,18 @@ func show_stage_select(stages: Array, store: ProgressStore) -> void:
 		_stage_select_view.visible = true
 
 
-func show_sand_table_brief(stage: Dictionary, best_stars: int) -> void:
+func show_sand_table_brief(stage: Dictionary, best_stars: int, mastery_trial: bool = false) -> void:
 	hide_all()
 	_update_responsive_layout()
 	_current_stage_idx = int(stage.get("index", 0))
 	_current_stage_glossary_ids = (stage.get("glossary_ids", []) as Array).duplicate()
 	if _brief_badge_lbl != null:
-		_brief_badge_lbl.text = "%s · %s %s" % [
+		var m_suffix := " · ★ 大师试炼" if mastery_trial else ""
+		_brief_badge_lbl.text = "%s · %s %s%s" % [
 			str(stage.get("tier_label", "")),
 			str(stage.get("id", "")),
 			str(stage.get("title", "")),
+			m_suffix,
 		]
 	if _brief_stars_lbl != null:
 		_brief_stars_lbl.text = _format_stars(best_stars)
@@ -183,7 +218,12 @@ func show_sand_table_brief(stage: Dictionary, best_stars: int) -> void:
 		_brief_story_lbl.visible = not story.is_empty()
 		_brief_story_lbl.text = "目标：" + story
 	if _brief_recipe_lbl != null:
-		_brief_recipe_lbl.text = "打法：" + str(stage.get("coach_recipe", ""))
+		if mastery_trial:
+			_brief_recipe_lbl.text = "打法：大师试炼已折叠处方提示 · 禁用物理透视过关可获大师金章"
+			_brief_recipe_lbl.add_theme_color_override("font_color", Color(1.0, 0.84, 0.34))
+		else:
+			_brief_recipe_lbl.text = "打法：" + str(stage.get("coach_recipe", ""))
+			_brief_recipe_lbl.add_theme_color_override("font_color", Color(0.46, 0.96, 0.74))
 	if _briefing_view != null:
 		_briefing_view.visible = true
 
@@ -230,10 +270,15 @@ func show_stage_result(stage: Dictionary, eval_res: Dictionary, has_next: bool) 
 	var outcome := str(eval_res.get("outcome", "failed"))
 	var passed := (outcome == "passed")
 	var stars := int(eval_res.get("stars", 0))
+	var master_awarded := bool(eval_res.get("master_awarded", false))
 
 	if _res_title_lbl != null:
-		_res_title_lbl.text = ("挑战成功！· %s %s" % [str(stage.get("id", "")), str(stage.get("title", ""))]) if passed else ("差一点！再试一杆 · %s" % str(stage.get("id", "")))
-		_res_title_lbl.add_theme_color_override("font_color", Color(0.32, 0.96, 0.68) if passed else Color(1.0, 0.72, 0.34))
+		if passed and master_awarded:
+			_res_title_lbl.text = "★ 荣获大师金章！· %s %s" % [str(stage.get("id", "")), str(stage.get("title", ""))]
+			_res_title_lbl.add_theme_color_override("font_color", Color(1.0, 0.86, 0.28))
+		else:
+			_res_title_lbl.text = ("挑战成功！· %s %s" % [str(stage.get("id", "")), str(stage.get("title", ""))]) if passed else ("差一点！再试一杆 · %s" % str(stage.get("id", "")))
+			_res_title_lbl.add_theme_color_override("font_color", Color(0.32, 0.96, 0.68) if passed else Color(1.0, 0.72, 0.34))
 	if _res_stars_lbl != null:
 		_res_stars_lbl.text = _format_stars(stars) if passed else "☆☆☆"
 		_res_stars_lbl.add_theme_color_override("font_color", Color(1.0, 0.84, 0.24) if passed else Color(0.45, 0.50, 0.56))
@@ -483,6 +528,7 @@ func _build_main_menu() -> void:
 	_main_menu_view.add_child(center)
 
 	var vbox := VBoxContainer.new()
+	_main_vbox = vbox
 	vbox.alignment = BoxContainer.ALIGNMENT_CENTER
 	vbox.add_theme_constant_override("separation", 20)
 	center.add_child(vbox)
@@ -500,6 +546,22 @@ func _build_main_menu() -> void:
 	var sub := _make_label("高拟真 C++20 物理引擎 · 星牌圆弧袋口 · 15 关进阶课程", 17, Color(0.76, 0.88, 0.94))
 	sub.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	title_box.add_child(sub)
+
+	var eq_center := CenterContainer.new()
+	eq_center.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	title_box.add_child(eq_center)
+	var eq_pill := _make_glass_panel(Color(0.048, 0.095, 0.128, 0.82), Color(0.96, 0.78, 0.30, 0.48), 14, 10)
+	eq_pill.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	var eq_st := eq_pill.get_theme_stylebox("panel") as StyleBoxFlat
+	if eq_st != null:
+		eq_st.content_margin_left = 14
+		eq_st.content_margin_right = 14
+		eq_st.content_margin_top = 4
+		eq_st.content_margin_bottom = 4
+	_equipment_summary_lbl = _make_label("◆ 星牌标准赛台 · 经典硬枫木杆 · 中硬皮头", 13, Color(0.98, 0.90, 0.64))
+	_equipment_summary_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	eq_pill.add_child(_equipment_summary_lbl)
+	eq_center.add_child(eq_pill)
 
 	# Four equal-height dark-glass mode cards (1x4 responsive row).
 	var cards_row := HBoxContainer.new()
@@ -523,6 +585,8 @@ func _build_main_menu() -> void:
 	ch_v.add_child(ch_desc)
 	_hero_progress_lbl = _make_label("已完成 0 / 15 关   ★ 0 / 45", 14, Color(1.0, 0.84, 0.28))
 	ch_v.add_child(_hero_progress_lbl)
+	_hero_master_lbl = _make_label("★ 大师金章 0 / 15", 13, Color(1.0, 0.78, 0.32))
+	ch_v.add_child(_hero_master_lbl)
 	var spacer1 := Control.new()
 	spacer1.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	ch_v.add_child(spacer1)
@@ -623,6 +687,9 @@ func _build_main_menu() -> void:
 	var btn_settings := _make_accent_button("◆ 图形与系统设置 (F10)", Color(0.11, 0.17, 0.24), func() -> void: open_settings_requested.emit())
 	btn_settings.custom_minimum_size = Vector2(246, 40)
 	util_row.add_child(btn_settings)
+	var btn_equipment := _make_accent_button("◆ 球房器材", Color(0.16, 0.34, 0.28), func() -> void: equipment_requested.emit())
+	btn_equipment.custom_minimum_size = Vector2(148, 40)
+	util_row.add_child(btn_equipment)
 	var btn_glossary_home := _make_accent_button("◆ 台球黑话图鉴", Color(0.12, 0.26, 0.34), func() -> void: open_encyclopedia_requested.emit())
 	btn_glossary_home.custom_minimum_size = Vector2(168, 40)
 	util_row.add_child(btn_glossary_home)
@@ -692,6 +759,18 @@ func _build_stage_select() -> void:
 		_tier_buttons[tkey] = btn
 		tabs.add_child(btn)
 
+	var tabs_sp := Control.new()
+	tabs_sp.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	tabs.add_child(tabs_sp)
+
+	_mastery_trial_btn = _make_std_button("☆ 大师试炼（无物理透视）", func() -> void:
+		_mastery_trial_enabled = not _mastery_trial_enabled
+		_refresh_mastery_trial_btn()
+	)
+	_mastery_trial_btn.custom_minimum_size = Vector2(218, 34)
+	tabs.add_child(_mastery_trial_btn)
+	_refresh_mastery_trial_btn()
+
 	# Compact scrollable 5-column card grid (fits all 15 cards inside 1440×810 cleanly!).
 	var scroll := ScrollContainer.new()
 	scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
@@ -729,12 +808,16 @@ func _rebuild_stage_grid() -> void:
 	var total := _cached_stages.size()
 	if _cached_store != null and _stage_summary_lbl != null:
 		var sm := _cached_store.get_summary(total)
-		_stage_summary_lbl.text = "已完成 %d/%d · ★ %d/%d" % [
+		var m_cnt := _cached_store.get_master_clear_count()
+		_stage_summary_lbl.text = "已完成 %d/%d · ★ %d/%d · ★ 大师金章 %d/%d" % [
 			int(sm["completed_count"]),
 			int(sm["total_stages"]),
 			int(sm["total_stars"]),
 			int(sm["max_stars"]),
+			m_cnt,
+			int(sm["total_stages"]),
 		]
+	_refresh_mastery_trial_btn()
 
 	# Highlight first uncompleted stage as "推荐下一关".
 	var recommended_id := ""
@@ -754,11 +837,39 @@ func _rebuild_stage_grid() -> void:
 		var sid := str(st.get("id", ""))
 		var sidx := int(st.get("index", 0))
 		var stars := _cached_store.get_stage_stars(sid) if _cached_store != null else 0
+		var is_master := _cached_store.is_stage_master_cleared(sid) if _cached_store != null else false
 		var is_rec := (sid == recommended_id)
-		_stage_grid.add_child(_make_stage_card(st, sidx, stars, is_rec))
+		_stage_grid.add_child(_make_stage_card(st, sidx, stars, is_rec, is_master))
 
 
-func _make_stage_card(stage: Dictionary, stage_idx: int, stars: int, is_recommended: bool) -> Button:
+func _refresh_mastery_trial_btn() -> void:
+	if _mastery_trial_btn == null:
+		return
+	var st := StyleBoxFlat.new()
+	if _mastery_trial_enabled:
+		_mastery_trial_btn.text = "★ 大师试炼：开启（无物理透视）"
+		st.bg_color = Color(0.46, 0.32, 0.08, 0.96)
+		st.border_color = Color(1.0, 0.84, 0.28, 0.95)
+		_mastery_trial_btn.add_theme_color_override("font_color", Color(1.0, 0.96, 0.80))
+	else:
+		_mastery_trial_btn.text = "☆ 大师试炼（无物理透视）"
+		st.bg_color = Color(0.09, 0.13, 0.18, 0.88)
+		st.border_color = Color(0.36, 0.48, 0.58, 0.60)
+		_mastery_trial_btn.add_theme_color_override("font_color", Color(0.84, 0.92, 0.98))
+	st.set_border_width_all(1)
+	st.set_corner_radius_all(7)
+	st.content_margin_left = 10
+	st.content_margin_right = 10
+	st.content_margin_top = 4
+	st.content_margin_bottom = 4
+	_mastery_trial_btn.add_theme_stylebox_override("normal", st)
+	var hv := st.duplicate() as StyleBoxFlat
+	hv.bg_color = st.bg_color.lightened(0.10)
+	_mastery_trial_btn.add_theme_stylebox_override("hover", hv)
+	_mastery_trial_btn.add_theme_stylebox_override("pressed", hv)
+
+
+func _make_stage_card(stage: Dictionary, stage_idx: int, stars: int, is_recommended: bool, is_master_cleared: bool = false) -> Button:
 	var tier := str(stage.get("tier", "beginner"))
 	var accent := Color(0.28, 0.86, 0.54)
 	match tier:
@@ -826,7 +937,9 @@ func _make_stage_card(stage: Dictionary, stage_idx: int, stars: int, is_recommen
 	vsp.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	inner.add_child(vsp)
 
-	if is_recommended:
+	if is_master_cleared:
+		inner.add_child(_make_label("★ 大师金章已获", 12, Color(1.0, 0.86, 0.28)))
+	elif is_recommended:
 		var rec := _make_label("★ 推荐下一关", 12, Color(0.32, 0.98, 0.82))
 		inner.add_child(rec)
 	elif tier == "legendary":
@@ -1138,9 +1251,12 @@ func _update_responsive_layout() -> void:
 	var vp := get_viewport()
 	if vp == null:
 		return
-	var vp_w := vp.get_visible_rect().size.x
+	var vp_sz := vp.get_visible_rect().size
+	var vp_w := vp_sz.x
 	if vp_w < 100.0:
 		return
+	if _main_vbox != null:
+		_main_vbox.add_theme_constant_override("separation", 14 if vp_sz.y < 760.0 else 20)
 	if _brief_dock != null:
 		var dock_w := minf(1180.0, vp_w - 84.0)
 		_brief_dock.offset_left = -dock_w * 0.5

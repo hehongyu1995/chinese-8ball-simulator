@@ -29,8 +29,10 @@ signal match_started(payload: Dictionary)
 signal remote_aim_received(aim_data: Dictionary)
 signal bih_committed(payload: Dictionary)
 signal shot_requested(shot_input: Dictionary, turn_index: int)
+signal shot_requested_with_equipment(shot_input: Dictionary, turn_index: int, cue_id: String, tip_id: String)
 signal shot_committed(payload: Dictionary)
 signal rematch_state_changed(local_ready: bool, peer_ready: bool)
+signal rules_sync_state_changed(confirmed: bool, profile_hash: String)
 signal peer_disconnected(reason: String)
 signal rtt_updated(rtt_ms: int)
 signal error_occurred(message: String)
@@ -45,8 +47,23 @@ var peer_name: String = ""
 var room_name: String = ""
 var room_id: String = ""
 var starter_policy: String = "host"
+var aim_assist_mode: String = "geometric_pro"
 var aim_assist_level: int = 0
 var allow_top_down: bool = true
+var table_model_id: String = LanProtocol.DEFAULT_TABLE_MODEL
+var allow_custom_cue: bool = true
+var last_shot_equipment: Dictionary = {
+	"cue_id": LanProtocol.DEFAULT_CUE_MODEL,
+	"tip_id": LanProtocol.DEFAULT_TIP_MODEL,
+}
+var physics_revision: String = LanProtocol.PHYSICS_REVISION
+var rules_schema_version: int = LanProtocol.RULES_SCHEMA_VERSION
+var required_capabilities: Array[String] = ["aim_mode_str_v2", "equipment_v1"]
+var profile_hash: String = ""
+var peer_rules_confirmed: bool = false
+var peer_confirmed_hash: String = ""
+var frame_index: int = 1
+var shot_index: int = 0
 var host_ip: String = ""
 var host_port: int = 0
 var rtt_ms: int = 0
@@ -74,6 +91,10 @@ var _connect_elapsed: float = 0.0
 var _last_rx_sec: float = 0.0
 var _last_ping_sent_sec: float = 0.0
 var _last_aim_sent_sec: float = -10.0
+
+
+func _init() -> void:
+	_recompute_profile_hash()
 
 
 func _process(delta: float) -> void:
@@ -119,17 +140,55 @@ func host_room(
 	preferred_port: int = LanProtocol.DEFAULT_GAME_PORT,
 	enable_discovery: bool = true,
 	discovery_port: int = LanProtocol.DEFAULT_DISCOVERY_PORT,
-	p_aim_assist_level: int = 0,
-	p_allow_top_down: bool = true
+	p_aim_assist_level: Variant = "geometric_pro",
+	p_allow_top_down: bool = true,
+	p_table_model_id: String = LanProtocol.DEFAULT_TABLE_MODEL,
+	p_allow_custom_cue: bool = true
 ) -> Dictionary:
+	var resolved_mode := _resolve_aim_mode_param(p_aim_assist_level)
+	if resolved_mode.is_empty():
+		var bad_mode_msg := "不支持的辅助瞄准模式"
+		error_occurred.emit(bad_mode_msg)
+		return {
+			"ok": false,
+			"ip": "",
+			"port": 0,
+			"error": bad_mode_msg,
+		}
+	var resolved_table := LanProtocol.validate_network_table_model(p_table_model_id)
+	if resolved_table.is_empty():
+		var bad_table_msg := "不支持的球台型号"
+		error_occurred.emit(bad_table_msg)
+		return {
+			"ok": false,
+			"ip": "",
+			"port": 0,
+			"error": bad_table_msg,
+		}
+
 	leave_room(false)
 
 	local_name = LanProtocol.sanitize_nickname(p_host_name, "房主", 12)
 	var default_room := "%s的球房" % local_name
 	room_name = LanProtocol.sanitize_nickname(p_room_name, default_room, 24)
 	starter_policy = _normalize_starter_policy(p_starter_policy)
-	aim_assist_level = LanProtocol.clamp_aim_assist_level(p_aim_assist_level)
+	aim_assist_mode = resolved_mode
+	aim_assist_level = LanProtocol.aim_mode_to_level(aim_assist_mode)
 	allow_top_down = p_allow_top_down
+	table_model_id = resolved_table
+	allow_custom_cue = p_allow_custom_cue
+	last_shot_equipment = {
+		"cue_id": LanProtocol.DEFAULT_CUE_MODEL,
+		"tip_id": LanProtocol.DEFAULT_TIP_MODEL,
+	}
+	physics_revision = LanProtocol.PHYSICS_REVISION
+	rules_schema_version = LanProtocol.RULES_SCHEMA_VERSION
+	required_capabilities = LanProtocol.SUPPORTED_CAPABILITIES.duplicate()
+	_recompute_profile_hash()
+	peer_rules_confirmed = false
+	peer_confirmed_hash = ""
+	frame_index = 1
+	shot_index = 0
 	room_id = "%x_%x" % [Time.get_ticks_usec(), randi()]
 
 	var srv := TCPServer.new()
@@ -161,6 +220,10 @@ func host_room(
 	rtt_ms = 0
 	local_rematch_ready = false
 	peer_rematch_ready = false
+	peer_rules_confirmed = false
+	peer_confirmed_hash = ""
+	frame_index = 1
+	shot_index = 0
 	_peer_handshake_done = false
 	_hello_sent = false
 	_recv_buf.clear()
@@ -211,6 +274,10 @@ func join_room(ip: String, port: int, p_guest_name: String) -> bool:
 	rtt_ms = 0
 	local_rematch_ready = false
 	peer_rematch_ready = false
+	peer_rules_confirmed = false
+	peer_confirmed_hash = ""
+	frame_index = 1
+	shot_index = 0
 	_peer_handshake_done = false
 	_hello_sent = false
 	_recv_buf.clear()
@@ -238,13 +305,32 @@ func leave_room(send_bye: bool = true) -> void:
 	peer_name = ""
 	room_name = ""
 	room_id = ""
+	aim_assist_mode = "geometric_pro"
 	aim_assist_level = 0
 	allow_top_down = true
+	table_model_id = LanProtocol.DEFAULT_TABLE_MODEL
+	allow_custom_cue = true
+	last_shot_equipment = {
+		"cue_id": LanProtocol.DEFAULT_CUE_MODEL,
+		"tip_id": LanProtocol.DEFAULT_TIP_MODEL,
+	}
+	physics_revision = LanProtocol.PHYSICS_REVISION
+	rules_schema_version = LanProtocol.RULES_SCHEMA_VERSION
+	required_capabilities = LanProtocol.SUPPORTED_CAPABILITIES.duplicate()
+	_recompute_profile_hash()
+	peer_rules_confirmed = false
+	peer_confirmed_hash = ""
+	frame_index = 1
+	shot_index = 0
 	host_ip = ""
 	host_port = 0
 	rtt_ms = 0
 	local_rematch_ready = false
 	peer_rematch_ready = false
+	peer_rules_confirmed = false
+	peer_confirmed_hash = ""
+	frame_index = 1
+	shot_index = 0
 	_peer_handshake_done = false
 	_hello_sent = false
 	_connect_elapsed = 0.0
@@ -257,43 +343,75 @@ func leave_room(send_bye: bool = true) -> void:
 # Lobby & Match Messaging
 # ---------------------------------------------------------------------------
 
-func set_lobby_rules(p_starter_policy: String, p_aim_assist_level: int, p_allow_top_down: bool) -> void:
+func set_lobby_rules(
+	p_starter_policy: String,
+	p_aim_assist: Variant,
+	p_allow_top_down: bool,
+	p_table_model_id: String = LanProtocol.DEFAULT_TABLE_MODEL,
+	p_allow_custom_cue: bool = true
+) -> bool:
 	if not is_host():
-		return
+		return false
+	var resolved_mode := _resolve_aim_mode_param(p_aim_assist)
+	if resolved_mode.is_empty():
+		error_occurred.emit("不支持的辅助瞄准模式")
+		return false
+	var resolved_table := LanProtocol.validate_network_table_model(p_table_model_id)
+	if resolved_table.is_empty():
+		error_occurred.emit("不支持的球台型号")
+		return false
 	starter_policy = _normalize_starter_policy(p_starter_policy)
-	aim_assist_level = LanProtocol.clamp_aim_assist_level(p_aim_assist_level)
+	aim_assist_mode = resolved_mode
+	aim_assist_level = LanProtocol.aim_mode_to_level(aim_assist_mode)
 	allow_top_down = p_allow_top_down
+	table_model_id = resolved_table
+	allow_custom_cue = p_allow_custom_cue
+	_recompute_profile_hash()
+	peer_rules_confirmed = false
+	peer_confirmed_hash = ""
+	rules_sync_state_changed.emit(false, profile_hash)
 	if _discovery != null and _discovery.is_advertising():
 		_discovery.update_room_info(_build_beacon_info())
-	var cfg := {
-		"starter_policy": starter_policy,
-		"aim_assist_level": aim_assist_level,
-		"allow_top_down": allow_top_down,
-		"room_name": room_name,
-		"host_name": local_name,
-	}
+	var cfg := _build_lobby_config_payload()
 	if is_connected_to_peer():
 		_send_frame("lobby_config", cfg)
 	lobby_config_updated.emit(cfg)
+	return true
 
 
 func set_lobby_starter_policy(policy: String) -> void:
-	set_lobby_rules(policy, aim_assist_level, allow_top_down)
+	set_lobby_rules(policy, aim_assist_mode, allow_top_down, table_model_id, allow_custom_cue)
 
 
 func send_match_start(starter_side: int, initial_state: Dictionary, match_seq: int = 1) -> bool:
 	if not is_host() or not is_connected_to_peer():
 		return false
+	if not peer_rules_confirmed or peer_confirmed_hash != profile_hash:
+		error_occurred.emit("对手尚未确认当前房间规则，无法开局")
+		return false
 	local_rematch_ready = false
 	peer_rematch_ready = false
+	frame_index = maxi(1, match_seq)
+	shot_index = 0
+	var rules := _build_canonical_rules()
 	var payload := {
 		"starter_side": starter_side,
 		"initial_state": initial_state.duplicate(true),
 		"match_seq": match_seq,
+		"frame_index": frame_index,
+		"shot_index": shot_index,
 		"host_name": local_name,
 		"guest_name": peer_name,
+		"rules": rules,
+		"profile_hash": profile_hash,
+		"physics_revision": physics_revision,
+		"rules_schema_version": rules_schema_version,
+		"required_capabilities": rules["required_capabilities"],
+		"aim_assist_mode": aim_assist_mode,
 		"aim_assist_level": aim_assist_level,
 		"allow_top_down": allow_top_down,
+		"table_model_id": table_model_id,
+		"allow_custom_cue": allow_custom_cue,
 	}
 	if not _send_frame("match_start", payload):
 		return false
@@ -321,12 +439,31 @@ func send_bih_commit(pos: Vector3, updated_state: Dictionary = {}) -> bool:
 	return _send_frame("bih_commit", payload)
 
 
-func send_shot_request(shot_input: Dictionary, turn_index: int) -> bool:
+func send_shot_request(
+	shot_input: Dictionary,
+	turn_index: int,
+	p_cue_id: String = LanProtocol.DEFAULT_CUE_MODEL,
+	p_tip_id: String = LanProtocol.DEFAULT_TIP_MODEL
+) -> bool:
 	if not is_guest() or state != State.IN_MATCH:
 		return false
+	var req_cue := LanProtocol.DEFAULT_CUE_MODEL
+	var req_tip := LanProtocol.DEFAULT_TIP_MODEL
+	if allow_custom_cue:
+		req_cue = LanProtocol.validate_network_cue_model(p_cue_id)
+		req_tip = LanProtocol.validate_network_tip_model(p_tip_id)
+		if req_cue.is_empty() or req_tip.is_empty():
+			error_occurred.emit("出杆请求包含非法球杆或皮头型号")
+			return false
 	return _send_frame("shot_request", {
 		"shot_input": shot_input,
 		"turn_index": turn_index,
+		"cue_id": req_cue,
+		"tip_id": req_tip,
+		"frame_index": frame_index,
+		"shot_index": shot_index,
+		"physics_revision": physics_revision,
+		"profile_hash": profile_hash,
 	})
 
 
@@ -335,10 +472,25 @@ func send_shot_commit(
 	authoritative_final_state: Dictionary,
 	turn_result: Dictionary,
 	match_state: Dictionary,
-	shot_seq: int
+	shot_seq: int,
+	p_cue_id: String = LanProtocol.DEFAULT_CUE_MODEL,
+	p_tip_id: String = LanProtocol.DEFAULT_TIP_MODEL
 ) -> bool:
 	if not is_host() or state != State.IN_MATCH:
 		return false
+	var auth_cue := LanProtocol.DEFAULT_CUE_MODEL
+	var auth_tip := LanProtocol.DEFAULT_TIP_MODEL
+	if allow_custom_cue:
+		auth_cue = LanProtocol.validate_network_cue_model(p_cue_id)
+		auth_tip = LanProtocol.validate_network_tip_model(p_tip_id)
+		if auth_cue.is_empty() or auth_tip.is_empty():
+			error_occurred.emit("权威回执包含非法球杆或皮头型号")
+			return false
+	last_shot_equipment = {
+		"cue_id": auth_cue,
+		"tip_id": auth_tip,
+	}
+	shot_index = maxi(shot_index + 1, shot_seq)
 	var wire_turn_result := _serialize_turn_result(turn_result)
 	return _send_frame("shot_commit", {
 		"shot_input": shot_input,
@@ -346,6 +498,14 @@ func send_shot_commit(
 		"turn_result": wire_turn_result,
 		"match_state": match_state,
 		"shot_seq": shot_seq,
+		"cue_id": auth_cue,
+		"tip_id": auth_tip,
+		"table_model_id": table_model_id,
+		"allow_custom_cue": allow_custom_cue,
+		"frame_index": frame_index,
+		"shot_index": shot_index,
+		"physics_revision": physics_revision,
+		"profile_hash": profile_hash,
 	})
 
 
@@ -451,7 +611,11 @@ func _poll_guest(dt: float) -> void:
 				_last_rx_sec = _clock_sec
 				_send_frame("hello", {
 					"proto": LanProtocol.PROTOCOL_VERSION,
+					"protocol_version": LanProtocol.PROTOCOL_VERSION,
 					"name": local_name,
+					"physics_revision": LanProtocol.PHYSICS_REVISION,
+					"rules_schema_version": LanProtocol.RULES_SCHEMA_VERSION,
+					"supported_capabilities": LanProtocol.SUPPORTED_CAPABILITIES.duplicate(),
 				})
 			_pump_incoming_data()
 			if _peer == null or state != State.CONNECTING:
@@ -542,62 +706,129 @@ func _handle_frame(msg_type: String, p: Dictionary) -> void:
 		"hello":
 			if not is_host() or _peer_handshake_done:
 				return
-			var proto := int(p.get("proto", -1))
+			var proto := int(p.get("proto", p.get("protocol_version", -1)))
 			if proto != LanProtocol.PROTOCOL_VERSION:
 				var rejected := _peer
 				_peer = null
 				_recv_buf.clear()
-				_reject_incoming(rejected, "游戏版本不匹配，请双方更新至最新版本")
+				_reject_incoming(rejected, "版本不兼容，请升级至最新联机协议")
 				return
+			if p.has("protocol_version") and int(p.get("protocol_version", -1)) != LanProtocol.PROTOCOL_VERSION:
+				var rejected_pv := _peer
+				_peer = null
+				_recv_buf.clear()
+				_reject_incoming(rejected_pv, "版本不兼容，请升级至最新联机协议")
+				return
+			var guest_phys := str(p.get("physics_revision", ""))
+			if guest_phys != LanProtocol.PHYSICS_REVISION:
+				var rejected_phys := _peer
+				_peer = null
+				_recv_buf.clear()
+				_reject_incoming(rejected_phys, "物理版本不兼容，请升级至最新版本")
+				return
+			if int(p.get("rules_schema_version", -1)) != LanProtocol.RULES_SCHEMA_VERSION:
+				var rejected_schema := _peer
+				_peer = null
+				_recv_buf.clear()
+				_reject_incoming(rejected_schema, "规则协议版本不兼容，请升级至最新版本")
+				return
+			var guest_caps_var: Variant = p.get("supported_capabilities", null)
+			if not (guest_caps_var is Array):
+				var rejected_cap_type := _peer
+				_peer = null
+				_recv_buf.clear()
+				_reject_incoming(rejected_cap_type, "对方客户端缺少能力声明，请升级至最新版本")
+				return
+			var guest_caps := LanProtocol.normalize_capabilities(guest_caps_var as Array)
+			for req_cap in required_capabilities:
+				if not guest_caps.has(req_cap):
+					var rejected_cap := _peer
+					_peer = null
+					_recv_buf.clear()
+					_reject_incoming(rejected_cap, "对方客户端不支持规则能力：%s" % req_cap)
+					return
+
 			_peer_handshake_done = true
 			peer_name = LanProtocol.sanitize_nickname(str(p.get("name", "")), "对手", 12)
 			local_rematch_ready = false
 			peer_rematch_ready = false
+			peer_rules_confirmed = false
+			peer_confirmed_hash = ""
+			_recompute_profile_hash()
 			_last_rx_sec = _clock_sec
 			_last_ping_sent_sec = _clock_sec
-			_send_frame("welcome", {
+			var host_rules := _build_canonical_rules()
+			_send_frame("hello_ack", {
 				"proto": LanProtocol.PROTOCOL_VERSION,
+				"protocol_version": LanProtocol.PROTOCOL_VERSION,
 				"room_id": room_id,
 				"room_name": room_name,
 				"host_name": local_name,
 				"starter_policy": starter_policy,
+				"rules": host_rules,
+				"profile_hash": profile_hash,
+				"physics_revision": physics_revision,
+				"rules_schema_version": rules_schema_version,
+				"required_capabilities": host_rules["required_capabilities"],
+				"aim_assist_mode": aim_assist_mode,
 				"aim_assist_level": aim_assist_level,
 				"allow_top_down": allow_top_down,
+				"table_model_id": table_model_id,
+				"allow_custom_cue": allow_custom_cue,
 			})
 			_update_beacon("ready", 2)
 			_set_state(State.LOBBY_CONNECTED)
 			peer_joined.emit(peer_name)
+			rules_sync_state_changed.emit(false, profile_hash)
 
-		"welcome":
+		"hello_ack", "welcome":
 			if not is_guest() or state != State.CONNECTING:
 				return
-			var proto := int(p.get("proto", -1))
+			var proto := int(p.get("proto", p.get("protocol_version", -1)))
 			if proto != LanProtocol.PROTOCOL_VERSION:
 				_close_peer()
 				_set_state(State.DISCONNECTED)
-				error_occurred.emit("游戏版本不匹配，请双方更新至最新版本")
+				error_occurred.emit("版本不兼容，请升级至最新联机协议")
 				peer_disconnected.emit("版本不匹配")
 				return
+			var rules_check := _validate_incoming_rules_payload(p)
+			if not bool(rules_check["ok"]):
+				var err_msg := "房间规则校验失败，已拒绝开局：%s" % str(rules_check["error"])
+				_close_peer()
+				_set_state(State.DISCONNECTED)
+				error_occurred.emit(err_msg)
+				peer_disconnected.emit("规则不兼容")
+				return
+			_apply_validated_rules(rules_check["rules"], str(rules_check["profile_hash"]))
 			_peer_handshake_done = true
 			room_id = str(p.get("room_id", ""))
 			room_name = LanProtocol.sanitize_nickname(str(p.get("room_name", "")), "中式八球房", 24)
 			peer_name = LanProtocol.sanitize_nickname(str(p.get("host_name", "")), "房主", 12)
 			starter_policy = _normalize_starter_policy(str(p.get("starter_policy", "host")))
-			aim_assist_level = LanProtocol.clamp_aim_assist_level(int(p.get("aim_assist_level", 0)))
-			allow_top_down = bool(p.get("allow_top_down", true))
 			local_rematch_ready = false
 			peer_rematch_ready = false
+			peer_rules_confirmed = true
+			peer_confirmed_hash = profile_hash
 			_last_rx_sec = _clock_sec
 			_last_ping_sent_sec = _clock_sec
+			_send_frame("rules_ack", {
+				"profile_hash": profile_hash,
+				"physics_revision": physics_revision,
+			})
 			_set_state(State.LOBBY_CONNECTED)
 			peer_joined.emit(peer_name)
-			lobby_config_updated.emit({
-				"starter_policy": starter_policy,
-				"aim_assist_level": aim_assist_level,
-				"allow_top_down": allow_top_down,
-				"room_name": room_name,
-				"host_name": peer_name,
-			})
+			rules_sync_state_changed.emit(true, profile_hash)
+			lobby_config_updated.emit(_build_lobby_config_payload())
+
+		"rules_ack":
+			if not is_host() or not _peer_handshake_done:
+				return
+			var ack_phys := str(p.get("physics_revision", ""))
+			var ack_hash := str(p.get("profile_hash", ""))
+			if ack_phys == physics_revision and ack_hash == profile_hash:
+				peer_rules_confirmed = true
+				peer_confirmed_hash = ack_hash
+				rules_sync_state_changed.emit(true, profile_hash)
 
 		"reject":
 			var reason := str(p.get("reason", "房主拒绝了连接"))
@@ -609,29 +840,49 @@ func _handle_frame(msg_type: String, p: Dictionary) -> void:
 		"lobby_config":
 			if not is_guest() or not is_connected_to_peer():
 				return
+			var cfg_check := _validate_incoming_rules_payload(p)
+			if not bool(cfg_check["ok"]):
+				var cfg_err := "房间规则校验失败，已断开连接：%s" % str(cfg_check["error"])
+				_close_peer()
+				_set_state(State.DISCONNECTED)
+				error_occurred.emit(cfg_err)
+				peer_disconnected.emit("规则不兼容")
+				return
+			_apply_validated_rules(cfg_check["rules"], str(cfg_check["profile_hash"]))
 			if p.has("starter_policy"):
 				starter_policy = _normalize_starter_policy(str(p["starter_policy"]))
-			if p.has("aim_assist_level"):
-				aim_assist_level = LanProtocol.clamp_aim_assist_level(int(p["aim_assist_level"]))
-			if p.has("allow_top_down"):
-				allow_top_down = bool(p["allow_top_down"])
 			if p.has("room_name"):
 				room_name = LanProtocol.sanitize_nickname(str(p["room_name"]), room_name, 24)
-			lobby_config_updated.emit({
-				"starter_policy": starter_policy,
-				"aim_assist_level": aim_assist_level,
-				"allow_top_down": allow_top_down,
-				"room_name": room_name,
-				"host_name": peer_name,
+			peer_rules_confirmed = true
+			peer_confirmed_hash = profile_hash
+			_send_frame("rules_ack", {
+				"profile_hash": profile_hash,
+				"physics_revision": physics_revision,
 			})
+			rules_sync_state_changed.emit(true, profile_hash)
+			lobby_config_updated.emit(_build_lobby_config_payload())
 
 		"match_start":
 			if not is_guest() or not is_connected_to_peer():
 				return
-			if p.has("aim_assist_level"):
-				aim_assist_level = LanProtocol.clamp_aim_assist_level(int(p["aim_assist_level"]))
-			if p.has("allow_top_down"):
-				allow_top_down = bool(p["allow_top_down"])
+			var ms_check := _validate_incoming_rules_payload(p)
+			if not bool(ms_check["ok"]):
+				var ms_err := "开局规则校验失败，已拒绝开局：%s" % str(ms_check["error"])
+				_close_peer()
+				_set_state(State.DISCONNECTED)
+				error_occurred.emit(ms_err)
+				peer_disconnected.emit("规则校验失败")
+				return
+			var ms_hash := str(ms_check["profile_hash"])
+			if not profile_hash.is_empty() and ms_hash != profile_hash:
+				_close_peer()
+				_set_state(State.DISCONNECTED)
+				error_occurred.emit("开局规则哈希与已确认规则不一致，已拒绝开局")
+				peer_disconnected.emit("规则哈希不一致")
+				return
+			_apply_validated_rules(ms_check["rules"], ms_hash)
+			frame_index = maxi(1, int(p.get("frame_index", p.get("match_seq", 1))))
+			shot_index = 0
 			local_rematch_ready = false
 			peer_rematch_ready = false
 			_set_state(State.IN_MATCH)
@@ -652,13 +903,62 @@ func _handle_frame(msg_type: String, p: Dictionary) -> void:
 
 		"shot_request":
 			if is_host() and state == State.IN_MATCH:
+				if str(p.get("physics_revision", "")) != physics_revision or str(p.get("profile_hash", "")) != profile_hash:
+					error_occurred.emit("出杆请求的物理版本或规则哈希不匹配，已拒绝执行")
+					return
 				var si_var: Variant = p.get("shot_input", null)
-				if si_var is Dictionary:
-					shot_requested.emit((si_var as Dictionary).duplicate(true), int(p.get("turn_index", 1)))
+				if not (si_var is Dictionary):
+					return
+				var auth_cue := LanProtocol.DEFAULT_CUE_MODEL
+				var auth_tip := LanProtocol.DEFAULT_TIP_MODEL
+				if allow_custom_cue:
+					auth_cue = LanProtocol.validate_network_cue_model(p.get("cue_id", LanProtocol.DEFAULT_CUE_MODEL))
+					auth_tip = LanProtocol.validate_network_tip_model(p.get("tip_id", LanProtocol.DEFAULT_TIP_MODEL))
+					if auth_cue.is_empty() or auth_tip.is_empty():
+						error_occurred.emit("出杆请求包含非法球杆或皮头型号，已拒绝执行")
+						return
+				else:
+					if p.has("cue_id") and LanProtocol.validate_network_cue_model(p["cue_id"]).is_empty():
+						error_occurred.emit("出杆请求包含非法球杆型号，已拒绝执行")
+						return
+					if p.has("tip_id") and LanProtocol.validate_network_tip_model(p["tip_id"]).is_empty():
+						error_occurred.emit("出杆请求包含非法皮头型号，已拒绝执行")
+						return
+					auth_cue = LanProtocol.DEFAULT_CUE_MODEL
+					auth_tip = LanProtocol.DEFAULT_TIP_MODEL
+				last_shot_equipment = {
+					"cue_id": auth_cue,
+					"tip_id": auth_tip,
+				}
+				var si_copy := (si_var as Dictionary).duplicate(true)
+				var turn_idx := int(p.get("turn_index", 1))
+				shot_requested.emit(si_copy, turn_idx)
+				shot_requested_with_equipment.emit(si_copy.duplicate(true), turn_idx, auth_cue, auth_tip)
 
 		"shot_commit":
 			if is_guest() and state == State.IN_MATCH:
+				if str(p.get("physics_revision", "")) != physics_revision or str(p.get("profile_hash", "")) != profile_hash:
+					error_occurred.emit("权威回执的物理版本或规则哈希不匹配，已拒绝同步")
+					_handle_unexpected_disconnect("规则或物理版本不一致")
+					return
+				var commit_cue := LanProtocol.validate_network_cue_model(p.get("cue_id", LanProtocol.DEFAULT_CUE_MODEL))
+				var commit_tip := LanProtocol.validate_network_tip_model(p.get("tip_id", LanProtocol.DEFAULT_TIP_MODEL))
+				if commit_cue.is_empty() or commit_tip.is_empty():
+					error_occurred.emit("权威回执包含非法球杆或皮头型号，已拒绝同步")
+					_handle_unexpected_disconnect("器材参数异常")
+					return
+				if not allow_custom_cue:
+					commit_cue = LanProtocol.DEFAULT_CUE_MODEL
+					commit_tip = LanProtocol.DEFAULT_TIP_MODEL
+				last_shot_equipment = {
+					"cue_id": commit_cue,
+					"tip_id": commit_tip,
+				}
+				frame_index = maxi(frame_index, int(p.get("frame_index", frame_index)))
+				shot_index = maxi(shot_index, int(p.get("shot_index", p.get("shot_seq", shot_index))))
 				var payload := p.duplicate(true)
+				payload["cue_id"] = commit_cue
+				payload["tip_id"] = commit_tip
 				var tr_var: Variant = payload.get("turn_result", {})
 				if tr_var is Dictionary:
 					var fs_var: Variant = payload.get("final_state", {})
@@ -759,6 +1059,8 @@ func _handle_unexpected_disconnect(reason: String) -> void:
 	_stop_discovery()
 	local_rematch_ready = false
 	peer_rematch_ready = false
+	peer_rules_confirmed = false
+	peer_confirmed_hash = ""
 	_set_state(State.DISCONNECTED)
 	if was_connected:
 		peer_disconnected.emit(reason)
@@ -773,6 +1075,8 @@ func _abort_corrupt_peer(reason: String) -> void:
 	_stop_discovery()
 	local_rematch_ready = false
 	peer_rematch_ready = false
+	peer_rules_confirmed = false
+	peer_confirmed_hash = ""
 	_set_state(State.DISCONNECTED)
 	error_occurred.emit(reason)
 	peer_disconnected.emit(reason)
@@ -802,6 +1106,7 @@ func _stop_discovery() -> void:
 
 
 func _build_beacon_info() -> Dictionary:
+	var rules := _build_canonical_rules()
 	return {
 		"room_id": room_id,
 		"room_name": room_name,
@@ -809,9 +1114,103 @@ func _build_beacon_info() -> Dictionary:
 		"port": host_port,
 		"state": _beacon_state,
 		"players": _beacon_players,
+		"physics_revision": rules["physics_revision"],
+		"rules_schema_version": rules["rules_schema_version"],
+		"required_capabilities": rules["required_capabilities"],
+		"aim_assist_mode": aim_assist_mode,
 		"aim_assist_level": aim_assist_level,
 		"allow_top_down": allow_top_down,
+		"table_model_id": table_model_id,
+		"allow_custom_cue": allow_custom_cue,
+		"profile_hash": profile_hash,
 	}
+
+
+func _resolve_aim_mode_param(raw: Variant) -> String:
+	if raw is String:
+		return LanProtocol.validate_network_aim_mode(raw)
+	if typeof(raw) == TYPE_INT:
+		return LanProtocol.aim_level_to_mode(int(raw))
+	return ""
+
+
+func _build_canonical_rules() -> Dictionary:
+	return LanProtocol.build_canonical_rules(
+		aim_assist_mode,
+		allow_top_down,
+		physics_revision,
+		rules_schema_version,
+		required_capabilities,
+		table_model_id,
+		allow_custom_cue
+	)
+
+
+func _recompute_profile_hash() -> String:
+	profile_hash = LanProtocol.compute_profile_hash(_build_canonical_rules())
+	return profile_hash
+
+
+func _build_lobby_config_payload() -> Dictionary:
+	var rules := _build_canonical_rules()
+	return {
+		"starter_policy": starter_policy,
+		"rules": rules,
+		"profile_hash": profile_hash,
+		"physics_revision": physics_revision,
+		"rules_schema_version": rules_schema_version,
+		"required_capabilities": rules["required_capabilities"],
+		"aim_assist_mode": aim_assist_mode,
+		"aim_assist_level": aim_assist_level,
+		"allow_top_down": allow_top_down,
+		"table_model_id": table_model_id,
+		"allow_custom_cue": allow_custom_cue,
+		"room_name": room_name,
+		"host_name": local_name if is_host() else peer_name,
+	}
+
+
+func _validate_incoming_rules_payload(p: Dictionary) -> Dictionary:
+	var rules_raw: Variant = p.get("rules", p)
+	var check := LanProtocol.validate_rules_snapshot(rules_raw)
+	if not bool(check["ok"]):
+		return check
+	var expected_hash := str(check["profile_hash"])
+	var canonical: Dictionary = check["rules"]
+	if p.has("profile_hash"):
+		var top_hash: Variant = p["profile_hash"]
+		if not (top_hash is String) or str(top_hash) != expected_hash:
+			return {"ok": false, "error": "顶层规则哈希不一致", "rules": {}, "profile_hash": ""}
+	if p.has("aim_assist_mode"):
+		var top_mode := LanProtocol.validate_network_aim_mode(p["aim_assist_mode"])
+		if top_mode.is_empty() or top_mode != str(canonical["aim_assist_mode"]):
+			return {"ok": false, "error": "顶层辅助模式与快照不一致", "rules": {}, "profile_hash": ""}
+	if p.has("allow_top_down"):
+		if typeof(p["allow_top_down"]) != TYPE_BOOL or bool(p["allow_top_down"]) != bool(canonical["allow_top_down"]):
+			return {"ok": false, "error": "顶层俯视规则与快照不一致", "rules": {}, "profile_hash": ""}
+	if p.has("table_model_id"):
+		var top_table := LanProtocol.validate_network_table_model(p["table_model_id"])
+		if top_table.is_empty() or top_table != str(canonical["table_model_id"]):
+			return {"ok": false, "error": "顶层球台型号与快照不一致", "rules": {}, "profile_hash": ""}
+	if p.has("allow_custom_cue"):
+		if typeof(p["allow_custom_cue"]) != TYPE_BOOL or bool(p["allow_custom_cue"]) != bool(canonical["allow_custom_cue"]):
+			return {"ok": false, "error": "顶层球杆规则与快照不一致", "rules": {}, "profile_hash": ""}
+	return check
+
+
+func _apply_validated_rules(canonical: Dictionary, validated_hash: String) -> void:
+	physics_revision = str(canonical["physics_revision"])
+	rules_schema_version = int(canonical["rules_schema_version"])
+	var caps_out: Array[String] = []
+	for c in (canonical["required_capabilities"] as Array):
+		caps_out.append(str(c))
+	required_capabilities = caps_out
+	aim_assist_mode = str(canonical["aim_assist_mode"])
+	aim_assist_level = LanProtocol.aim_mode_to_level(aim_assist_mode)
+	allow_top_down = bool(canonical["allow_top_down"])
+	table_model_id = str(canonical["table_model_id"])
+	allow_custom_cue = bool(canonical["allow_custom_cue"])
+	profile_hash = validated_hash
 
 
 func _update_beacon(new_beacon_state: String, players: int) -> void:

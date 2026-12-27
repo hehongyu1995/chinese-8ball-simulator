@@ -84,17 +84,44 @@ func _send_beacon() -> void:
 	if _adv_udp == null or not _advertising:
 		return
 
+	var aim_mode := LanProtocol.validate_network_aim_mode(_adv_room_info.get("aim_assist_mode", null))
+	if aim_mode.is_empty():
+		aim_mode = LanProtocol.aim_level_to_mode(int(_adv_room_info.get("aim_assist_level", 0)))
+	if aim_mode.is_empty():
+		aim_mode = "geometric_pro"
+	var allow_td := bool(_adv_room_info.get("allow_top_down", true))
+	var table_id := LanProtocol.validate_network_table_model(_adv_room_info.get("table_model_id", null))
+	if table_id.is_empty():
+		table_id = LanProtocol.DEFAULT_TABLE_MODEL
+	var allow_custom_cue := bool(_adv_room_info.get("allow_custom_cue", true))
+	var phys_rev := str(_adv_room_info.get("physics_revision", LanProtocol.PHYSICS_REVISION))
+	var schema_ver := int(_adv_room_info.get("rules_schema_version", LanProtocol.RULES_SCHEMA_VERSION))
+	var raw_caps_var: Variant = _adv_room_info.get("required_capabilities", LanProtocol.SUPPORTED_CAPABILITIES)
+	var req_caps: Array = raw_caps_var if raw_caps_var is Array else LanProtocol.SUPPORTED_CAPABILITIES
+	var canonical := LanProtocol.build_canonical_rules(aim_mode, allow_td, phys_rev, schema_ver, req_caps, table_id, allow_custom_cue)
+	var profile_hash := str(_adv_room_info.get("profile_hash", ""))
+	if profile_hash.is_empty():
+		profile_hash = LanProtocol.compute_profile_hash(canonical)
+
 	var beacon := {
 		"magic": LanProtocol.DISCOVERY_MAGIC,
 		"proto": LanProtocol.PROTOCOL_VERSION,
+		"protocol_version": LanProtocol.PROTOCOL_VERSION,
 		"room_id": str(_adv_room_info.get("room_id", "")),
 		"room_name": str(_adv_room_info.get("room_name", "中式八球房")),
 		"host_name": str(_adv_room_info.get("host_name", "房主")),
 		"port": int(_adv_room_info.get("port", LanProtocol.DEFAULT_GAME_PORT)),
 		"state": str(_adv_room_info.get("state", "waiting")),
 		"players": int(_adv_room_info.get("players", 1)),
-		"aim_assist_level": LanProtocol.clamp_aim_assist_level(int(_adv_room_info.get("aim_assist_level", 0))),
-		"allow_top_down": bool(_adv_room_info.get("allow_top_down", true)),
+		"physics_revision": canonical["physics_revision"],
+		"rules_schema_version": canonical["rules_schema_version"],
+		"required_capabilities": canonical["required_capabilities"],
+		"aim_assist_mode": canonical["aim_assist_mode"],
+		"aim_assist_level": LanProtocol.aim_mode_to_level(aim_mode),
+		"allow_top_down": canonical["allow_top_down"],
+		"table_model_id": canonical["table_model_id"],
+		"allow_custom_cue": canonical["allow_custom_cue"],
+		"profile_hash": profile_hash,
 	}
 	var bytes := JSON.stringify(beacon).to_utf8_buffer()
 
@@ -231,6 +258,14 @@ func poll(delta: float) -> void:
 				continue
 			if int(d.get("proto", -1)) != LanProtocol.PROTOCOL_VERSION:
 				continue
+			if d.has("protocol_version") and int(d.get("protocol_version", -1)) != LanProtocol.PROTOCOL_VERSION:
+				continue
+			var rules_check := LanProtocol.validate_rules_snapshot(d)
+			if not bool(rules_check["ok"]):
+				continue
+			var canonical_rules: Dictionary = rules_check["rules"]
+			var validated_hash := str(rules_check["profile_hash"])
+			var validated_mode := str(canonical_rules["aim_assist_mode"])
 
 			var game_port := int(d.get("port", 0))
 			if game_port < 1 or game_port > 65535:
@@ -262,8 +297,16 @@ func poll(delta: float) -> void:
 				"port": game_port,
 				"state": str(d.get("state", "waiting")),
 				"players": clampi(int(d.get("players", 1)), 0, 2),
-				"aim_assist_level": LanProtocol.clamp_aim_assist_level(int(d.get("aim_assist_level", 0))),
-				"allow_top_down": bool(d.get("allow_top_down", true)),
+				"protocol_version": LanProtocol.PROTOCOL_VERSION,
+				"physics_revision": str(canonical_rules["physics_revision"]),
+				"rules_schema_version": int(canonical_rules["rules_schema_version"]),
+				"required_capabilities": canonical_rules["required_capabilities"],
+				"aim_assist_mode": validated_mode,
+				"aim_assist_level": LanProtocol.aim_mode_to_level(validated_mode),
+				"allow_top_down": bool(canonical_rules["allow_top_down"]),
+				"table_model_id": str(canonical_rules["table_model_id"]),
+				"allow_custom_cue": bool(canonical_rules["allow_custom_cue"]),
+				"profile_hash": validated_hash,
 				"last_seen_ms": now_ms,
 			}
 
@@ -299,5 +342,11 @@ static func _room_fields_changed(a: Dictionary, b: Dictionary) -> bool:
 		or str(a.get("state", "")) != str(b.get("state", ""))
 		or int(a.get("players", 0)) != int(b.get("players", 0))
 		or int(a.get("aim_assist_level", 0)) != int(b.get("aim_assist_level", 0))
+		or str(a.get("aim_assist_mode", "")) != str(b.get("aim_assist_mode", ""))
+		or str(a.get("physics_revision", "")) != str(b.get("physics_revision", ""))
+		or int(a.get("rules_schema_version", 0)) != int(b.get("rules_schema_version", 0))
+		or str(a.get("profile_hash", "")) != str(b.get("profile_hash", ""))
 		or bool(a.get("allow_top_down", true)) != bool(b.get("allow_top_down", true))
+		or str(a.get("table_model_id", "")) != str(b.get("table_model_id", ""))
+		or bool(a.get("allow_custom_cue", true)) != bool(b.get("allow_custom_cue", true))
 	)

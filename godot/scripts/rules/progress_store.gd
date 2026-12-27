@@ -12,12 +12,16 @@ var _stars_by_stage: Dictionary = {}
 var _pve_stats: Dictionary = {}
 var _pvp_stats: Dictionary = {"wins": 0, "losses": 0}
 var _player_name: String = ""
+var _master_cleared_stages: Dictionary = {}
+var _miss_stats: Dictionary = {}
+var _sandbox_mastered_count: int = 0
 
 
 func _init(custom_path: String = DEFAULT_PATH) -> void:
 	file_path = custom_path
 	_reset_pve_stats()
 	_reset_pvp_state()
+	_reset_v2_state()
 	load_progress()
 
 
@@ -32,10 +36,17 @@ func _reset_pvp_state() -> void:
 	_player_name = ""
 
 
+func _reset_v2_state() -> void:
+	_master_cleared_stages.clear()
+	_miss_stats.clear()
+	_sandbox_mastered_count = 0
+
+
 func load_progress() -> void:
 	_stars_by_stage.clear()
 	_reset_pve_stats()
 	_reset_pvp_state()
+	_reset_v2_state()
 	if not FileAccess.file_exists(file_path):
 		return
 	var f := FileAccess.open(file_path, FileAccess.READ)
@@ -76,14 +87,35 @@ func load_progress() -> void:
 	if raw_name is String:
 		_player_name = LanProtocol.sanitize_nickname(str(raw_name), "")
 
+	var raw_master: Variant = data.get("master_cleared_stages", null)
+	if raw_master is Dictionary:
+		var master_dict := raw_master as Dictionary
+		for k in master_dict.keys():
+			if bool(master_dict[k]):
+				_master_cleared_stages[str(k)] = true
+
+	var raw_misses: Variant = data.get("miss_stats", null)
+	if raw_misses is Dictionary:
+		var miss_dict := raw_misses as Dictionary
+		for k in miss_dict.keys():
+			var key := str(k).strip_edges()
+			var cnt := maxi(0, int(miss_dict[k]))
+			if not key.is_empty() and cnt > 0:
+				_miss_stats[key] = cnt
+
+	_sandbox_mastered_count = maxi(0, int(data.get("sandbox_mastered_count", 0)))
+
 
 func save_progress() -> bool:
 	var payload := {
-		"version": 1,
+		"version": 2,
 		"stars": _stars_by_stage,
 		"pve_stats": _pve_stats,
 		"pvp_stats": _pvp_stats,
 		"player_name": _player_name,
+		"master_cleared_stages": _master_cleared_stages,
+		"miss_stats": _miss_stats,
+		"sandbox_mastered_count": _sandbox_mastered_count,
 	}
 	var f := FileAccess.open(file_path, FileAccess.WRITE)
 	if f == null:
@@ -171,10 +203,69 @@ func set_player_name(p_name: String) -> void:
 	save_progress()
 
 
+func record_stage_master_clear(stage_id: String) -> bool:
+	var key := stage_id.strip_edges()
+	if key.is_empty():
+		return false
+	if bool(_master_cleared_stages.get(key, false)):
+		return false
+	_master_cleared_stages[key] = true
+	return save_progress()
+
+
+func is_stage_master_cleared(stage_id: String) -> bool:
+	return bool(_master_cleared_stages.get(stage_id, false))
+
+
+func get_master_clear_count() -> int:
+	var count := 0
+	for k in _master_cleared_stages.keys():
+		if bool(_master_cleared_stages[k]):
+			count += 1
+	return count
+
+
+func record_miss_archetype(archetype: String) -> void:
+	var key := archetype.strip_edges()
+	if key.is_empty():
+		return
+	_miss_stats[key] = maxi(0, int(_miss_stats.get(key, 0))) + 1
+	save_progress()
+
+
+func get_top_miss_archetypes(limit: int = 3) -> Array[Dictionary]:
+	var list: Array[Dictionary] = []
+	for k in _miss_stats.keys():
+		var cnt := int(_miss_stats[k])
+		if cnt > 0:
+			list.append({"id": str(k), "count": cnt})
+	list.sort_custom(func(a: Dictionary, b: Dictionary) -> bool:
+		var ca := int(a["count"])
+		var cb := int(b["count"])
+		if ca != cb:
+			return ca > cb
+		return str(a["id"]) < str(b["id"])
+	)
+	var max_items := maxi(0, limit)
+	if list.size() > max_items:
+		list.resize(max_items)
+	return list
+
+
+func record_sandbox_mastered() -> void:
+	_sandbox_mastered_count += 1
+	save_progress()
+
+
+func get_sandbox_mastered_count() -> int:
+	return _sandbox_mastered_count
+
+
 func clear_all(delete_file: bool = false) -> void:
 	_stars_by_stage.clear()
 	_reset_pve_stats()
 	_reset_pvp_state()
+	_reset_v2_state()
 	if delete_file and FileAccess.file_exists(file_path):
 		DirAccess.remove_absolute(ProjectSettings.globalize_path(file_path))
 

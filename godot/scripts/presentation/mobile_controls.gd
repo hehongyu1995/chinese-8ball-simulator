@@ -20,6 +20,7 @@ signal action_requested(action: String)
 signal bih_cursor_moved(screen_pos: Vector2)
 signal bih_confirm_requested()
 signal bih_cancel_requested()
+signal peek_crouch_changed(active: bool)
 signal haptic_vernier_tick(is_major: bool)
 signal haptic_power_notch(ratio: float)
 signal haptic_power_bow_tick(ratio: float, pulling_back: bool)
@@ -714,6 +715,105 @@ class MiniSpinButton extends Control:
 
 
 # ---------------------------------------------------------------------------
+# Inner Control D: Hold-to-Peek Low Crouch Camera Button (64x62)
+# ---------------------------------------------------------------------------
+class PeekCrouchButton extends Control:
+	signal hold_changed(active: bool)
+
+	var ui_font: Font = null
+	var active_touch_index: int = -1
+	var _mouse_held: bool = false
+	var _held: bool = false
+	var _interact_enabled: bool = true
+	var _bg_style: StyleBoxFlat = null
+
+	func _init() -> void:
+		custom_minimum_size = Vector2(64, 62)
+		mouse_filter = Control.MOUSE_FILTER_STOP
+		focus_mode = Control.FOCUS_NONE
+		_bg_style = StyleBoxFlat.new()
+		_bg_style.set_corner_radius_all(16)
+
+	func is_held() -> bool:
+		return _held
+
+	func set_interact_enabled(enabled: bool) -> void:
+		_interact_enabled = enabled
+		if not enabled:
+			cancel_hold()
+
+	func cancel_hold() -> void:
+		active_touch_index = -1
+		_mouse_held = false
+		_set_held_state(false)
+
+	func _set_held_state(next_held: bool) -> void:
+		if _held == next_held:
+			return
+		_held = next_held
+		queue_redraw()
+		hold_changed.emit(_held)
+
+	func handle_screen_touch(index: int, pressed: bool, _local_pos: Vector2) -> bool:
+		if pressed:
+			if not _interact_enabled:
+				return false
+			if active_touch_index == -1:
+				active_touch_index = index
+				_set_held_state(true)
+				return true
+			return false
+		elif index == active_touch_index:
+			active_touch_index = -1
+			_set_held_state(_mouse_held)
+			return true
+		return false
+
+	func _gui_input(event: InputEvent) -> void:
+		if event is InputEventMouseButton:
+			var mb := event as InputEventMouseButton
+			if mb.device == InputEvent.DEVICE_ID_EMULATION or active_touch_index != -1:
+				accept_event()
+				return
+			if mb.button_index == MOUSE_BUTTON_LEFT:
+				if mb.pressed:
+					if not _interact_enabled:
+						return
+					_mouse_held = true
+					_set_held_state(true)
+				elif _mouse_held:
+					_mouse_held = false
+					_set_held_state(active_touch_index != -1)
+				accept_event()
+
+	func _draw() -> void:
+		var rect := Rect2(Vector2.ZERO, size)
+		if _held:
+			_bg_style.bg_color = Color(0.08, 0.24, 0.30, 0.94)
+			_bg_style.border_color = Color(0.32, 0.94, 1.0, 0.96)
+			_bg_style.set_border_width_all(2)
+		else:
+			_bg_style.bg_color = Color(0.045, 0.072, 0.105, 0.80)
+			_bg_style.border_color = Color(0.34, 0.62, 0.76, 0.56)
+			_bg_style.set_border_width_all(1)
+		draw_style_box(_bg_style, rect)
+
+		if ui_font != null:
+			var icon_txt := "◉" if _held else "◎"
+			var icon_col := Color(0.38, 0.98, 0.88) if _held else Color(0.66, 0.88, 0.98)
+			var lbl_txt := "贴杆" if _held else "趴台"
+			var lbl_col := Color(0.98, 0.99, 1.0) if _held else Color(0.84, 0.92, 0.98)
+			_draw_centered_text(icon_txt, Vector2(size.x * 0.5, 22.0), 17, icon_col)
+			_draw_centered_text(lbl_txt, Vector2(size.x * 0.5, 45.0), 12, lbl_col)
+
+	func _draw_centered_text(text: String, pt: Vector2, fsize: int, col: Color) -> void:
+		var sz := ui_font.get_string_size(text, HORIZONTAL_ALIGNMENT_LEFT, -1, fsize)
+		var ascent := ui_font.get_ascent(fsize)
+		var descent := ui_font.get_descent(fsize)
+		draw_string(ui_font, Vector2(pt.x - sz.x * 0.5, pt.y + (ascent - descent) * 0.5), text, HORIZONTAL_ALIGNMENT_LEFT, -1, fsize, col)
+
+
+# ---------------------------------------------------------------------------
 # MobileControls State & UI Nodes
 # ---------------------------------------------------------------------------
 
@@ -744,15 +844,35 @@ var _btn_replay: Button = null
 var _btn_camera: Button = null
 var _btn_assist: Button = null
 var _btn_bih: Button = null
+var _btn_equipment: Button = null
 var _btn_settings: Button = null
 
 # Aim / Shoot touch widgets
 var _vernier: VernierWheel = null
+var _peek_crouch_btn: PeekCrouchButton = null
 var _right_shoot_box: VBoxContainer = null
 var _mini_spin_btn: MiniSpinButton = null
 var _power_gauge: PullPowerGauge = null
 var _cancel_badge: PanelContainer = null
 var _cancel_badge_lbl: Label = null
+
+# Post-shot quick review / retry strip & Sandbox compact top bar
+var _post_shot_bar: PanelContainer = null
+var _btn_post_review: Button = null
+var _btn_post_retry: Button = null
+var _post_show_review: bool = false
+var _post_show_retry: bool = false
+var _post_review_active: bool = false
+
+var _sandbox_bar: PanelContainer = null
+var _sandbox_status_lbl: Label = null
+var _btn_sandbox_reset: Button = null
+var _btn_sandbox_lab: Button = null
+var _btn_sandbox_exit: Button = null
+var _sandbox_active: bool = false
+var _sandbox_hits: int = 0
+var _sandbox_mastered: bool = false
+var _sandbox_lab_on: bool = false
 
 # Ball-in-Hand bottom bar
 var _bih_bar: PanelContainer = null
@@ -821,6 +941,8 @@ func set_active(enabled: bool) -> void:
 	close_spin_popover()
 	if _vernier != null:
 		_vernier.cancel_drag()
+	if _peek_crouch_btn != null:
+		_peek_crouch_btn.cancel_hold()
 	if _power_gauge != null:
 		_power_gauge.cancel_active_drag(false)
 	if _mini_spin_btn != null:
@@ -852,6 +974,8 @@ func set_ai_turn_locked(locked: bool) -> void:
 			close_spin_popover()
 		if _vernier != null:
 			_vernier.cancel_drag()
+		if _peek_crouch_btn != null:
+			_peek_crouch_btn.cancel_hold()
 		if _power_gauge != null:
 			_power_gauge.cancel_active_drag(true)
 		if _mini_spin_btn != null:
@@ -961,8 +1085,12 @@ func set_phase_state(
 			close_spin_popover()
 		if _vernier != null:
 			_vernier.cancel_drag()
+		if _peek_crouch_btn != null:
+			_peek_crouch_btn.cancel_hold()
 		if _power_gauge != null and _power_gauge.is_dragging():
 			_power_gauge.cancel_active_drag(false)
+	elif not is_aim_camera and _peek_crouch_btn != null:
+		_peek_crouch_btn.cancel_hold()
 	if not gameplay_visible:
 		_clear_gesture_state()
 	elif prev_can_shoot != can_shoot and not can_shoot:
@@ -978,12 +1106,12 @@ func set_phase_state(
 		var short_assist := "辅助"
 		if assist_name.contains("实战"):
 			short_assist = "实战"
-		elif assist_name.contains("详解"):
-			short_assist = "详解"
-		elif assist_name.contains("基础"):
-			short_assist = "基础"
-		elif assist_name.contains("关闭"):
-			short_assist = "关"
+		elif assist_name.contains("准星") or assist_name.contains("基础"):
+			short_assist = "准星"
+		elif assist_name.contains("盲打") or assist_name.contains("关闭"):
+			short_assist = "盲打"
+		elif assist_name.contains("透视") or assist_name.contains("详解"):
+			short_assist = "透视"
 		var next_assist := "◆ " + short_assist
 		if _btn_assist.text != next_assist:
 			_btn_assist.text = next_assist
@@ -1089,6 +1217,8 @@ func open_spin_popover() -> void:
 	if not _active or not _gameplay_visible or _is_ball_in_hand or _ai_turn_locked:
 		return
 	_clear_gesture_state()
+	if _peek_crouch_btn != null:
+		_peek_crouch_btn.cancel_hold()
 	if _spin_popover_overlay != null:
 		_spin_popover_overlay.visible = true
 	if _mini_spin_btn != null:
@@ -1125,6 +1255,45 @@ func simulate_power_drag(pull_ratio: float, cancel: bool = false, release: bool 
 	if not _active or _power_gauge == null:
 		return
 	_power_gauge.simulate_drag(pull_ratio, cancel, release)
+
+
+func set_post_shot_actions_visible(show_review: bool, show_retry: bool, review_active: bool = false) -> void:
+	_post_show_review = show_review
+	_post_show_retry = show_retry
+	_post_review_active = review_active
+	if _btn_post_review != null:
+		_btn_post_review.visible = show_review
+		_btn_post_review.text = "◆ 关闭复盘" if review_active else "◆ 误差复盘"
+		_style_pill_button(
+			_btn_post_review,
+			Color(0.10, 0.42, 0.56, 0.96) if review_active else Color(0.055, 0.095, 0.140, 0.88),
+			review_active
+		)
+	if _btn_post_retry != null:
+		_btn_post_retry.visible = show_retry
+	_apply_visibility_state()
+
+
+func set_sandbox_hud_state(active: bool, consecutive_hits: int = 0, mastered: bool = false, physics_lab_on: bool = false) -> void:
+	_sandbox_active = active
+	_sandbox_hits = maxi(0, consecutive_hits)
+	_sandbox_mastered = mastered
+	_sandbox_lab_on = physics_lab_on
+	if _sandbox_status_lbl != null:
+		if mastered:
+			_sandbox_status_lbl.text = "★ 练杆沙盒 · 已掌握 (%d/3)" % _sandbox_hits
+			_sandbox_status_lbl.add_theme_color_override("font_color", Color(1.0, 0.86, 0.34))
+		else:
+			_sandbox_status_lbl.text = "◆ 练杆沙盒 · 连成 %d/3" % _sandbox_hits
+			_sandbox_status_lbl.add_theme_color_override("font_color", Color(0.98, 0.88, 0.58))
+	if _btn_sandbox_lab != null:
+		_btn_sandbox_lab.text = "物理透视:开" if physics_lab_on else "物理透视:关"
+		_style_pill_button(
+			_btn_sandbox_lab,
+			Color(0.10, 0.42, 0.56, 0.96) if physics_lab_on else Color(0.070, 0.105, 0.150, 0.90),
+			physics_lab_on
+		)
+	_apply_visibility_state()
 
 
 # ---------------------------------------------------------------------------
@@ -1165,6 +1334,10 @@ func _input(event: InputEvent) -> void:
 				_vernier.handle_screen_touch(idx, false, _to_control_local(_vernier, pos))
 				get_viewport().set_input_as_handled()
 				return
+			if _peek_crouch_btn != null and idx == _peek_crouch_btn.active_touch_index:
+				_peek_crouch_btn.handle_screen_touch(idx, false, _to_control_local(_peek_crouch_btn, pos))
+				get_viewport().set_input_as_handled()
+				return
 			if _mini_spin_btn != null and idx == _mini_spin_btn.active_touch_index:
 				_mini_spin_btn.handle_screen_touch(idx, false, _to_control_local(_mini_spin_btn, pos))
 				get_viewport().set_input_as_handled()
@@ -1201,14 +1374,25 @@ func _input(event: InputEvent) -> void:
 				if _vernier.handle_screen_touch(idx, true, _to_control_local(_vernier, pos)):
 					get_viewport().set_input_as_handled()
 					return
+			if _is_aim_camera and _is_point_on_control(_peek_crouch_btn, pos):
+				if _peek_crouch_btn.handle_screen_touch(idx, true, _to_control_local(_peek_crouch_btn, pos)):
+					haptic_ui_tap.emit()
+					get_viewport().set_input_as_handled()
+					return
 			if _is_point_on_control(_mini_spin_btn, pos):
 				if _mini_spin_btn.handle_screen_touch(idx, true, _to_control_local(_mini_spin_btn, pos)):
 					get_viewport().set_input_as_handled()
 					return
 
-		# Touch pressed on top floating strip buttons or Ball-in-Hand bar:
+		# Touch pressed on top floating strip buttons, Ball-in-Hand bar, post-shot bar, or sandbox bar:
 		# allow Godot's button press via emulated mouse, but prevent open-table aim leak.
-		if _is_point_on_control(_top_left_bar, pos) or _is_point_on_control(_top_right_bar, pos) or _is_point_on_control(_bih_bar, pos):
+		if (
+			_is_point_on_control(_top_left_bar, pos)
+			or _is_point_on_control(_top_right_bar, pos)
+			or _is_point_on_control(_bih_bar, pos)
+			or _is_point_on_control(_post_shot_bar, pos)
+			or _is_point_on_control(_sandbox_bar, pos)
+		):
 			_ui_ignored_touches[idx] = true
 			return
 
@@ -1229,6 +1413,9 @@ func _input(event: InputEvent) -> void:
 			get_viewport().set_input_as_handled()
 			return
 		if _mini_spin_btn != null and idx == _mini_spin_btn.active_touch_index:
+			get_viewport().set_input_as_handled()
+			return
+		if _peek_crouch_btn != null and idx == _peek_crouch_btn.active_touch_index:
 			get_viewport().set_input_as_handled()
 			return
 		if _ui_ignored_touches.has(idx):
@@ -1264,6 +1451,8 @@ func _handle_open_screen_touch(st: InputEventScreenTouch) -> void:
 	if _ui_ignored_touches.has(st.index):
 		return
 	if _vernier != null and st.index == _vernier.active_touch_index:
+		return
+	if _peek_crouch_btn != null and st.index == _peek_crouch_btn.active_touch_index:
 		return
 	if _power_gauge != null and st.index == _power_gauge.active_touch_index:
 		return
@@ -1393,6 +1582,10 @@ func _apply_visibility_state() -> void:
 	if _vernier != null:
 		_vernier.visible = show_shoot_widgets
 		_vernier.set_interact_enabled(show_shoot_widgets)
+	var show_peek := show_shoot_widgets and _is_aim_camera
+	if _peek_crouch_btn != null:
+		_peek_crouch_btn.visible = show_peek
+		_peek_crouch_btn.set_interact_enabled(show_peek)
 	if _right_shoot_box != null:
 		_right_shoot_box.visible = show_shoot_widgets
 	if _power_gauge != null:
@@ -1401,6 +1594,17 @@ func _apply_visibility_state() -> void:
 		_cancel_badge.visible = false
 	if _bih_bar != null:
 		_bih_bar.visible = _active and _gameplay_visible and _is_ball_in_hand
+	if _post_shot_bar != null:
+		var show_post := (
+			_active
+			and _gameplay_visible
+			and not _sandbox_active
+			and not _is_ball_in_hand
+			and (_post_show_review or _post_show_retry)
+		)
+		_post_shot_bar.visible = show_post
+	if _sandbox_bar != null:
+		_sandbox_bar.visible = _active and _gameplay_visible and _sandbox_active
 	if _btn_assist != null:
 		_btn_assist.visible = bool(_caps.get("allow_aim_assist_cycle", true))
 	if _btn_camera != null:
@@ -1482,8 +1686,10 @@ func _build_ui() -> void:
 	_safe_margin.add_child(_safe_overlay)
 
 	_build_top_action_strips()
+	_build_sandbox_bar()
 	_build_left_vernier()
 	_build_right_shoot_cluster()
+	_build_post_shot_bar()
 	_build_bih_bar()
 	_build_spin_popover()
 
@@ -1550,6 +1756,10 @@ func _build_top_action_strips() -> void:
 	_btn_bih = _make_pill_button("● 摆球", "ball_in_hand")
 	right_bar.add_child(_btn_bih)
 
+	_btn_equipment = _make_pill_button("器材", "open_equipment")
+	_btn_equipment.custom_minimum_size = Vector2(54, 46)
+	right_bar.add_child(_btn_equipment)
+
 	_btn_settings = _make_pill_button("设置", "open_settings")
 	_btn_settings.custom_minimum_size = Vector2(58, 46)
 	right_bar.add_child(_btn_settings)
@@ -1570,6 +1780,167 @@ func _build_left_vernier() -> void:
 	_vernier.yaw_delta.connect(func(d: float) -> void: aim_yaw_delta.emit(d))
 	_vernier.tick_crossed.connect(func(is_major: bool) -> void: haptic_vernier_tick.emit(is_major))
 	_safe_overlay.add_child(_vernier)
+
+	_peek_crouch_btn = PeekCrouchButton.new()
+	_peek_crouch_btn.name = "PeekCrouchButton"
+	_peek_crouch_btn.ui_font = _ui_font
+	_peek_crouch_btn.anchor_left = 0.0
+	_peek_crouch_btn.anchor_right = 0.0
+	_peek_crouch_btn.anchor_top = 0.5
+	_peek_crouch_btn.anchor_bottom = 0.5
+	_peek_crouch_btn.offset_left = 0
+	_peek_crouch_btn.offset_right = 64
+	_peek_crouch_btn.offset_top = 184
+	_peek_crouch_btn.offset_bottom = 246
+	_peek_crouch_btn.hold_changed.connect(func(active: bool) -> void:
+		peek_crouch_changed.emit(active)
+	)
+	_safe_overlay.add_child(_peek_crouch_btn)
+
+
+func _build_post_shot_bar() -> void:
+	_post_shot_bar = PanelContainer.new()
+	_post_shot_bar.name = "PostShotActionsBar"
+	_post_shot_bar.anchor_left = 0.5
+	_post_shot_bar.anchor_right = 0.5
+	_post_shot_bar.anchor_top = 1.0
+	_post_shot_bar.anchor_bottom = 1.0
+	_post_shot_bar.grow_horizontal = Control.GROW_DIRECTION_BOTH
+	_post_shot_bar.grow_vertical = Control.GROW_DIRECTION_BEGIN
+	_post_shot_bar.offset_left = -152
+	_post_shot_bar.offset_right = 152
+	_post_shot_bar.offset_bottom = -10
+	_post_shot_bar.offset_top = -62
+	_post_shot_bar.visible = false
+	_post_shot_bar.mouse_filter = Control.MOUSE_FILTER_STOP
+
+	var st := StyleBoxFlat.new()
+	st.bg_color = Color(0.042, 0.072, 0.108, 0.90)
+	st.border_color = Color(0.30, 0.72, 0.88, 0.62)
+	st.set_border_width_all(1)
+	st.set_corner_radius_all(14)
+	st.content_margin_left = 10
+	st.content_margin_right = 10
+	st.content_margin_top = 6
+	st.content_margin_bottom = 6
+	_post_shot_bar.add_theme_stylebox_override("panel", st)
+	_safe_overlay.add_child(_post_shot_bar)
+
+	var hbox := HBoxContainer.new()
+	hbox.alignment = BoxContainer.ALIGNMENT_CENTER
+	hbox.add_theme_constant_override("separation", 10)
+	_post_shot_bar.add_child(hbox)
+
+	_btn_post_review = Button.new()
+	_btn_post_review.text = "◆ 误差复盘"
+	_btn_post_review.focus_mode = Control.FOCUS_NONE
+	_btn_post_review.mouse_filter = Control.MOUSE_FILTER_STOP
+	_btn_post_review.custom_minimum_size = Vector2(126, 40)
+	if _ui_font != null:
+		_btn_post_review.add_theme_font_override("font", _ui_font)
+	_btn_post_review.add_theme_font_size_override("font_size", 14)
+	_style_pill_button(_btn_post_review, Color(0.055, 0.095, 0.140, 0.88), false)
+	_btn_post_review.pressed.connect(func() -> void:
+		haptic_ui_tap.emit()
+		action_requested.emit("toggle_error_review")
+	)
+	hbox.add_child(_btn_post_review)
+
+	_btn_post_retry = Button.new()
+	_btn_post_retry.text = "▶ 重打此杆"
+	_btn_post_retry.focus_mode = Control.FOCUS_NONE
+	_btn_post_retry.mouse_filter = Control.MOUSE_FILTER_STOP
+	_btn_post_retry.custom_minimum_size = Vector2(126, 40)
+	if _ui_font != null:
+		_btn_post_retry.add_theme_font_override("font", _ui_font)
+	_btn_post_retry.add_theme_font_size_override("font_size", 14)
+	_style_pill_button(_btn_post_retry, Color(0.14, 0.48, 0.38, 0.94), true)
+	_btn_post_retry.pressed.connect(func() -> void:
+		haptic_ui_tap.emit()
+		action_requested.emit("enter_retry_sandbox")
+	)
+	hbox.add_child(_btn_post_retry)
+
+
+func _build_sandbox_bar() -> void:
+	_sandbox_bar = PanelContainer.new()
+	_sandbox_bar.name = "SandboxCompactBar"
+	_sandbox_bar.anchor_left = 0.5
+	_sandbox_bar.anchor_right = 0.5
+	_sandbox_bar.anchor_top = 0.0
+	_sandbox_bar.anchor_bottom = 0.0
+	_sandbox_bar.grow_horizontal = Control.GROW_DIRECTION_BOTH
+	_sandbox_bar.offset_left = -286
+	_sandbox_bar.offset_right = 286
+	_sandbox_bar.offset_top = 52
+	_sandbox_bar.offset_bottom = 98
+	_sandbox_bar.visible = false
+	_sandbox_bar.mouse_filter = Control.MOUSE_FILTER_STOP
+
+	var st := StyleBoxFlat.new()
+	st.bg_color = Color(0.068, 0.064, 0.042, 0.92)
+	st.border_color = Color(0.98, 0.76, 0.28, 0.78)
+	st.set_border_width_all(1)
+	st.set_corner_radius_all(14)
+	st.content_margin_left = 12
+	st.content_margin_right = 10
+	st.content_margin_top = 5
+	st.content_margin_bottom = 5
+	_sandbox_bar.add_theme_stylebox_override("panel", st)
+	_safe_overlay.add_child(_sandbox_bar)
+
+	var hbox := HBoxContainer.new()
+	hbox.alignment = BoxContainer.ALIGNMENT_CENTER
+	hbox.add_theme_constant_override("separation", 8)
+	_sandbox_bar.add_child(hbox)
+
+	_sandbox_status_lbl = _make_label("◆ 练杆沙盒 · 连成 0/3", 13, Color(0.98, 0.88, 0.58))
+	hbox.add_child(_sandbox_status_lbl)
+
+	_btn_sandbox_reset = Button.new()
+	_btn_sandbox_reset.text = "重摆此杆"
+	_btn_sandbox_reset.focus_mode = Control.FOCUS_NONE
+	_btn_sandbox_reset.mouse_filter = Control.MOUSE_FILTER_STOP
+	_btn_sandbox_reset.custom_minimum_size = Vector2(88, 34)
+	if _ui_font != null:
+		_btn_sandbox_reset.add_theme_font_override("font", _ui_font)
+	_btn_sandbox_reset.add_theme_font_size_override("font_size", 13)
+	_style_pill_button(_btn_sandbox_reset, Color(0.14, 0.42, 0.36, 0.94), false)
+	_btn_sandbox_reset.pressed.connect(func() -> void:
+		haptic_ui_tap.emit()
+		action_requested.emit("sandbox_reset_shot")
+	)
+	hbox.add_child(_btn_sandbox_reset)
+
+	_btn_sandbox_lab = Button.new()
+	_btn_sandbox_lab.text = "物理透视:关"
+	_btn_sandbox_lab.focus_mode = Control.FOCUS_NONE
+	_btn_sandbox_lab.mouse_filter = Control.MOUSE_FILTER_STOP
+	_btn_sandbox_lab.custom_minimum_size = Vector2(106, 34)
+	if _ui_font != null:
+		_btn_sandbox_lab.add_theme_font_override("font", _ui_font)
+	_btn_sandbox_lab.add_theme_font_size_override("font_size", 13)
+	_style_pill_button(_btn_sandbox_lab, Color(0.070, 0.105, 0.150, 0.90), false)
+	_btn_sandbox_lab.pressed.connect(func() -> void:
+		haptic_ui_tap.emit()
+		action_requested.emit("sandbox_toggle_physics_lab")
+	)
+	hbox.add_child(_btn_sandbox_lab)
+
+	_btn_sandbox_exit = Button.new()
+	_btn_sandbox_exit.text = "返回原局"
+	_btn_sandbox_exit.focus_mode = Control.FOCUS_NONE
+	_btn_sandbox_exit.mouse_filter = Control.MOUSE_FILTER_STOP
+	_btn_sandbox_exit.custom_minimum_size = Vector2(88, 34)
+	if _ui_font != null:
+		_btn_sandbox_exit.add_theme_font_override("font", _ui_font)
+	_btn_sandbox_exit.add_theme_font_size_override("font_size", 13)
+	_style_pill_button(_btn_sandbox_exit, Color(0.36, 0.16, 0.18, 0.92), false)
+	_btn_sandbox_exit.pressed.connect(func() -> void:
+		haptic_ui_tap.emit()
+		action_requested.emit("exit_retry_sandbox")
+	)
+	hbox.add_child(_btn_sandbox_exit)
 
 
 func _build_right_shoot_cluster() -> void:

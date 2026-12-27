@@ -7,6 +7,34 @@
 
 namespace billiards {
 
+CueTipResolution resolve_cue_tip_contact(const PhysicsConfig& cfg,
+                                         const ShotInput& input) noexcept {
+    CueTipResolution res;
+    const double rx = std::isfinite(input.tip_x) ? input.tip_x : 0.0;
+    const double ry = std::isfinite(input.tip_y) ? input.tip_y : 0.0;
+    const double max_offset = std::isfinite(cfg.max_tip_offset) ? std::max(0.0, cfg.max_tip_offset) : 0.80;
+
+    res.requested_tip_x = rx;
+    res.requested_tip_y = ry;
+    res.executed_tip_x = rx;
+    res.executed_tip_y = ry;
+    res.contact_tip_x = rx;
+    res.contact_tip_y = ry;
+
+    const double norm = std::hypot(res.executed_tip_x, res.executed_tip_y);
+    res.requested_norm = norm;
+
+    if (norm > max_offset && norm > 0.0) {
+        res.exceeded_limit = true;
+        res.excess_ratio = (max_offset > 1e-12) ? ((norm - max_offset) / max_offset) : norm;
+        const double scale = max_offset / norm;
+        res.contact_tip_x *= scale;
+        res.contact_tip_y *= scale;
+    }
+
+    return res;
+}
+
 CueStrikeResult compute_cue_strike(const TableSpec& spec,
                                    const PhysicsConfig& cfg,
                                    const ShotInput& input) {
@@ -16,15 +44,10 @@ CueStrikeResult compute_cue_strike(const TableSpec& spec,
     const double m = spec.ball_mass;
     const double v_cue = std::max(0.0, input.speed);
 
-    // Clamp normalized tip offset within miscue radius (default 0.80).
-    double a = input.tip_x;
-    double b = input.tip_y;
-    const double tip_norm = std::hypot(a, b);
-    if (tip_norm > cfg.max_tip_offset && tip_norm > 0.0) {
-        const double scale = cfg.max_tip_offset / tip_norm;
-        a *= scale;
-        b *= scale;
-    }
+    // Resolve normalized tip offset via shared contact resolver (clamped to cfg.max_tip_offset).
+    const CueTipResolution tip = resolve_cue_tip_contact(cfg, input);
+    const double a = tip.contact_tip_x;
+    const double b = tip.contact_tip_y;
     res.clamped_tip_x = a;
     res.clamped_tip_y = b;
 
@@ -175,14 +198,9 @@ CueClearanceResult compute_cue_clearance(const TableGeometry& geom,
     }
 
     const double r = geom.spec.ball_radius;
-    double a = input.tip_x;
-    double b = input.tip_y;
-    const double tip_norm = std::hypot(a, b);
-    if (tip_norm > cfg.max_tip_offset && tip_norm > 0.0) {
-        const double scale = cfg.max_tip_offset / tip_norm;
-        a *= scale;
-        b *= scale;
-    }
+    const CueTipResolution tip = resolve_cue_tip_contact(cfg, input);
+    const double a = tip.contact_tip_x;
+    const double b = tip.contact_tip_y;
 
     const double a_m = a * r;
     const double b_m = b * r;
@@ -193,9 +211,11 @@ CueClearanceResult compute_cue_clearance(const TableGeometry& geom,
     const Vec3 r_hat{-std::sin(input.aim_yaw), 0.0, std::cos(input.aim_yaw)};
     const Vec3 cue_pos = cue_ball->pos;
 
-    // Exact tapered cue radius matching cue_visual.gd (1.48 m total length).
-    auto cue_radius_at = [](double d) noexcept {
-        return 0.0063 + (0.0162 - 0.0063) * clamp_d(d / 1.48, 0.0, 1.0);
+    // Tapered cue shaft radius from PhysicsConfig (matches cue_visual.gd 1.48 m taper).
+    const double tip_radius = clamp_d(cfg.cue_tip_radius, 0.0040, 0.0090);
+    const double butt_radius = clamp_d(cfg.cue_butt_radius, 0.0120, 0.0220);
+    auto cue_radius_at = [tip_radius, butt_radius](double d) noexcept {
+        return tip_radius + (butt_radius - tip_radius) * clamp_d(d / 1.48, 0.0, 1.0);
     };
 
     auto check_angle = [&](double phi_rad,

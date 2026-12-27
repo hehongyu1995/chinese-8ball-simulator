@@ -1,15 +1,25 @@
 class_name AimAssist
 extends Node3D
 
-## Studio 4K 3D aiming & shot-prediction overlay driven by C++ preview_shot.
-## Replaces legacy 1-px PRIMITIVE_LINES with anti-aliased flat XZ ribbon strips,
-## Fresnel glass ghost ball, contact kiss dot, pocket highlight ring, and chevron arrow.
+## Studio 4K 3D aiming & shot-prediction overlay.
+## - GEOMETRIC_PRO ("geometric_pro"): pure 2D XZ geometric ray + neutral ghost ring + 0.16m truncated stub (zero preview_shot calls).
+## - SIGHT_LINE ("sight_line"): pure 2D XZ cue sight ray only (zero preview_shot calls).
+## - PRO_NONE ("pro_none"): no aiming overlay (zero preview_shot calls).
+## - PHYSICS_LAB ("physics_lab"): full C++ preview_shot physics trajectory & teaching aids.
+## Also provides dedicated post-shot error comparison ribbon layers.
+
+const _GeometricAim := preload("res://scripts/training/geometric_aim.gd")
+
+const MODE_GEOMETRIC_PRO := "geometric_pro"
+const MODE_SIGHT_LINE := "sight_line"
+const MODE_PRO_NONE := "pro_none"
+const MODE_PHYSICS_LAB := "physics_lab"
 
 enum Level {
-	CLEAN_PRO = 0,
-	TRAINING = 1,
-	BASIC = 2,
-	OFF = 3,
+	GEOMETRIC_PRO = 0,
+	SIGHT_LINE = 1,
+	PRO_NONE = 2,
+	PHYSICS_LAB = 3,
 }
 
 # Refined studio palette (high contrast on both Xingpai green and Joy blue cloth).
@@ -21,7 +31,12 @@ const COL_SCRATCH_CORAL := Color(1.0, 0.28, 0.30, 0.94)
 const COL_CUE_CYAN := Color(0.42, 0.86, 1.0, 0.82)
 const COL_TANGENT_GOLD := Color(1.0, 0.88, 0.28, 0.80)
 const COL_REF_WHITE := Color(1.0, 1.0, 1.0, 0.28)
-const COL_BASIC_RING := Color(0.96, 0.98, 1.0, 0.76)
+const COL_GEO_RING := Color(0.96, 0.95, 0.90, 0.86)
+const COL_GEO_KISS := Color(0.98, 0.92, 0.72, 0.92)
+const COL_GEO_STUB := Color(0.98, 0.90, 0.66, 0.92)
+const COL_ERR_GEO_GRAY := Color(0.76, 0.80, 0.86, 0.72)
+const COL_ERR_ACTUAL_CUE := Color(0.24, 0.92, 1.0, 0.92)
+const COL_ERR_ACTUAL_OBJ := Color(1.0, 0.64, 0.16, 0.94)
 
 # Vertical offsets just above cloth (y = 0) with deterministic material render_priority.
 const Y_STRAIGHT_REF := 0.0022
@@ -32,19 +47,125 @@ const Y_AIM_BEAM := 0.0028
 const Y_OBJ_ARROW := 0.0030
 const Y_POCKET_RING := 0.0032
 const Y_KISS_DOT := 0.0034
+const Y_ERR_GEO := 0.0036
+const Y_ERR_CUE := 0.0038
+const Y_ERR_OBJ := 0.0040
 
-var level: int = Level.CLEAN_PRO
+const _AIM_LAYER_KEYS := [
+	"straight_ref",
+	"cue_run",
+	"landing_ring",
+	"tangent",
+	"ghost_ring",
+	"aim_beam",
+	"obj_arrow",
+	"obj_head",
+	"pocket_ring",
+	"kiss_dot",
+]
+const _ERROR_LAYER_KEYS := [
+	"err_geo_ref",
+	"err_actual_cue",
+	"err_actual_obj",
+]
+
+var level: int = Level.GEOMETRIC_PRO
 var _ball_radius: float = 0.028575
 var _pockets_by_id: Dictionary = {} # pocket_id (int) -> {center: Vector2, drop_radius: float}
 
 var _ribbon_shader: Shader = null
 var _ghost_shader: Shader = null
 var _last_preview: Dictionary = {}
+var _last_geometric: Dictionary = {}
 
 # Layer mesh instances (kept as separate ImmediateMesh nodes so each gets exact shader uniforms & render_priority).
 var _layers: Dictionary = {} # key -> {inst: MeshInstance3D, mesh: ImmediateMesh, mat: ShaderMaterial}
 var _ghost_mesh_inst: MeshInstance3D = null
 var _ghost_mat: ShaderMaterial = null
+
+
+static func is_valid_mode_id(mode_id: String) -> bool:
+	return (
+		mode_id == MODE_GEOMETRIC_PRO
+		or mode_id == MODE_SIGHT_LINE
+		or mode_id == MODE_PRO_NONE
+		or mode_id == MODE_PHYSICS_LAB
+	)
+
+
+static func mode_to_level(mode_id: String) -> int:
+	match mode_id:
+		MODE_GEOMETRIC_PRO:
+			return Level.GEOMETRIC_PRO
+		MODE_SIGHT_LINE:
+			return Level.SIGHT_LINE
+		MODE_PRO_NONE:
+			return Level.PRO_NONE
+		MODE_PHYSICS_LAB:
+			return Level.PHYSICS_LAB
+		_:
+			return Level.GEOMETRIC_PRO
+
+
+static func level_to_mode(lvl: int) -> String:
+	match lvl:
+		Level.GEOMETRIC_PRO:
+			return MODE_GEOMETRIC_PRO
+		Level.SIGHT_LINE:
+			return MODE_SIGHT_LINE
+		Level.PRO_NONE:
+			return MODE_PRO_NONE
+		Level.PHYSICS_LAB:
+			return MODE_PHYSICS_LAB
+		_:
+			return MODE_GEOMETRIC_PRO
+
+
+static func get_mode_display_name(mode_id: String) -> String:
+	match mode_id:
+		MODE_GEOMETRIC_PRO:
+			return "实战短线"
+		MODE_SIGHT_LINE:
+			return "老炮准星"
+		MODE_PRO_NONE:
+			return "职业盲打"
+		MODE_PHYSICS_LAB:
+			return "物理透视"
+		_:
+			return "实战短线"
+
+
+static func migrate_legacy_level(raw: Variant, allow_physics_lab: bool = false) -> String:
+	if raw is String:
+		var s := (raw as String).strip_edges().to_lower()
+		match s:
+			MODE_GEOMETRIC_PRO, "clean_pro":
+				return MODE_GEOMETRIC_PRO
+			MODE_SIGHT_LINE, "basic":
+				return MODE_SIGHT_LINE
+			MODE_PRO_NONE, "off":
+				return MODE_PRO_NONE
+			MODE_PHYSICS_LAB, "training":
+				return MODE_PHYSICS_LAB if allow_physics_lab else MODE_GEOMETRIC_PRO
+			_:
+				return MODE_GEOMETRIC_PRO
+	if raw is int or raw is float:
+		var fv := float(raw)
+		if not is_finite(fv):
+			return MODE_GEOMETRIC_PRO
+		var iv := int(round(fv))
+		match iv:
+			0:
+				return MODE_GEOMETRIC_PRO
+			1:
+				return MODE_PHYSICS_LAB if allow_physics_lab else MODE_GEOMETRIC_PRO
+			2:
+				return MODE_SIGHT_LINE
+			3:
+				return MODE_PRO_NONE
+			_:
+				return MODE_GEOMETRIC_PRO
+	return MODE_GEOMETRIC_PRO
 
 
 func setup(ball_radius: float, pockets: Array = []) -> void:
@@ -79,6 +200,11 @@ func setup(ball_radius: float, pockets: Array = []) -> void:
 	_create_layer("obj_head", "ObjectArrowHead", 0.0, 0.52, 2.0, 0.40, 0.0, 0.28, 2, 5)
 	_create_layer("pocket_ring", "TargetPocketRing", 0.0, 0.52, 2.0, 0.34, 1.8, 0.28, 0, 6)
 	_create_layer("kiss_dot", "ContactKissDot", 0.0, 0.52, 2.0, 0.46, 0.0, 0.34, 1, 7)
+
+	# Dedicated post-shot error comparison overlay layers (never mixed into realtime aiming).
+	_create_layer("err_geo_ref", "ErrorGeoRef", 0.032, 0.46, 2.0, 0.28, 0.0, 0.20, 0, 9)
+	_create_layer("err_actual_cue", "ErrorActualCue", 0.0, 0.52, 2.2, 0.38, 0.0, 0.28, 0, 10)
+	_create_layer("err_actual_obj", "ErrorActualObj", 0.0, 0.52, 2.2, 0.40, 0.0, 0.30, 0, 11)
 
 	# Translucent Fresnel ghost ball sphere.
 	var sphere := SphereMesh.new()
@@ -140,44 +266,54 @@ func _create_layer(
 	}
 
 
-func cycle_level() -> int:
-	level = (level + 1) % 4
-	if level == Level.OFF:
+func get_mode_id() -> String:
+	return level_to_mode(level)
+
+
+func set_mode_id(mode_id: String) -> String:
+	var resolved := mode_id if is_valid_mode_id(mode_id) else MODE_GEOMETRIC_PRO
+	set_level(mode_to_level(resolved))
+	return get_mode_id()
+
+
+func cycle_level(allow_physics_lab: bool = true) -> int:
+	if allow_physics_lab:
+		level = (level + 1) % 4
+	else:
+		if level >= Level.PRO_NONE:
+			level = Level.GEOMETRIC_PRO
+		else:
+			level += 1
+	if level == Level.PRO_NONE:
 		clear()
 	return level
 
 
 func set_level(new_level: int) -> int:
 	level = clampi(new_level, 0, 3)
-	if level == Level.OFF:
+	if level == Level.PRO_NONE:
 		clear()
 	return level
 
 
 func get_level_name() -> String:
-	match level:
-		Level.CLEAN_PRO:
-			return "简洁实战"
-		Level.TRAINING:
-			return "教学详解"
-		Level.BASIC:
-			return "基础瞄准"
-		Level.OFF:
-			return "关闭"
-		_:
-			return "关闭"
+	return get_mode_display_name(get_mode_id())
 
 
 func shows_spin_arrow() -> bool:
-	return level == Level.TRAINING
+	return level == Level.PHYSICS_LAB
 
 
 func uses_physics_preview() -> bool:
-	return level == Level.CLEAN_PRO or level == Level.TRAINING
+	return level == Level.PHYSICS_LAB
 
 
 func get_last_preview() -> Dictionary:
 	return _last_preview
+
+
+func get_last_geometric() -> Dictionary:
+	return _last_geometric
 
 
 func get_layer_mesh(key: String) -> ImmediateMesh:
@@ -191,12 +327,69 @@ func is_ghost_visible() -> bool:
 
 
 func clear() -> void:
-	for key in _layers.keys():
-		var m := _layers[key]["mesh"] as ImmediateMesh
-		if m != null:
-			m.clear_surfaces()
+	for key in _AIM_LAYER_KEYS:
+		if _layers.has(key):
+			var m := _layers[key]["mesh"] as ImmediateMesh
+			if m != null:
+				m.clear_surfaces()
 	if _ghost_mesh_inst != null:
 		_ghost_mesh_inst.visible = false
+
+
+func clear_error_comparison() -> void:
+	for key in _ERROR_LAYER_KEYS:
+		if _layers.has(key):
+			var m := _layers[key]["mesh"] as ImmediateMesh
+			if m != null:
+				m.clear_surfaces()
+
+
+func render_error_comparison(analysis: Dictionary) -> void:
+	if _layers.is_empty():
+		return
+	clear_error_comparison()
+	if analysis.is_empty():
+		return
+
+	# 1. Pre-shot pure geometric reference (dashed neutral gray).
+	var geo_cue_pts := _to_vec3_array_flexible(analysis.get("overlay_geo_cue_points", []))
+	if geo_cue_pts.size() < 2:
+		var gc: Variant = analysis.get("geometric_cue_pos", null)
+		var gg: Variant = analysis.get("geometric_ghost_pos", null)
+		if gc is Vector3 and gg is Vector3 and (gc as Vector3).distance_to(gg as Vector3) > 0.01:
+			geo_cue_pts = [gc as Vector3, gg as Vector3]
+	if geo_cue_pts.size() >= 2:
+		var trimmed_geo := _trim_polyline_start(geo_cue_pts, _ball_radius * 0.95)
+		if trimmed_geo.size() >= 2:
+			_emit_ribbon("err_geo_ref", trimmed_geo, Y_ERR_GEO, 0.0075, COL_ERR_GEO_GRAY, 0.72, 0.56)
+
+	# 2. Actual cue ball launch trajectory (solid bright cyan).
+	var act_cue_pts := _to_vec3_array_flexible(analysis.get("overlay_actual_cue_points", []))
+	if act_cue_pts.size() < 2:
+		var gc2: Variant = analysis.get("geometric_cue_pos", null)
+		var ld: Variant = analysis.get("initial_launch_dir", null)
+		if gc2 is Vector3 and ld is Vector3 and (ld as Vector3).length_squared() > 1e-8:
+			var p0 := gc2 as Vector3
+			var d0 := (ld as Vector3).normalized()
+			act_cue_pts = [p0, p0 + d0 * 0.65]
+	if act_cue_pts.size() >= 2:
+		var trimmed_act_cue := _trim_polyline_start(act_cue_pts, _ball_radius * 0.95)
+		if trimmed_act_cue.size() >= 2:
+			_emit_ribbon("err_actual_cue", trimmed_act_cue, Y_ERR_CUE, 0.0090, COL_ERR_ACTUAL_CUE, 0.92, 0.78)
+
+	# 3. Actual object ball departure trajectory (solid bright orange-gold).
+	var act_obj_pts := _to_vec3_array_flexible(analysis.get("overlay_actual_obj_points", []))
+	if act_obj_pts.size() < 2:
+		var oc: Variant = analysis.get("geometric_obj_pos", null)
+		var od: Variant = analysis.get("actual_object_dir", null)
+		if oc is Vector3 and od is Vector3 and (od as Vector3).length_squared() > 1e-8:
+			var op0 := oc as Vector3
+			var od0 := (od as Vector3).normalized()
+			act_obj_pts = [op0, op0 + od0 * 0.45]
+	if act_obj_pts.size() >= 2:
+		var trimmed_act_obj := _trim_polyline_start(act_obj_pts, _ball_radius * 0.95)
+		if trimmed_act_obj.size() >= 2:
+			_emit_ribbon("err_actual_obj", trimmed_act_obj, Y_ERR_OBJ, 0.0095, COL_ERR_ACTUAL_OBJ, 0.94, 0.76)
 
 
 func update_overlay(cue_pos: Vector3, aim_yaw: float, bridge: SimBridge, state: Dictionary, shot_input: Dictionary) -> void:
@@ -204,8 +397,9 @@ func update_overlay(cue_pos: Vector3, aim_yaw: float, bridge: SimBridge, state: 
 		return
 	clear()
 
-	if level == Level.OFF:
+	if level == Level.PRO_NONE:
 		_last_preview = {}
+		_last_geometric = {}
 		return
 
 	var aim_dir := Vector3(cos(aim_yaw), 0.0, sin(aim_yaw))
@@ -214,21 +408,31 @@ func update_overlay(cue_pos: Vector3, aim_yaw: float, bridge: SimBridge, state: 
 	else:
 		aim_dir = aim_dir.normalized()
 
+	# Pure geometric modes: strictly ZERO calls to bridge.preview_shot().
+	if level == Level.GEOMETRIC_PRO or level == Level.SIGHT_LINE:
+		_last_preview = {}
+		var geom: Dictionary = bridge.get_table_geometry() if (bridge != null and bridge.is_ready()) else {}
+		var elev := float(shot_input.get("elevation_deg", 0.0))
+		var geo: Dictionary = _GeometricAim.compute_aim(cue_pos, aim_yaw, geom, state, elev, 0.16)
+		_last_geometric = geo
+		if level == Level.SIGHT_LINE:
+			_render_sight_line(cue_pos, aim_dir, geo)
+		else:
+			_render_geometric_pro(cue_pos, aim_dir, geo)
+		return
+
+	# PHYSICS_LAB mode: full C++ physics preview with caller_tag="realtime_aim".
+	_last_geometric = {}
 	var preview: Dictionary = {}
 	if bridge != null and bridge.is_ready() and not state.is_empty():
-		preview = bridge.preview_shot(state, shot_input, 2.2)
-
-	if level == Level.BASIC:
-		_last_preview = {}
-		_render_basic(cue_pos, aim_dir, preview)
-		return
+		preview = bridge.preview_shot(state, shot_input, 2.2, "realtime_aim")
 
 	_last_preview = preview
 	if preview.is_empty():
 		_render_fallback_beam(cue_pos, aim_dir)
 		return
 
-	var is_training := (level == Level.TRAINING)
+	var is_training := true
 	var cue_pts := _to_vec3_array(preview.get("cue_points", []))
 	var obj_pts := _to_vec3_array(preview.get("object_points", []))
 	var first_obj_id := int(preview.get("first_contact_ball_id", -1))
@@ -306,7 +510,7 @@ func update_overlay(cue_pos: Vector3, aim_yaw: float, bridge: SimBridge, state: 
 				var land_pts := _build_circle_points(end_pt.x, end_pt.z, _ball_radius * 0.55, 32)
 				_emit_ribbon("landing_ring", land_pts, Y_CUE_RUN, 0.0040, COL_CUE_CYAN, 0.68, 0.68, true)
 
-		# 6. Training-mode extras: 90° tangent separation indicator + squirt/swerve straight reference.
+		# 6. Physics lab extras: 90° tangent separation indicator + squirt/swerve straight reference.
 		if is_training:
 			var t_arr: Array = preview.get("tangent_dir", [])
 			if t_arr.size() == 3:
@@ -354,33 +558,68 @@ func update_overlay(cue_pos: Vector3, aim_yaw: float, bridge: SimBridge, state: 
 				_emit_ribbon("straight_ref", ref_pts, Y_STRAIGHT_REF, 0.0045, COL_REF_WHITE, 0.28, 0.18)
 
 
-func _render_basic(cue_pos: Vector3, aim_dir: Vector3, preview: Dictionary) -> void:
-	if preview.is_empty():
-		_render_fallback_beam(cue_pos, aim_dir)
+func _render_sight_line(cue_pos: Vector3, aim_dir: Vector3, geo: Dictionary) -> void:
+	var cue_end := geo.get("cue_end_pos", cue_pos + aim_dir * 1.60) as Vector3
+	var start_trim := _ball_radius * 0.95
+	var seg_len := Vector2(cue_end.x - cue_pos.x, cue_end.z - cue_pos.z).length()
+	if seg_len > start_trim + 0.006:
+		var beam_pts: Array[Vector3] = [cue_pos + aim_dir * start_trim, cue_end]
+		_emit_ribbon("aim_beam", beam_pts, Y_AIM_BEAM, 0.0105, COL_AIM_WHITE, 0.94, 0.88)
+
+
+func _render_geometric_pro(cue_pos: Vector3, aim_dir: Vector3, geo: Dictionary) -> void:
+	var cue_end := geo.get("cue_end_pos", cue_pos + aim_dir * 1.60) as Vector3
+	var start_trim := _ball_radius * 0.95
+	var seg_len := Vector2(cue_end.x - cue_pos.x, cue_end.z - cue_pos.z).length()
+	if seg_len > start_trim + 0.006:
+		var beam_pts: Array[Vector3] = [cue_pos + aim_dir * start_trim, cue_end]
+		_emit_ribbon("aim_beam", beam_pts, Y_AIM_BEAM, 0.011, COL_AIM_WHITE, 0.94, 0.94)
+
+	if not bool(geo.get("has_ball_hit", false)):
 		return
 
-	var cue_pts := _to_vec3_array(preview.get("cue_points", []))
-	var first_obj_id := int(preview.get("first_contact_ball_id", -1))
-	var g_arr: Array = preview.get("ghost_ball_pos", [])
-	if first_obj_id >= 0 and g_arr.size() == 3:
-		var ghost_pos := Vector3(float(g_arr[0]), _ball_radius, float(g_arr[2]))
-		var split := _split_cue_points_at_ghost(cue_pts, ghost_pos)
-		var pre_pts := _trim_polyline_start(split["pre"] as Array[Vector3], _ball_radius * 0.95)
-		if pre_pts.size() >= 2:
-			_emit_ribbon("aim_beam", pre_pts, Y_AIM_BEAM, 0.011, COL_AIM_WHITE, 0.94, 0.94)
-		elif cue_pos.distance_to(ghost_pos) > _ball_radius * 1.05:
-			var fallback_pre: Array[Vector3] = [cue_pos + aim_dir * (_ball_radius * 0.95), ghost_pos]
-			_emit_ribbon("aim_beam", fallback_pre, Y_AIM_BEAM, 0.011, COL_AIM_WHITE, 0.94, 0.94)
-		var ring_pts := _build_circle_points(ghost_pos.x, ghost_pos.z, _ball_radius, 48)
-		_emit_ribbon("ghost_ring", ring_pts, Y_GHOST_RING, 0.0042, COL_BASIC_RING, 0.78, 0.78, true)
+	# Neutral white/soft-gold ghost ring & contact kiss dot (never green/red, no 3D ghost sphere).
+	var ghost_pos := geo.get("ghost_pos", Vector3.ZERO) as Vector3
+	var kiss_pos := geo.get("kiss_pos", Vector3.ZERO) as Vector3
+	var ring_pts := _build_circle_points(ghost_pos.x, ghost_pos.z, _ball_radius, 48)
+	_emit_ribbon("ghost_ring", ring_pts, Y_GHOST_RING, 0.0044, COL_GEO_RING, 0.86, 0.86, true)
+	_emit_quad_marker("kiss_dot", kiss_pos, Vector3.RIGHT, Y_KISS_DOT, 0.0082, 0.0082, COL_GEO_KISS, 0.94)
+
+	# Short truncated neutral gold-white geometric target direction stub (max 0.16m).
+	if not bool(geo.get("show_target_stub", false)):
+		return
+	var alpha := clampf(float(geo.get("target_stub_alpha", 0.0)), 0.0, 1.0)
+	if alpha <= 1e-4:
+		return
+
+	var obj_center := geo.get("obj_center", Vector3.ZERO) as Vector3
+	var stub_end := geo.get("target_stub_end", Vector3.ZERO) as Vector3
+	var obj_dir := geo.get("obj_dir", Vector3.ZERO) as Vector3
+	if obj_dir.length_squared() < 1e-8:
+		return
+	obj_dir = Vector3(obj_dir.x, 0.0, obj_dir.z).normalized()
+
+	var total_stub_len := Vector2(stub_end.x - obj_center.x, stub_end.z - obj_center.z).length()
+	var vis_len := total_stub_len - start_trim
+	if vis_len <= 0.006:
+		return
+
+	var stub_start := obj_center + obj_dir * start_trim
+	var head_len := 0.032
+	var head_w := 0.028
+	var a_start := 0.92 * alpha
+	var a_end := 0.62 * alpha
+
+	if vis_len >= head_len + 0.012:
+		var shaft_end := stub_end - obj_dir * (head_len * 0.36)
+		var shaft_pts: Array[Vector3] = [stub_start, shaft_end]
+		_emit_ribbon("obj_arrow", shaft_pts, Y_OBJ_ARROW, 0.011, COL_GEO_STUB, a_start, a_end)
+		var head_center := Vector3(stub_end.x, Y_OBJ_ARROW, stub_end.z) - obj_dir * (head_len * 0.42)
+		_emit_quad_marker("obj_head", head_center, obj_dir, Y_OBJ_ARROW, head_w, head_len, COL_GEO_STUB, maxf(a_end, 0.72 * alpha))
 	else:
-		var trimmed := _trim_polyline_start(cue_pts, _ball_radius * 0.95)
-		var res := _truncate_polyline(trimmed, 3.2, 1, 0.0)
-		var beam_pts := res["points"] as Array[Vector3]
-		if beam_pts.size() >= 2:
-			_emit_ribbon("aim_beam", beam_pts, Y_AIM_BEAM, 0.011, COL_AIM_WHITE, 0.94, 0.88)
-		else:
-			_render_fallback_beam(cue_pos, aim_dir)
+		# Clipped very close to an obstacle: draw short non-penetrating shaft only.
+		var short_pts: Array[Vector3] = [stub_start, stub_end]
+		_emit_ribbon("obj_arrow", short_pts, Y_OBJ_ARROW, 0.010, COL_GEO_STUB, a_start, a_end)
 
 
 func _render_fallback_beam(cue_pos: Vector3, aim_dir: Vector3) -> void:
@@ -831,6 +1070,19 @@ func _to_vec3_array(raw: Variant) -> Array[Vector3]:
 		return out
 	for elem in raw as Array:
 		if elem is Array and (elem as Array).size() == 3:
+			var a := elem as Array
+			out.append(Vector3(float(a[0]), float(a[1]), float(a[2])))
+	return out
+
+
+func _to_vec3_array_flexible(raw: Variant) -> Array[Vector3]:
+	var out: Array[Vector3] = []
+	if not (raw is Array):
+		return out
+	for elem in raw as Array:
+		if elem is Vector3:
+			out.append(elem as Vector3)
+		elif elem is Array and (elem as Array).size() >= 3:
 			var a := elem as Array
 			out.append(Vector3(float(a[0]), float(a[1]), float(a[2])))
 	return out

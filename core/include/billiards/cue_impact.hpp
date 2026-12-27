@@ -7,6 +7,18 @@
 
 namespace billiards {
 
+struct CueTipResolution {
+    double requested_tip_x = 0.0;
+    double requested_tip_y = 0.0;
+    double executed_tip_x = 0.0;
+    double executed_tip_y = 0.0;
+    double contact_tip_x = 0.0;
+    double contact_tip_y = 0.0;
+    double requested_norm = 0.0;
+    bool exceeded_limit = false;
+    double excess_ratio = 0.0;
+};
+
 struct CueStrikeResult {
     double impulse = 0.0;
     double squirt_angle_rad = 0.0;
@@ -38,6 +50,11 @@ struct CueClearanceResult {
     int blocker_ball_id = -1;
     double blocker_dist = 0.0;
 };
+
+// Resolves raw requested cue tip coordinates into safely clamped contact coordinates while
+// preserving uncut exceedance metadata for unified strike, clearance, and miscue modeling.
+CueTipResolution resolve_cue_tip_contact(const PhysicsConfig& cfg,
+                                         const ShotInput& input) noexcept;
 
 // Returns the table rail/cushion/leather-casting obstacle height above slate at XZ (0 = open).
 double table_obstacle_height_at(const TableGeometry& geom, Vec2 xz);

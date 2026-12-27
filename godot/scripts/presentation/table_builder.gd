@@ -38,6 +38,12 @@ var _reflection_probe: ReflectionProbe = null
 var _cloth_mat: ShaderMaterial = null
 var _cushion_mat: StandardMaterial3D = null
 var _lip_mat: StandardMaterial3D = null
+var _wood_mat: StandardMaterial3D = null
+var _chrome_mat: StandardMaterial3D = null
+var _built_geometry_sig: String = ""
+var _table_model_id: String = "xingpai_pro"
+var _active_table_profile: Dictionary = {}
+var _using_table_pattern: bool = false
 var _cloth_theme: String = "green"
 var _reflection_probe_enabled: bool = true
 var _shadow_quality: int = 3
@@ -196,10 +202,12 @@ func set_cloth_theme(theme_name: String) -> void:
 	var key := theme_name.to_lower()
 	if not CLOTH_THEMES.has(key):
 		key = "green"
-	var changed := (key != _cloth_theme)
+	var changed := (key != _cloth_theme) or _using_table_pattern
 	_cloth_theme = key
+	_using_table_pattern = false
 	var pal: Dictionary = CLOTH_THEMES[key]
 	if _cloth_mat != null:
+		_cloth_mat.set_shader_parameter("cloth_pattern_strength", 0.0)
 		_cloth_mat.set_shader_parameter("cloth_base", pal["base"])
 		_cloth_mat.set_shader_parameter("cloth_edge", pal["edge"])
 		_cloth_mat.set_shader_parameter("cloth_sheen", pal["sheen"])
@@ -216,9 +224,95 @@ func get_cloth_theme() -> String:
 	return _cloth_theme
 
 
+func get_table_model_id() -> String:
+	return _table_model_id
+
+
+func apply_table_model(table_profile: Dictionary, geometry: Dictionary = {}) -> bool:
+	if table_profile.is_empty():
+		return false
+	var prev_model_id := _table_model_id
+	var was_patterned := _using_table_pattern
+	var new_id := str(table_profile.get("id", _table_model_id)).strip_edges()
+	if new_id.is_empty():
+		new_id = "xingpai_pro"
+	_table_model_id = new_id
+	_active_table_profile = table_profile.duplicate(true)
+
+	var rebuilt := false
+	if not geometry.is_empty():
+		var next_sig := _compute_geometry_sig(geometry)
+		if next_sig != _built_geometry_sig or _cloth_mat == null:
+			build(geometry)
+			rebuilt = true
+
+	if not rebuilt:
+		_apply_table_visuals(_active_table_profile)
+		var changed := (prev_model_id != _table_model_id) or not was_patterned
+		if changed and _reflection_probe != null and not _vr_low_spec_lighting:
+			_rebuild_reflection_probe()
+	return true
+
+
+func _compute_geometry_sig(geometry: Dictionary) -> String:
+	return "%.6f|%.6f|%.6f|%.6f|%.6f|%.6f|%.6f" % [
+		float(geometry.get("length", 2.540)),
+		float(geometry.get("width", 1.270)),
+		float(geometry.get("cushion_height", 0.03629)),
+		float(geometry.get("corner_opening", 0.085)),
+		float(geometry.get("side_opening", 0.087)),
+		float(geometry.get("corner_jaw_radius", 0.045)),
+		float(geometry.get("side_jaw_radius", 0.040)),
+	]
+
+
+func _apply_table_visuals(table_profile: Dictionary) -> void:
+	var vis_var: Variant = table_profile.get("visual", {})
+	if not (vis_var is Dictionary):
+		return
+	var vis: Dictionary = vis_var
+	if _cloth_mat != null:
+		if vis.has("base"):
+			_cloth_mat.set_shader_parameter("cloth_base", vis["base"])
+		if vis.has("edge"):
+			_cloth_mat.set_shader_parameter("cloth_edge", vis["edge"])
+		if vis.has("sheen"):
+			_cloth_mat.set_shader_parameter("cloth_sheen", vis["sheen"])
+		if vis.has("marking"):
+			_cloth_mat.set_shader_parameter("marking_color", vis["marking"])
+		var cloth_tex_path := str(vis.get("cloth_tex", ""))
+		var pattern_tex: Texture2D = null
+		if not cloth_tex_path.is_empty() and ResourceLoader.exists(cloth_tex_path):
+			pattern_tex = load(cloth_tex_path) as Texture2D
+		if pattern_tex != null:
+			var strength := clampf(float(vis.get("cloth_pattern_strength", 0.88)), 0.0, 1.0)
+			_cloth_mat.set_shader_parameter("cloth_pattern_tex", pattern_tex)
+			_cloth_mat.set_shader_parameter("cloth_pattern_strength", strength)
+			_using_table_pattern = strength > 0.001
+		else:
+			_cloth_mat.set_shader_parameter("cloth_pattern_strength", 0.0)
+			_using_table_pattern = false
+	if _cushion_mat != null and vis.has("cushion"):
+		_cushion_mat.albedo_color = vis["cushion"]
+	if _lip_mat != null and vis.has("lip"):
+		_lip_mat.albedo_color = vis["lip"]
+	if _wood_mat != null:
+		var wood_tex_path := str(vis.get("wood_tex", ""))
+		if not wood_tex_path.is_empty() and ResourceLoader.exists(wood_tex_path):
+			var wtex := load(wood_tex_path) as Texture2D
+			if wtex != null:
+				_wood_mat.albedo_texture = wtex
+		if vis.has("wood_tint"):
+			_wood_mat.albedo_color = vis["wood_tint"]
+	if _chrome_mat != null and vis.has("metal_color"):
+		_chrome_mat.albedo_color = vis["metal_color"]
+
+
 func build(geometry: Dictionary) -> void:
 	for child in get_children():
+		remove_child(child)
 		child.queue_free()
+	_canopy_root = null
 	_canopy_lights.clear()
 	_reflection_probe = null
 
@@ -244,10 +338,10 @@ func build(geometry: Dictionary) -> void:
 		_cloth_mat.set_shader_parameter("ball_ao_positions", _last_ball_ao)
 		_cloth_mat.set_shader_parameter("ball_ao_count", _last_ball_ao_count)
 
-	var wood_mat := _make_rosewood_material()
+	_wood_mat = _make_rosewood_material()
 	var apron_light_mat := _make_standard_material(Color(0.75, 0.76, 0.74), 0.36, 0.22, 0.16)
 	var apron_dark_mat := _make_standard_material(Color(0.08, 0.06, 0.055), 0.58, 0.05, 0.05)
-	var chrome_mat := _make_standard_material(Color(0.80, 0.82, 0.84), 0.24, 0.88, 0.22)
+	_chrome_mat = _make_standard_material(Color(0.80, 0.82, 0.84), 0.24, 0.88, 0.22)
 	var pocket_dark_mat := _make_standard_material(Color(0.012, 0.012, 0.015), 0.96, 0.0, 0.0)
 	pocket_dark_mat.cull_mode = BaseMaterial3D.CULL_DISABLED
 	var sight_mat := _make_standard_material(Color(0.94, 0.90, 0.78), 0.20, 0.15, 0.45)
@@ -258,11 +352,14 @@ func build(geometry: Dictionary) -> void:
 	_build_cushions(segments, h_c, _cushion_mat)
 	_build_jaws(jaws, pockets, hx, hz, h_c, _cushion_mat)
 	_build_pockets(pockets, hx, hz, pocket_dark_mat, leather_cream_mat, net_mat)
-	_build_outer_frame_and_rails(hx, hz, wood_mat, apron_light_mat, apron_dark_mat, chrome_mat, sight_mat)
-	_build_legs(hx, hz, apron_light_mat, chrome_mat, wood_mat)
-	_build_room_environment(hx, hz, wood_mat)
+	_build_outer_frame_and_rails(hx, hz, _wood_mat, apron_light_mat, apron_dark_mat, _chrome_mat, sight_mat)
+	_build_legs(hx, hz, apron_light_mat, _chrome_mat, _wood_mat)
+	_build_room_environment(hx, hz, _wood_mat)
 	_build_overhead_canopy(hx, hz)
+	if not _active_table_profile.is_empty():
+		_apply_table_visuals(_active_table_profile)
 	_build_reflection_probe()
+	_built_geometry_sig = _compute_geometry_sig(geometry)
 
 
 func _make_cloth_material(
@@ -283,6 +380,7 @@ func _make_cloth_material(
 	mat.set_shader_parameter("ball_ao_radius", ball_r)
 	mat.set_shader_parameter("cloth_normal_tex", cloth_norm)
 	mat.set_shader_parameter("cloth_normal_depth", 0.30)
+	mat.set_shader_parameter("cloth_pattern_strength", 0.0)
 	mat.set_shader_parameter("contact_ao_enabled", 1.0 if _contact_ao_enabled else 0.0)
 	var zeros := PackedVector4Array()
 	zeros.resize(16)

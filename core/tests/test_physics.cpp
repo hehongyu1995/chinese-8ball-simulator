@@ -826,6 +826,284 @@ void test_cue_clearance_and_elevated_pinch() {
     }
 }
 
+// ---------------------------------------------------------------------------
+// Test 14: TableSpec JSON Codec, Validation Guardrails & Wide vs Tight Pockets
+// ---------------------------------------------------------------------------
+void test_table_spec_json_and_pocket_tolerance() {
+    std::cout << "\n[Test 14] TableSpec JSON, Safety Validation & Wide (91mm) vs Tight (80mm) Pockets\n";
+    std::string err;
+
+    // 14a: Default TableSpec full JSON round-trip.
+    const TableSpec def_spec{};
+    TableSpec parsed_spec;
+    parsed_spec.corner_opening = 0.091;
+    parsed_spec.length = 2.40;
+    const std::string def_json = to_json(def_spec);
+    check(from_json(def_json, parsed_spec, &err), "Default TableSpec JSON round-trip parse: " + err);
+    check(approx_eq(parsed_spec.length, def_spec.length, 1e-12) &&
+          approx_eq(parsed_spec.width, def_spec.width, 1e-12) &&
+          approx_eq(parsed_spec.ball_radius, def_spec.ball_radius, 1e-12) &&
+          approx_eq(parsed_spec.corner_opening, def_spec.corner_opening, 1e-12) &&
+          approx_eq(parsed_spec.side_opening, def_spec.side_opening, 1e-12) &&
+          approx_eq(parsed_spec.corner_jaw_radius, def_spec.corner_jaw_radius, 1e-12) &&
+          approx_eq(parsed_spec.side_jaw_radius, def_spec.side_jaw_radius, 1e-12) &&
+          approx_eq(parsed_spec.corner_drop_offset, def_spec.corner_drop_offset, 1e-12) &&
+          approx_eq(parsed_spec.corner_drop_radius, def_spec.corner_drop_radius, 1e-12) &&
+          approx_eq(parsed_spec.side_drop_offset, def_spec.side_drop_offset, 1e-12) &&
+          approx_eq(parsed_spec.side_drop_radius, def_spec.side_drop_radius, 1e-12) &&
+          approx_eq(parsed_spec.head_spot_x, def_spec.head_spot_x, 1e-12) &&
+          approx_eq(parsed_spec.foot_spot_x, def_spec.foot_spot_x, 1e-12),
+          "All 15 TableSpec fields preserved on JSON round-trip");
+
+    // 14b: Out-of-range and degenerate TableSpec rejected without mutating output.
+    TableSpec guard_spec = def_spec;
+    guard_spec.corner_opening = 0.088;
+    check(!from_json("{\"corner_opening\": 0.050}", guard_spec, &err),
+          "Out-of-range corner_opening (50mm) rejected");
+    check(approx_eq(guard_spec.corner_opening, 0.088, 1e-12),
+          "Rejected corner_opening leaves existing TableSpec intact");
+
+    check(!from_json("{\"corner_opening\": 0.120}", guard_spec, &err),
+          "Oversized corner_opening (120mm) rejected");
+    check(approx_eq(guard_spec.corner_opening, 0.088, 1e-12),
+          "Oversized rejection leaves existing TableSpec intact");
+
+    // Degenerate geometry: 2*0.032 + 0.012 = 0.076 -> corner_opening=0.076 fails strict '>' check.
+    check(!from_json("{\"ball_radius\": 0.032, \"corner_opening\": 0.076}", guard_spec, &err),
+          "Degenerate corner_opening <= 2*ball_radius + 0.012 rejected");
+    check(approx_eq(guard_spec.ball_radius, def_spec.ball_radius, 1e-12) &&
+          approx_eq(guard_spec.corner_opening, 0.088, 1e-12),
+          "Degenerate rejection leaves existing TableSpec untouched");
+
+    check(!from_json("{\"side_opening\": \"bad\"}", guard_spec, &err),
+          "Wrong-type TableSpec field rejected cleanly");
+    check(approx_eq(guard_spec.corner_opening, 0.088, 1e-12),
+          "Malformed TableSpec leaves existing TableSpec untouched");
+
+    // 14c: Wide (91mm corner / 93mm side) vs Tight (80mm corner / 82mm side) geometry & acceptance.
+    TableSpec wide_spec = def_spec;
+    TableSpec tight_spec = def_spec;
+    check(from_json("{\"corner_opening\": 0.091, \"side_opening\": 0.093}", wide_spec, &err),
+          "Wide 91mm/93mm TableSpec accepted");
+    check(from_json("{\"corner_opening\": 0.080, \"side_opening\": 0.082}", tight_spec, &err),
+          "Tight 80mm/82mm TableSpec accepted");
+
+    Simulator sim_wide(wide_spec);
+    Simulator sim_tight(tight_spec);
+
+    auto measure_pocket_gap = [](const TableGeometry& g, PocketKind kind) {
+        for (const auto& p : g.pockets) {
+            if (p.kind != kind) continue;
+            std::vector<const JawArc*> pair;
+            for (const auto& j : g.jaws) {
+                if (j.pocket_index == p.id) pair.push_back(&j);
+            }
+            if (pair.size() == 2) {
+                return (pair[0]->center - pair[1]->center).length() - pair[0]->radius - pair[1]->radius;
+            }
+        }
+        return 0.0;
+    };
+
+    const double wide_corner_gap = measure_pocket_gap(sim_wide.geometry(), PocketKind::Corner);
+    const double wide_side_gap = measure_pocket_gap(sim_wide.geometry(), PocketKind::Side);
+    const double tight_corner_gap = measure_pocket_gap(sim_tight.geometry(), PocketKind::Corner);
+    const double tight_side_gap = measure_pocket_gap(sim_tight.geometry(), PocketKind::Side);
+    std::cout << "    wide gaps        : corner=" << (wide_corner_gap * 1000.0)
+              << " mm, side=" << (wide_side_gap * 1000.0) << " mm\n"
+              << "    tight gaps       : corner=" << (tight_corner_gap * 1000.0)
+              << " mm, side=" << (tight_side_gap * 1000.0) << " mm\n";
+    check(approx_eq(wide_corner_gap, 0.091, 0.00005) && approx_eq(wide_side_gap, 0.093, 0.00005),
+          "Wide table geometry matches 91mm corner / 93mm side openings");
+    check(approx_eq(tight_corner_gap, 0.080, 0.00005) && approx_eq(tight_side_gap, 0.082, 0.00005),
+          "Tight table geometry matches 80mm corner / 82mm side openings");
+
+    // Sweep lateral offset into bottom-right corner pocket (45 deg): wide accepts larger offset than tight.
+    auto max_accepted_offset_mm = [](const Simulator& s) {
+        const double r = s.spec().ball_radius;
+        const double hx = s.spec().half_length();
+        const double hz = s.spec().half_width();
+        const double inv_s2 = 1.0 / std::sqrt(2.0);
+        double max_mm = 0.0;
+        for (int mm = 0; mm <= 32; ++mm) {
+            const double off = static_cast<double>(mm) * 0.001;
+            TableState st;
+            st.balls.push_back(make_ball(0, (hx - 0.60) - off * inv_s2, (hz - 0.60) + off * inv_s2, r));
+            ShotInput shot{0, deg_to_rad(45.0), 3.0, 0.0, 0.0, 0.0};
+            const ShotRecord rec = s.simulate_shot(st, shot);
+            const BallState* b = find_ball(rec.final_state.balls, 0);
+            if (b && b->state == MotionState::Pocketed) {
+                max_mm = static_cast<double>(mm);
+            }
+        }
+        return max_mm;
+    };
+
+    const double wide_tol_mm = max_accepted_offset_mm(sim_wide);
+    const double tight_tol_mm = max_accepted_offset_mm(sim_tight);
+    std::cout << "    corner tolerance : wide(91mm)=" << wide_tol_mm
+              << " mm vs tight(80mm)=" << tight_tol_mm << " mm\n";
+    check(wide_tol_mm >= tight_tol_mm + 3.0,
+          "Wide 91mm pocket has strictly greater straight-in lateral tolerance than tight 80mm pocket (>= +3 mm)");
+}
+
+// ---------------------------------------------------------------------------
+// Test 15: Shared CueTipResolution & Tapered Cue Radius Clearance
+// ---------------------------------------------------------------------------
+void test_cue_tip_resolution_and_taper_clearance() {
+    std::cout << "\n[Test 15] Shared CueTipResolution & Tapered Cue Tip Radius Clearance\n";
+    const TableSpec spec{};
+    const PhysicsConfig cfg{};
+
+    // 15a: In-bounds tip preserves exact coordinates with exceeded_limit == false.
+    {
+        const ShotInput in_bounds{0, 0.0, 3.0, 0.30, -0.40, 0.0};
+        const CueTipResolution res = resolve_cue_tip_contact(cfg, in_bounds);
+        check(!res.exceeded_limit &&
+              approx_eq(res.excess_ratio, 0.0, 1e-12) &&
+              approx_eq(res.requested_norm, 0.50, 1e-12) &&
+              approx_eq(res.contact_tip_x, 0.30, 1e-12) &&
+              approx_eq(res.contact_tip_y, -0.40, 1e-12),
+              "In-bounds tip passes through resolve_cue_tip_contact unchanged");
+    }
+
+    // 15b: Out-of-bounds tip preserves raw requested/executed info & clamps contact to max_tip_offset.
+    {
+        const ShotInput over_limit{0, 0.0, 3.0, 0.60, 0.80, 0.0};  // norm = 1.00 > 0.80
+        const CueTipResolution res = resolve_cue_tip_contact(cfg, over_limit);
+        const CueStrikeResult strike = compute_cue_strike(spec, cfg, over_limit);
+        std::cout << "    over-limit tip   : req=(" << res.requested_tip_x << "," << res.requested_tip_y
+                  << "), norm=" << res.requested_norm
+                  << ", excess_ratio=" << res.excess_ratio
+                  << ", contact=(" << res.contact_tip_x << "," << res.contact_tip_y << ")\n";
+        check(res.exceeded_limit &&
+              approx_eq(res.requested_tip_x, 0.60, 1e-12) &&
+              approx_eq(res.requested_tip_y, 0.80, 1e-12) &&
+              approx_eq(res.executed_tip_x, 0.60, 1e-12) &&
+              approx_eq(res.executed_tip_y, 0.80, 1e-12) &&
+              approx_eq(res.requested_norm, 1.00, 1e-12) &&
+              approx_eq(res.excess_ratio, 0.25, 1e-12),
+              "Out-of-bounds tip preserves uncut requested/executed metadata and excess_ratio");
+        check(approx_eq(res.contact_tip_x, 0.48, 1e-12) &&
+              approx_eq(res.contact_tip_y, 0.64, 1e-12) &&
+              approx_eq(std::hypot(res.contact_tip_x, res.contact_tip_y), cfg.max_tip_offset, 1e-12),
+              "Contact tip safely clamped to cfg.max_tip_offset");
+        check(approx_eq(strike.clamped_tip_x, res.contact_tip_x, 1e-12) &&
+              approx_eq(strike.clamped_tip_y, res.contact_tip_y, 1e-12),
+              "compute_cue_strike shares exact clamped contact from resolve_cue_tip_contact");
+    }
+
+    // 15c: PhysicsConfig JSON round-trip & range guard for cue_tip_radius / cue_butt_radius.
+    {
+        std::string err;
+        PhysicsConfig slim_cfg{};
+        slim_cfg.cue_tip_radius = 0.0053;
+        slim_cfg.cue_butt_radius = 0.0156;
+        PhysicsConfig parsed_cfg{};
+        check(from_json(to_json(slim_cfg), parsed_cfg, &err),
+              "PhysicsConfig with cue_tip_radius/cue_butt_radius round-trips: " + err);
+        check(approx_eq(parsed_cfg.cue_tip_radius, 0.0053, 1e-12) &&
+              approx_eq(parsed_cfg.cue_butt_radius, 0.0156, 1e-12),
+              "cue_tip_radius and cue_butt_radius values preserved");
+
+        // Legacy JSON without cue_tip_radius / cue_butt_radius keeps existing values.
+        PhysicsConfig legacy_cfg{};
+        check(from_json("{\"mu_r\": 0.017}", legacy_cfg, &err),
+              "Legacy PhysicsConfig JSON without cue radii remains backward-compatible");
+        check(approx_eq(legacy_cfg.cue_tip_radius, 0.0063, 1e-12) &&
+              approx_eq(legacy_cfg.cue_butt_radius, 0.0162, 1e-12),
+              "Legacy JSON preserves default cue radii");
+
+        // Invalid cue radii rejected without mutating out.
+        PhysicsConfig bad_cfg = slim_cfg;
+        check(!from_json("{\"cue_tip_radius\": 0.002}", bad_cfg, &err),
+              "Too-small cue_tip_radius rejected");
+        check(!from_json("{\"cue_butt_radius\": 0.030}", bad_cfg, &err),
+              "Too-large cue_butt_radius rejected");
+        check(approx_eq(bad_cfg.cue_tip_radius, 0.0053, 1e-12) &&
+              approx_eq(bad_cfg.cue_butt_radius, 0.0156, 1e-12),
+              "Rejected cue radii leave existing PhysicsConfig untouched");
+    }
+
+    // 15d: Slim tip (5.3mm) vs standard tip (6.3mm) vs heavy tip (6.6mm) clearance near blocker ball.
+    {
+        const TableGeometry geom = build_table_geometry(spec);
+        const double r = spec.ball_radius;
+        TableState st;
+        st.balls.push_back(make_ball(0, 0.0, 0.0, r));
+        st.balls.push_back(make_ball(1, -0.09, 0.0, r));
+        const ShotInput shot{0, 0.0, 3.0, 0.0, 0.0, 0.0};
+
+        PhysicsConfig cfg_slim{};
+        cfg_slim.cue_tip_radius = 0.0053;
+        PhysicsConfig cfg_std{};
+        cfg_std.cue_tip_radius = 0.0063;
+        PhysicsConfig cfg_heavy{};
+        cfg_heavy.cue_tip_radius = 0.0066;
+
+        const CueClearanceResult clr_slim = compute_cue_clearance(geom, st, cfg_slim, shot);
+        const CueClearanceResult clr_std = compute_cue_clearance(geom, st, cfg_std, shot);
+        const CueClearanceResult clr_heavy = compute_cue_clearance(geom, st, cfg_heavy, shot);
+
+        std::cout << "    near-ball elev   : slim(5.3mm)=" << clr_slim.min_elevation_deg
+                  << " deg, std(6.3mm)=" << clr_std.min_elevation_deg
+                  << " deg, heavy(6.6mm)=" << clr_heavy.min_elevation_deg << " deg\n";
+        check(clr_slim.blocker_type == CueBlockerType::Ball &&
+              clr_std.blocker_type == CueBlockerType::Ball &&
+              clr_slim.min_elevation_deg < clr_std.min_elevation_deg - 0.3 &&
+              clr_std.min_elevation_deg < clr_heavy.min_elevation_deg,
+              "Slim tip (5.3mm) requires strictly less elevation over near blocker than standard (6.3mm) & heavy (6.6mm)");
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Test 16: Restore Default TableSpec + PhysicsConfig Bit-Identical Determinism
+// ---------------------------------------------------------------------------
+void test_spec_config_switch_and_restore_determinism() {
+    std::cout << "\n[Test 16] Switch & Restore Default TableSpec + PhysicsConfig Bit-Identical Replay\n";
+    Simulator sim;
+    const TableState init_state = make_rack_preset(sim.spec(), "practice_cuts");
+    const ShotInput shot{0, deg_to_rad(-10.5), 4.2, 0.35, -0.25, 4.0};
+
+    // Baseline under default TableSpec + PhysicsConfig.
+    const ShotRecord base_rec = sim.simulate_shot(init_state, shot);
+    const std::string base_summary = to_json_summary(base_rec);
+    const std::string base_mid = to_json(base_rec.sample_at(0.45));
+
+    // Mutate to custom TableSpec + PhysicsConfig and confirm physics actually responds.
+    std::string err;
+    TableSpec custom_spec = sim.spec();
+    PhysicsConfig custom_cfg = sim.config();
+    check(from_json("{\"corner_opening\": 0.080, \"side_opening\": 0.082}", custom_spec, &err),
+          "Apply custom tight TableSpec");
+    check(from_json("{\"mu_r\": 0.011, \"e_c\": 0.84, \"cue_tip_radius\": 0.0053, \"k_squirt\": 0.048}", custom_cfg, &err),
+          "Apply custom slim-cue fast-cloth PhysicsConfig");
+    sim.set_table_spec(custom_spec);
+    sim.set_config(custom_cfg);
+
+    const ShotRecord custom_rec = sim.simulate_shot(init_state, shot);
+    const std::string custom_summary = to_json_summary(custom_rec);
+    check(custom_summary != base_summary, "Custom TableSpec + PhysicsConfig produces distinct trajectory");
+
+    // Restore defaults via JSON round-trip and confirm bit-identical replay.
+    TableSpec restored_spec = sim.spec();
+    PhysicsConfig restored_cfg = sim.config();
+    check(from_json(to_json(TableSpec{}), restored_spec, &err), "Restore default TableSpec via JSON");
+    check(from_json(to_json(PhysicsConfig{}), restored_cfg, &err), "Restore default PhysicsConfig via JSON");
+    sim.set_table_spec(restored_spec);
+    sim.set_config(restored_cfg);
+
+    const ShotRecord restored_rec = sim.simulate_shot(init_state, shot);
+    const std::string restored_summary = to_json_summary(restored_rec);
+    const std::string restored_mid = to_json(restored_rec.sample_at(0.45));
+
+    check(restored_rec.duration == base_rec.duration &&
+          restored_rec.samples.size() == base_rec.samples.size() &&
+          restored_summary == base_summary &&
+          restored_mid == base_mid,
+          "Restored default TableSpec + PhysicsConfig matches baseline bit-identically");
+}
+
 }  // namespace
 
 int main() {
@@ -845,6 +1123,9 @@ int main() {
     test_json_roundtrip();
     test_preview_shot_and_presets();
     test_cue_clearance_and_elevated_pinch();
+    test_table_spec_json_and_pocket_tolerance();
+    test_cue_tip_resolution_and_taper_clearance();
+    test_spec_config_switch_and_restore_determinism();
 
     std::cout << "\n====================================================\n";
     std::cout << "Summary: " << g_passed << " passed, " << g_failed << " failed\n";

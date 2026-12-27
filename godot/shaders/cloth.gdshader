@@ -12,6 +12,8 @@ uniform float foot_spot_x = 0.635;
 
 uniform sampler2D cloth_normal_tex : hint_normal, filter_linear_mipmap_anisotropic, repeat_enable;
 uniform float cloth_normal_depth : hint_range(0.0, 1.0) = 0.30;
+uniform sampler2D cloth_pattern_tex : source_color, filter_linear_mipmap_anisotropic, repeat_disable;
+uniform float cloth_pattern_strength : hint_range(0.0, 1.0) = 0.0;
 
 uniform vec4 ball_ao_positions[16];
 uniform int ball_ao_count = 16;
@@ -55,6 +57,16 @@ void fragment() {
 	float center_glow = 1.0 - smoothstep(0.15, 1.48, length(xz * vec2(0.75, 1.25)));
 	vec3 cloth = mix(cloth_edge, cloth_base, 0.62 + 0.38 * center_glow);
 	cloth *= (1.0 + grain);
+	if (cloth_pattern_strength > 0.001) {
+		vec2 table_uv = clamp(
+			vec2((xz.x / max(half_length, 0.001)) * 0.5 + 0.5, (xz.y / max(half_width, 0.001)) * 0.5 + 0.5),
+			vec2(0.001),
+			vec2(0.999)
+		);
+		vec3 tex_col = texture(cloth_pattern_tex, table_uv).rgb;
+		vec3 patterned_cloth = tex_col * (0.86 + 0.24 * center_glow) * (1.0 + grain * 0.50);
+		cloth = mix(cloth, patterned_cloth, cloth_pattern_strength);
+	}
 
 	// Soft ambient darkening near straight cushions & pocket mouths.
 	float dx = max(0.0, half_length - abs(xz.x));

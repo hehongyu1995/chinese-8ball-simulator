@@ -34,6 +34,8 @@ const JAW_IMPULSE_REF := 0.95
 # User-configurable settings.
 var _strength: String = "medium"
 var _roll_enabled: bool = true
+var _strike_sharpness: float = 1.0
+var _roll_density: float = 1.0
 
 # Android native bridge state.
 var _backend_mode: String = "none" # "composition" | "amplitude" | "basic" | "none"
@@ -212,6 +214,21 @@ func get_haptics_settings() -> Dictionary:
 		"strength": _strength,
 		"roll_enabled": _roll_enabled,
 		"backend": _backend_mode,
+	}
+
+
+func set_equipment_haptics_profile(table_hap: Dictionary, cue_hap: Dictionary, tip_hap: Dictionary) -> void:
+	var cue_sharp := float(cue_hap.get("sharpness", 1.0))
+	var tip_sharp := float(tip_hap.get("sharpness", 1.0))
+	var table_roll := float(table_hap.get("roll_density", 1.0))
+	_strike_sharpness = clampf(cue_sharp * tip_sharp, 0.75, 1.30)
+	_roll_density = clampf(table_roll, 0.70, 1.35)
+
+
+func get_equipment_haptics_profile() -> Dictionary:
+	return {
+		"strike_sharpness": _strike_sharpness,
+		"roll_density": _roll_density,
 	}
 
 
@@ -560,33 +577,34 @@ func play_cue_strike(speed_mps: float) -> bool:
 	_last_impact_ms = now
 	_bow_hold_accum_s = 0.0
 	var sr := clampf((speed_mps - 0.5) / 10.0, 0.0, 1.0)
+	var sharp_dur_inv := 1.0 / sqrt(_strike_sharpness)
 	if sr < 0.28:
-		var light_scale := lerpf(0.18, 0.36, clampf(sr / 0.28, 0.0, 1.0))
+		var light_scale := clampf(lerpf(0.18, 0.36, clampf(sr / 0.28, 0.0, 1.0)) * _strike_sharpness, 0.05, 1.0)
 		return _emit_composition(
 			"cue_strike",
 			[{"prim": _prim_tick, "scale": light_scale, "delay_ms": 0}],
-			9,
+			clampi(int(round(9.0 * sharp_dur_inv)), 6, 14),
 			light_scale
 		)
 	if sr < 0.70:
 		var mid_t := clampf((sr - 0.28) / 0.42, 0.0, 1.0)
-		var mid_scale := lerpf(0.46, 0.82, mid_t)
+		var mid_scale := clampf(lerpf(0.46, 0.82, mid_t) * _strike_sharpness, 0.05, 1.0)
 		return _emit_composition(
 			"cue_strike",
 			[{"prim": _prim_click, "scale": mid_scale, "delay_ms": 0}],
-			clampi(int(round(lerpf(12.0, 18.0, mid_t))), 12, 18),
+			clampi(int(round(lerpf(12.0, 18.0, mid_t) * sharp_dur_inv)), 9, 22),
 			mid_scale
 		)
 	var hi_t := clampf((sr - 0.70) / 0.30, 0.0, 1.0)
-	var hi_click := lerpf(0.88, 1.0, hi_t)
-	var hi_thud := lerpf(0.68, 0.92, hi_t)
+	var hi_click := clampf(lerpf(0.88, 1.0, hi_t) * _strike_sharpness, 0.05, 1.0)
+	var hi_thud := clampf(lerpf(0.68, 0.92, hi_t) * lerpf(1.0, 1.0 / _strike_sharpness, 0.35), 0.05, 1.0)
 	return _emit_composition(
 		"cue_strike",
 		[
 			{"prim": _prim_click, "scale": hi_click, "delay_ms": 0},
 			{"prim": _prim_thud, "scale": hi_thud, "delay_ms": 10},
 		],
-		24,
+		clampi(int(round(24.0 * sharp_dur_inv)), 18, 28),
 		hi_click
 	)
 
@@ -763,13 +781,13 @@ func update_rolling(total_speed: float, delta: float) -> bool:
 		_roll_accum_s = 0.0
 		return false
 
-	var interval := lerpf(0.115, 0.042, clampf((total_speed - 0.85) / 5.5, 0.0, 1.0))
+	var interval := lerpf(0.115, 0.042, clampf((total_speed - 0.85) / 5.5, 0.0, 1.0)) / _roll_density
 	_roll_accum_s += maxf(delta, 0.0)
 	if _roll_accum_s < interval:
 		return false
 	_roll_accum_s = 0.0
 
-	var scale := lerpf(0.06, 0.15, clampf((total_speed - 0.85) / 6.0, 0.0, 1.0))
+	var scale := clampf(lerpf(0.06, 0.15, clampf((total_speed - 0.85) / 6.0, 0.0, 1.0)) * lerpf(1.0, _roll_density, 0.5), 0.05, 0.25)
 	if _emit_composition(
 		"rolling",
 		[{"prim": _prim_low_tick, "scale": scale, "delay_ms": 0}],

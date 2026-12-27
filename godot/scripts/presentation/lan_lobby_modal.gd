@@ -7,10 +7,10 @@ extends CanvasLayer
 
 signal closed()
 signal nickname_changed(nickname: String)
-signal create_room_requested(nickname: String, room_name: String, starter_policy: String, aim_assist_level: int, allow_top_down: bool)
+signal create_room_requested(nickname: String, room_name: String, starter_policy: String, aim_assist_mode: String, allow_top_down: bool, table_model_id: String, allow_custom_cue: bool)
 signal join_room_requested(ip: String, port: int, nickname: String)
 signal starter_policy_changed(policy: String)
-signal lobby_rules_changed(starter_policy: String, aim_assist_level: int, allow_top_down: bool)
+signal lobby_rules_changed(starter_policy: String, aim_assist_mode: String, allow_top_down: bool, table_model_id: String, allow_custom_cue: bool)
 signal start_match_requested()
 signal leave_room_requested()
 signal refresh_scan_requested()
@@ -30,10 +30,10 @@ const STARTER_OPTIONS: Array = [
 ]
 
 const ASSIST_OPTIONS: Array = [
-	[0, "简洁实战"],
-	[1, "教学详解"],
-	[2, "基础瞄准"],
-	[3, "关闭"],
+	["geometric_pro", "实战短线（推荐）"],
+	["sight_line", "老炮准星"],
+	["pro_none", "职业盲打"],
+	["physics_lab", "物理透视（教学）"],
 ]
 
 const TOPDOWN_OPTIONS: Array = [
@@ -44,6 +44,18 @@ const TOPDOWN_OPTIONS: Array = [
 const ROOM_TOPDOWN_OPTIONS: Array = [
 	[true, "允许"],
 	[false, "禁用"],
+]
+
+const TABLE_MODEL_OPTIONS: Array = [
+	["club_casual", "街边休闲厅"],
+	["xingpai_pro", "星牌标准赛台"],
+	["joy_fast", "大师快呢赛台"],
+	["vintage_nap", "复古绒呢紧袋馆"],
+]
+
+const CUE_RULE_OPTIONS: Array = [
+	[true, "自由配杆"],
+	[false, "统一标准杆"],
 ]
 
 var _ui_font: Font = null
@@ -63,8 +75,10 @@ var _room_view: Control = null
 # View A: Browse / Create widgets
 var _room_name_edit: LineEdit = null
 var _browse_starter_btns: Dictionary = {} # policy -> Button
-var _browse_assist_btns: Dictionary = {} # int -> Button
+var _browse_assist_btns: Dictionary = {} # String mode -> Button
 var _browse_topdown_btns: Dictionary = {} # bool -> Button
+var _browse_table_btns: Dictionary = {} # String table_id -> Button
+var _browse_cue_btns: Dictionary = {} # bool allow_custom_cue -> Button
 var _create_room_btn: Button = null
 var _scan_status_lbl: Label = null
 var _refresh_btn: Button = null
@@ -83,9 +97,12 @@ var _rv_guest_status_lbl: Label = null
 var _rv_rules_edit_box: VBoxContainer = null
 var _rv_starter_edit_row: HBoxContainer = null
 var _rv_starter_btns: Dictionary = {} # policy -> Button
-var _room_assist_btns: Dictionary = {} # int -> Button
+var _room_assist_btns: Dictionary = {} # String mode -> Button
 var _room_topdown_btns: Dictionary = {} # bool -> Button
+var _room_table_btns: Dictionary = {} # String table_id -> Button
+var _room_cue_btns: Dictionary = {} # bool allow_custom_cue -> Button
 var _rv_starter_readonly_lbl: Label = null
+var _rv_rules_sync_lbl: Label = null
 var _rv_start_btn: Button = null
 var _rv_wait_lbl: Label = null
 var _rv_leave_btn: Button = null
@@ -96,9 +113,13 @@ var _status_lbl: Label = null
 # Internal state
 var _in_room: bool = false
 var _is_host: bool = false
+var _has_guest: bool = false
+var _rules_synced: bool = false
 var _starter_policy: String = "host"
-var _aim_assist_level: int = 0
+var _aim_assist_mode: String = "geometric_pro"
 var _allow_top_down: bool = true
+var _table_model_id: String = "xingpai_pro"
+var _allow_custom_cue: bool = true
 var _local_ip: String = "—"
 var _cached_rooms: Array = []
 var _suppress_nick_signal: bool = false
@@ -202,15 +223,20 @@ func show_room_view(
 	host_nick: String,
 	guest_nick: String,
 	starter_policy: String,
-	aim_assist_level: int = 0,
-	allow_top_down: bool = true
+	aim_assist_mode: Variant = "geometric_pro",
+	allow_top_down: bool = true,
+	table_model_id: String = "xingpai_pro",
+	allow_custom_cue: bool = true
 ) -> void:
+	var prev_has_guest := _has_guest
 	_in_room = true
 	_is_host = is_host
 	_is_connecting = false
 	_starter_policy = _normalize_starter_policy(starter_policy)
-	_aim_assist_level = _normalize_aim_assist_level(aim_assist_level)
+	_aim_assist_mode = _normalize_aim_assist_mode(aim_assist_mode)
 	_allow_top_down = allow_top_down
+	_table_model_id = _normalize_table_model_id(table_model_id)
+	_allow_custom_cue = allow_custom_cue
 	if _browse_view != null:
 		_browse_view.visible = false
 	if _room_view != null:
@@ -232,6 +258,9 @@ func show_room_view(
 		_rv_host_nick_lbl.text = host_nick if not host_nick.is_empty() else "房主"
 
 	var has_guest := not guest_nick.strip_edges().is_empty()
+	_has_guest = has_guest
+	if not has_guest or not prev_has_guest:
+		_rules_synced = false
 	if _rv_guest_nick_lbl != null:
 		_rv_guest_nick_lbl.text = guest_nick.strip_edges() if has_guest else "等待对手加入…"
 		_rv_guest_nick_lbl.add_theme_color_override(
@@ -254,34 +283,70 @@ func show_room_view(
 		_rv_rules_edit_box.visible = is_host
 	if _rv_starter_readonly_lbl != null:
 		_rv_starter_readonly_lbl.visible = not is_host
-		_rv_starter_readonly_lbl.text = "本局规则（进局锁定）：%s  ·  辅助线：%s  ·  俯视视角：%s" % [
+		_rv_starter_readonly_lbl.text = "本局规则（进局锁定）：%s  ·  %s" % [
 			_starter_policy_label(_starter_policy),
-			_assist_level_label(_aim_assist_level),
-			_topdown_readonly_label(_allow_top_down),
+			_format_room_rules_full(_aim_assist_mode, _allow_top_down, _table_model_id, _allow_custom_cue),
 		]
 	_refresh_rule_buttons()
+	_refresh_rules_sync_ui()
 
-	if _rv_start_btn != null:
-		_rv_start_btn.visible = is_host
-		_rv_start_btn.disabled = not has_guest
-		_rv_start_btn.text = "▶ 开始对局" if has_guest else "等待对手加入后开局"
-		_style_accent_button(
-			_rv_start_btn,
-			Color(0.12, 0.58, 0.42) if has_guest else Color(0.16, 0.22, 0.27),
-			not has_guest
-		)
 	if _rv_wait_lbl != null:
 		_rv_wait_lbl.visible = not is_host
 	if _rv_leave_btn != null:
 		_rv_leave_btn.text = "解散房间" if is_host else "离开房间"
 
 	if is_host:
-		if has_guest:
+		if has_guest and _rules_synced:
 			set_status("✓ 对手已就绪！点击「开始对局」进入球台", OK_STATUS_COLOR)
+		elif has_guest:
+			set_status("… 等待对手确认本局规则哈希…", GOLD_ACCENT)
 		else:
 			set_status("● 房间已创建并广播，等待好友加入或报上方地址直连", CYAN_ACCENT)
 	else:
 		set_status("✓ 已加入房间，等待房主点击开始对局…", OK_STATUS_COLOR)
+
+
+func set_rules_synced(synced: bool) -> void:
+	_rules_synced = synced
+	_refresh_rules_sync_ui()
+	if _in_room and _is_host and _has_guest:
+		if _rules_synced:
+			set_status("✓ 双方规则已校验一致！点击「开始对局」进入球台", OK_STATUS_COLOR)
+		else:
+			set_status("… 等待对手确认规则…", GOLD_ACCENT)
+
+
+func is_rules_synced() -> bool:
+	return _rules_synced
+
+
+func _refresh_rules_sync_ui() -> void:
+	if _rv_rules_sync_lbl != null:
+		if not _has_guest:
+			_rv_rules_sync_lbl.text = "● 对手加入后将自动校验双方规则一致"
+			_rv_rules_sync_lbl.add_theme_color_override("font_color", Color(0.60, 0.72, 0.82))
+		elif _rules_synced:
+			_rv_rules_sync_lbl.text = "✓ 双方规则已校验一致"
+			_rv_rules_sync_lbl.add_theme_color_override("font_color", OK_STATUS_COLOR)
+		else:
+			_rv_rules_sync_lbl.text = "… 等待对手确认规则"
+			_rv_rules_sync_lbl.add_theme_color_override("font_color", GOLD_ACCENT)
+
+	if _rv_start_btn != null:
+		_rv_start_btn.visible = _is_host
+		var can_start := _has_guest and _rules_synced
+		_rv_start_btn.disabled = not can_start
+		if can_start:
+			_rv_start_btn.text = "▶ 开始对局"
+		elif _has_guest:
+			_rv_start_btn.text = "… 等待对手确认规则"
+		else:
+			_rv_start_btn.text = "等待对手加入后开局"
+		_style_accent_button(
+			_rv_start_btn,
+			Color(0.12, 0.58, 0.42) if can_start else Color(0.16, 0.22, 0.27),
+			not can_start
+		)
 
 
 func set_status(msg: String, col: Color = Color(0.76, 0.88, 0.96)) -> void:
@@ -315,11 +380,12 @@ static func get_all_static_ui_strings() -> Array[String]:
 		"客队先开",
 		"随机先手",
 		"辅助瞄准（进局锁定）",
-		"简洁实战",
-		"教学详解",
-		"基础瞄准",
-		"关闭",
-		"关闭辅助",
+		"实战短线（推荐）",
+		"老炮准星",
+		"职业盲打",
+		"物理透视（教学）",
+		"实战短线",
+		"物理透视",
 		"俯视视角（进局锁定）",
 		"● 允许俯视",
 		"× 禁用俯视（拟真）",
@@ -355,6 +421,11 @@ static func get_all_static_ui_strings() -> Array[String]:
 		"俯视视角：",
 		"▶ 开始对局",
 		"等待对手加入后开局",
+		"✓ 双方规则已校验一致",
+		"… 等待对手确认规则",
+		"● 对手加入后将自动校验双方规则一致",
+		"✓ 双方规则已校验一致！点击「开始对局」进入球台",
+		"… 等待对手确认本局规则哈希…",
 		"解散房间",
 		"已加入房间，等待房主点击开始对局…",
 		"离开房间",
@@ -366,6 +437,16 @@ static func get_all_static_ui_strings() -> Array[String]:
 		"✓ 已加入房间，等待房主点击开始对局…",
 		"球友",
 		"的球房",
+		"球台型号（进局锁定）",
+		"球台：",
+		"街边休闲厅",
+		"星牌标准赛台",
+		"大师快呢赛台",
+		"复古绒呢紧袋馆",
+		"球杆规则（进局锁定）",
+		"球杆：",
+		"自由配杆",
+		"统一标准杆",
 	]
 
 
@@ -401,22 +482,46 @@ func _on_starter_selected(policy: String) -> void:
 	_starter_policy = _normalize_starter_policy(policy)
 	_refresh_rule_buttons()
 	if _in_room and _is_host:
+		if _has_guest:
+			set_rules_synced(false)
 		starter_policy_changed.emit(_starter_policy)
-		lobby_rules_changed.emit(_starter_policy, _aim_assist_level, _allow_top_down)
+		lobby_rules_changed.emit(_starter_policy, _aim_assist_mode, _allow_top_down, _table_model_id, _allow_custom_cue)
 
 
-func _on_assist_selected(level: int) -> void:
-	_aim_assist_level = _normalize_aim_assist_level(level)
+func _on_assist_selected(mode: String) -> void:
+	_aim_assist_mode = _normalize_aim_assist_mode(mode)
 	_refresh_rule_buttons()
 	if _in_room and _is_host:
-		lobby_rules_changed.emit(_starter_policy, _aim_assist_level, _allow_top_down)
+		if _has_guest:
+			set_rules_synced(false)
+		lobby_rules_changed.emit(_starter_policy, _aim_assist_mode, _allow_top_down, _table_model_id, _allow_custom_cue)
 
 
 func _on_topdown_selected(allowed: bool) -> void:
 	_allow_top_down = allowed
 	_refresh_rule_buttons()
 	if _in_room and _is_host:
-		lobby_rules_changed.emit(_starter_policy, _aim_assist_level, _allow_top_down)
+		if _has_guest:
+			set_rules_synced(false)
+		lobby_rules_changed.emit(_starter_policy, _aim_assist_mode, _allow_top_down, _table_model_id, _allow_custom_cue)
+
+
+func _on_table_model_selected(table_id: String) -> void:
+	_table_model_id = _normalize_table_model_id(table_id)
+	_refresh_rule_buttons()
+	if _in_room and _is_host:
+		if _has_guest:
+			set_rules_synced(false)
+		lobby_rules_changed.emit(_starter_policy, _aim_assist_mode, _allow_top_down, _table_model_id, _allow_custom_cue)
+
+
+func _on_cue_rule_selected(allow_custom: bool) -> void:
+	_allow_custom_cue = allow_custom
+	_refresh_rule_buttons()
+	if _in_room and _is_host:
+		if _has_guest:
+			set_rules_synced(false)
+		lobby_rules_changed.emit(_starter_policy, _aim_assist_mode, _allow_top_down, _table_model_id, _allow_custom_cue)
 
 
 func _refresh_rule_buttons() -> void:
@@ -426,12 +531,12 @@ func _refresh_rule_buttons() -> void:
 	for policy in _rv_starter_btns.keys():
 		var btn: Button = _rv_starter_btns[policy]
 		_style_toggle_button(btn, policy == _starter_policy, true)
-	for level in _browse_assist_btns.keys():
-		var btn: Button = _browse_assist_btns[level]
-		_style_cyan_toggle_button(btn, int(level) == _aim_assist_level, true)
-	for level in _room_assist_btns.keys():
-		var btn: Button = _room_assist_btns[level]
-		_style_cyan_toggle_button(btn, int(level) == _aim_assist_level, false)
+	for mode in _browse_assist_btns.keys():
+		var btn: Button = _browse_assist_btns[mode]
+		_style_cyan_toggle_button(btn, str(mode) == _aim_assist_mode, true)
+	for mode in _room_assist_btns.keys():
+		var btn: Button = _room_assist_btns[mode]
+		_style_cyan_toggle_button(btn, str(mode) == _aim_assist_mode, false)
 	for allow_key in _browse_topdown_btns.keys():
 		var btn: Button = _browse_topdown_btns[allow_key]
 		var is_allow := bool(allow_key)
@@ -440,6 +545,18 @@ func _refresh_rule_buttons() -> void:
 		var btn: Button = _room_topdown_btns[allow_key]
 		var is_allow := bool(allow_key)
 		_style_topdown_toggle_button(btn, is_allow, is_allow == _allow_top_down, false)
+	for t_id in _browse_table_btns.keys():
+		var btn: Button = _browse_table_btns[t_id]
+		_style_toggle_button(btn, str(t_id) == _table_model_id, true)
+	for t_id in _room_table_btns.keys():
+		var btn: Button = _room_table_btns[t_id]
+		_style_toggle_button(btn, str(t_id) == _table_model_id, true)
+	for cue_key in _browse_cue_btns.keys():
+		var btn: Button = _browse_cue_btns[cue_key]
+		_style_cyan_toggle_button(btn, bool(cue_key) == _allow_custom_cue, true)
+	for cue_key in _room_cue_btns.keys():
+		var btn: Button = _room_cue_btns[cue_key]
+		_style_cyan_toggle_button(btn, bool(cue_key) == _allow_custom_cue, true)
 
 
 func _on_create_room_pressed() -> void:
@@ -449,7 +566,7 @@ func _on_create_room_pressed() -> void:
 	var room := _room_name_edit.text.strip_edges() if _room_name_edit != null else ""
 	if room.is_empty():
 		room = "%s的球房" % nick
-	create_room_requested.emit(nick, room, _starter_policy, _aim_assist_level, _allow_top_down)
+	create_room_requested.emit(nick, room, _starter_policy, _aim_assist_mode, _allow_top_down, _table_model_id, _allow_custom_cue)
 
 
 func _on_direct_join_pressed() -> void:
@@ -483,6 +600,7 @@ func _rebuild_room_list() -> void:
 	if _room_list_box == null:
 		return
 	for ch in _room_list_box.get_children():
+		_room_list_box.remove_child(ch)
 		ch.queue_free()
 
 	if _scan_status_lbl != null:
@@ -588,13 +706,15 @@ func _build_room_item_card(room: Dictionary) -> PanelContainer:
 	addr_lbl.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
 	info_v.add_child(addr_lbl)
 
-	var aim_assist_level := _normalize_aim_assist_level(int(room.get("aim_assist_level", 0)))
+	var raw_aim: Variant = room.get("aim_assist_mode", room.get("aim_assist_level", "geometric_pro"))
+	var aim_assist_mode := _normalize_aim_assist_mode(raw_aim)
 	var allow_top_down := bool(room.get("allow_top_down", true))
-	var is_hardcore := (aim_assist_level == 3 or not allow_top_down)
-	var td_short := "允许俯视" if allow_top_down else "禁用俯视"
+	var table_model_id := _normalize_table_model_id(str(room.get("table_model_id", room.get("table_id", EquipmentCatalog.DEFAULT_TABLE_ID))))
+	var allow_custom_cue := bool(room.get("allow_custom_cue", true))
+	var is_hardcore := (aim_assist_mode == "pro_none" or not allow_top_down or table_model_id == "vintage_nap")
 	var rules_col := GOLD_ACCENT if (is_hardcore and not in_match) else (Color(0.46, 0.88, 0.98) if not in_match else Color(0.48, 0.54, 0.60))
 	var rules_lbl := _make_label(
-		"规则：%s · %s" % [_assist_level_short_badge(aim_assist_level), td_short],
+		"规则：%s" % _format_room_rules_full(aim_assist_mode, allow_top_down, table_model_id, allow_custom_cue),
 		12,
 		rules_col
 	)
@@ -739,54 +859,100 @@ func _build_browse_view() -> void:
 
 	lv.add_child(_make_label("创建房间（当房主）", 16, Color(0.42, 0.98, 0.78)))
 
-	lv.add_child(_make_label("房间名称", 12, Color(0.76, 0.88, 0.96)))
-	_room_name_edit = _make_line_edit("留空自动使用 \"球友的球房\"", 18, Vector2(0, 36))
-	lv.add_child(_room_name_edit)
+	var form_scroll := ScrollContainer.new()
+	form_scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	form_scroll.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	form_scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	form_scroll.vertical_scroll_mode = ScrollContainer.SCROLL_MODE_AUTO
+	lv.add_child(form_scroll)
 
-	lv.add_child(_make_label("先手开球", 12, Color(0.76, 0.88, 0.96)))
+	var form_v := VBoxContainer.new()
+	form_v.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	form_v.add_theme_constant_override("separation", 4)
+	form_scroll.add_child(form_v)
+
+	form_v.add_child(_make_label("房间名称", 12, Color(0.76, 0.88, 0.96)))
+	_room_name_edit = _make_line_edit("留空自动使用 \"球友的球房\"", 18, Vector2(0, 34))
+	form_v.add_child(_room_name_edit)
+
+	form_v.add_child(_make_label("先手开球", 12, Color(0.76, 0.88, 0.96)))
 	var starter_row := HBoxContainer.new()
-	starter_row.add_theme_constant_override("separation", 6)
-	lv.add_child(starter_row)
+	starter_row.add_theme_constant_override("separation", 5)
+	form_v.add_child(starter_row)
 	for opt in STARTER_OPTIONS:
 		var p_key: String = opt[0]
 		var p_lbl: String = opt[1]
 		var btn := _make_base_button(p_lbl, 12)
-		btn.custom_minimum_size = Vector2(0, 32)
+		btn.custom_minimum_size = Vector2(0, 30)
 		btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 		var cap_key := p_key
 		btn.pressed.connect(func() -> void: _on_starter_selected(cap_key))
 		starter_row.add_child(btn)
 		_browse_starter_btns[p_key] = btn
 
-	lv.add_child(_make_label("辅助瞄准（进局锁定）", 12, Color(0.76, 0.88, 0.96)))
-	var assist_row := HBoxContainer.new()
-	assist_row.add_theme_constant_override("separation", 5)
-	lv.add_child(assist_row)
+	form_v.add_child(_make_label("辅助瞄准（进局锁定）", 12, Color(0.76, 0.88, 0.96)))
+	var assist_grid := GridContainer.new()
+	assist_grid.columns = 2
+	assist_grid.add_theme_constant_override("h_separation", 5)
+	assist_grid.add_theme_constant_override("v_separation", 4)
+	form_v.add_child(assist_grid)
 	for opt in ASSIST_OPTIONS:
-		var a_level: int = int(opt[0])
-		var a_lbl: String = opt[1]
+		var a_mode: String = str(opt[0])
+		var a_lbl: String = str(opt[1])
 		var btn := _make_base_button(a_lbl, 12)
-		btn.custom_minimum_size = Vector2(0, 32)
+		btn.custom_minimum_size = Vector2(0, 30)
 		btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-		var cap_level := a_level
-		btn.pressed.connect(func() -> void: _on_assist_selected(cap_level))
-		assist_row.add_child(btn)
-		_browse_assist_btns[a_level] = btn
+		var cap_mode := a_mode
+		btn.pressed.connect(func() -> void: _on_assist_selected(cap_mode))
+		assist_grid.add_child(btn)
+		_browse_assist_btns[a_mode] = btn
 
-	lv.add_child(_make_label("俯视视角（进局锁定）", 12, Color(0.76, 0.88, 0.96)))
+	form_v.add_child(_make_label("俯视视角（进局锁定）", 12, Color(0.76, 0.88, 0.96)))
 	var topdown_row := HBoxContainer.new()
-	topdown_row.add_theme_constant_override("separation", 6)
-	lv.add_child(topdown_row)
+	topdown_row.add_theme_constant_override("separation", 5)
+	form_v.add_child(topdown_row)
 	for opt in TOPDOWN_OPTIONS:
 		var td_val: bool = bool(opt[0])
 		var td_lbl: String = opt[1]
 		var btn := _make_base_button(td_lbl, 12)
-		btn.custom_minimum_size = Vector2(0, 32)
+		btn.custom_minimum_size = Vector2(0, 30)
 		btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 		var cap_td := td_val
 		btn.pressed.connect(func() -> void: _on_topdown_selected(cap_td))
 		topdown_row.add_child(btn)
 		_browse_topdown_btns[td_val] = btn
+
+	form_v.add_child(_make_label("球台型号（进局锁定）", 12, Color(0.76, 0.88, 0.96)))
+	var table_grid := GridContainer.new()
+	table_grid.columns = 2
+	table_grid.add_theme_constant_override("h_separation", 5)
+	table_grid.add_theme_constant_override("v_separation", 4)
+	form_v.add_child(table_grid)
+	for opt in TABLE_MODEL_OPTIONS:
+		var t_id: String = str(opt[0])
+		var t_lbl: String = str(opt[1])
+		var btn := _make_base_button(t_lbl, 12)
+		btn.custom_minimum_size = Vector2(0, 30)
+		btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		var cap_tid := t_id
+		btn.pressed.connect(func() -> void: _on_table_model_selected(cap_tid))
+		table_grid.add_child(btn)
+		_browse_table_btns[t_id] = btn
+
+	form_v.add_child(_make_label("球杆规则（进局锁定）", 12, Color(0.76, 0.88, 0.96)))
+	var cue_row := HBoxContainer.new()
+	cue_row.add_theme_constant_override("separation", 5)
+	form_v.add_child(cue_row)
+	for opt in CUE_RULE_OPTIONS:
+		var cue_allow: bool = bool(opt[0])
+		var cue_lbl: String = str(opt[1])
+		var btn := _make_base_button(cue_lbl, 12)
+		btn.custom_minimum_size = Vector2(0, 30)
+		btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		var cap_cue := cue_allow
+		btn.pressed.connect(func() -> void: _on_cue_rule_selected(cap_cue))
+		cue_row.add_child(btn)
+		_browse_cue_btns[cue_allow] = btn
 
 	var create_hint := _make_label(
 		"创建后自动局域网广播 · 进局后规则锁定不可改",
@@ -794,14 +960,10 @@ func _build_browse_view() -> void:
 		Color(0.58, 0.72, 0.82)
 	)
 	create_hint.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	lv.add_child(create_hint)
-
-	var lv_sp := Control.new()
-	lv_sp.size_flags_vertical = Control.SIZE_EXPAND_FILL
-	lv.add_child(lv_sp)
+	form_v.add_child(create_hint)
 
 	_create_room_btn = _make_base_button("▶ 创建局域网房间", 15)
-	_create_room_btn.custom_minimum_size = Vector2(0, 42)
+	_create_room_btn.custom_minimum_size = Vector2(0, 40)
 	_style_accent_button(_create_room_btn, Color(0.12, 0.58, 0.42), false)
 	_create_room_btn.pressed.connect(_on_create_room_pressed)
 	lv.add_child(_create_room_btn)
@@ -996,20 +1158,55 @@ func _build_room_view() -> void:
 
 	assist_edit_row.add_child(_make_label("辅助线（进局锁定）：", 13, Color(0.82, 0.92, 0.98)))
 	for opt in ASSIST_OPTIONS:
-		var a_level: int = int(opt[0])
-		var a_lbl: String = opt[1]
-		var btn := _make_base_button(a_lbl, 13)
-		btn.custom_minimum_size = Vector2(104, 34)
-		var cap_level := a_level
-		btn.pressed.connect(func() -> void: _on_assist_selected(cap_level))
+		var a_mode: String = str(opt[0])
+		var a_lbl: String = str(opt[1])
+		var btn := _make_base_button(a_lbl, 12)
+		btn.custom_minimum_size = Vector2(124, 32)
+		var cap_mode := a_mode
+		btn.pressed.connect(func() -> void: _on_assist_selected(cap_mode))
 		assist_edit_row.add_child(btn)
-		_room_assist_btns[a_level] = btn
+		_room_assist_btns[a_mode] = btn
 
-	_rv_starter_readonly_lbl = _make_label("本局规则（进局锁定）：房主先开  ·  辅助线：简洁实战  ·  俯视视角：允许", 15, GOLD_ACCENT)
+	var table_edit_row := HBoxContainer.new()
+	table_edit_row.alignment = BoxContainer.ALIGNMENT_CENTER
+	table_edit_row.add_theme_constant_override("separation", 6)
+	_rv_rules_edit_box.add_child(table_edit_row)
+
+	table_edit_row.add_child(_make_label("球台：", 13, Color(0.82, 0.92, 0.98)))
+	for opt in TABLE_MODEL_OPTIONS:
+		var t_id: String = str(opt[0])
+		var t_lbl: String = str(opt[1])
+		var btn := _make_base_button(t_lbl, 12)
+		btn.custom_minimum_size = Vector2(110, 32)
+		var cap_tid := t_id
+		btn.pressed.connect(func() -> void: _on_table_model_selected(cap_tid))
+		table_edit_row.add_child(btn)
+		_room_table_btns[t_id] = btn
+
+	var eq_gap := Control.new()
+	eq_gap.custom_minimum_size = Vector2(16, 0)
+	table_edit_row.add_child(eq_gap)
+
+	table_edit_row.add_child(_make_label("球杆：", 13, Color(0.82, 0.92, 0.98)))
+	for opt in CUE_RULE_OPTIONS:
+		var cue_allow: bool = bool(opt[0])
+		var cue_lbl: String = str(opt[1])
+		var btn := _make_base_button(cue_lbl, 12)
+		btn.custom_minimum_size = Vector2(88, 32)
+		var cap_cue := cue_allow
+		btn.pressed.connect(func() -> void: _on_cue_rule_selected(cap_cue))
+		table_edit_row.add_child(btn)
+		_room_cue_btns[cue_allow] = btn
+
+	_rv_starter_readonly_lbl = _make_label("本局规则（进局锁定）：房主先开  ·  实战短线 · 允许俯视", 15, GOLD_ACCENT)
 	_rv_starter_readonly_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	_rv_starter_readonly_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	_rv_starter_readonly_lbl.visible = false
 	policy_holder.add_child(_rv_starter_readonly_lbl)
+
+	_rv_rules_sync_lbl = _make_label("● 对手加入后将自动校验双方规则一致", 13, Color(0.60, 0.72, 0.82))
+	_rv_rules_sync_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	policy_holder.add_child(_rv_rules_sync_lbl)
 
 	# Bottom action buttons
 	var btn_row := HBoxContainer.new()
@@ -1045,11 +1242,11 @@ func _update_responsive_layout() -> void:
 	var vp_sz := vp.get_visible_rect().size
 	if vp_sz.x < 100.0 or vp_sz.y < 100.0:
 		return
-	var mw := clampf(vp_sz.x - 64.0, 360.0, 920.0)
-	var mh := clampf(vp_sz.y - 48.0, 320.0, 580.0)
+	var mw := clampf(vp_sz.x - 56.0, 360.0, 960.0)
+	var mh := clampf(vp_sz.y - 40.0, 320.0, 620.0)
 	_modal.custom_minimum_size = Vector2(mw, mh)
 	if _root_vbox != null:
-		_root_vbox.add_theme_constant_override("separation", 8 if vp_sz.y < 760.0 else 10)
+		_root_vbox.add_theme_constant_override("separation", 7 if vp_sz.y < 760.0 else 9)
 
 
 func _parse_ip_and_port(raw: String) -> Dictionary:
@@ -1103,36 +1300,42 @@ func _starter_policy_label(policy: String) -> String:
 			return "房主先开"
 
 
-func _normalize_aim_assist_level(level: int) -> int:
-	return clampi(level, 0, 3)
+func _normalize_aim_assist_mode(raw: Variant) -> String:
+	if raw is String:
+		var valid := LanProtocol.validate_network_aim_mode((raw as String).strip_edges().to_lower())
+		if not valid.is_empty():
+			return valid
+	elif typeof(raw) == TYPE_INT or typeof(raw) == TYPE_FLOAT:
+		var mapped := LanProtocol.aim_level_to_mode(int(raw))
+		if not mapped.is_empty():
+			return mapped
+	return "geometric_pro"
 
 
-func _assist_level_label(level: int) -> String:
-	match _normalize_aim_assist_level(level):
-		1:
-			return "教学详解"
-		2:
-			return "基础瞄准"
-		3:
-			return "关闭"
-		_:
-			return "简洁实战"
+func _format_room_rules_short(aim_mode: String, allow_top_down: bool) -> String:
+	return LanProtocol.format_room_rules_short(_normalize_aim_assist_mode(aim_mode), allow_top_down)
 
 
-func _assist_level_short_badge(level: int) -> String:
-	match _normalize_aim_assist_level(level):
-		1:
-			return "教学详解"
-		2:
-			return "基础瞄准"
-		3:
-			return "关闭辅助"
-		_:
-			return "简洁实战"
+func _normalize_table_model_id(raw: String) -> String:
+	var clean := raw.strip_edges().to_lower()
+	return clean if EquipmentCatalog.is_valid_table_id(clean) else EquipmentCatalog.DEFAULT_TABLE_ID
 
 
-func _topdown_readonly_label(allowed: bool) -> String:
-	return "允许" if allowed else "禁用（拟真）"
+func _table_model_label(table_id: String) -> String:
+	var data := EquipmentCatalog.get_table(_normalize_table_model_id(table_id))
+	return str(data.get("name", "星牌标准赛台"))
+
+
+func _cue_rule_label(allow_custom_cue: bool) -> String:
+	return "自由配杆" if allow_custom_cue else "统一标准杆"
+
+
+func _format_room_rules_full(aim_mode: String, allow_top_down: bool, table_model_id: String, allow_custom_cue: bool) -> String:
+	return "%s · %s · %s" % [
+		_format_room_rules_short(aim_mode, allow_top_down),
+		_table_model_label(table_model_id),
+		_cue_rule_label(allow_custom_cue),
+	]
 
 
 func _make_section_card(bg_col: Color, border_col: Color, radius: int, pad: int) -> PanelContainer:

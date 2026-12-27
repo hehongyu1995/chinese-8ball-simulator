@@ -31,6 +31,7 @@ signal action_requested(action: String)
 signal bih_moved(screen_pos: Vector2)
 signal bih_confirm()
 signal bih_cancel()
+signal peek_crouch_changed(active: bool)
 
 var active_source: int = SourceMode.DESKTOP
 
@@ -53,8 +54,16 @@ var _desktop_charging: bool = false
 var _desktop_charge_mouse_moved: bool = false
 var _desktop_charge_hold_time: float = 0.0
 var _desktop_charge_power: float = 0.8
+var _peek_key_held: bool = false
+var _peek_mmb_held: bool = false
+var _peek_active_emitted: bool = false
 
 var _mobile_controls: MobileControls = null
+
+
+func _notification(what: int) -> void:
+	if what == NOTIFICATION_APPLICATION_FOCUS_OUT or what == NOTIFICATION_WM_WINDOW_FOCUS_OUT:
+		reset_transient_state()
 
 
 func set_source_mode(mode: int) -> void:
@@ -80,6 +89,40 @@ func reset_transient_state() -> void:
 	_desktop_charge_mouse_moved = false
 	_desktop_charge_hold_time = 0.0
 	_desktop_charge_power = 0.8
+	_force_release_peek_crouch()
+
+
+func _can_desktop_peek_crouch() -> bool:
+	return (
+		active_source == SourceMode.DESKTOP
+		and _is_aiming
+		and _is_aim_camera
+		and not _in_menu
+		and not _in_briefing
+		and not _settings_open
+		and not _in_result
+		and not _in_coach_demo
+		and not _is_ball_in_hand
+	)
+
+
+func _sync_desktop_peek_crouch() -> void:
+	var can_peek := _can_desktop_peek_crouch()
+	if not can_peek:
+		_peek_key_held = false
+		_peek_mmb_held = false
+	var want := can_peek and (_peek_key_held or _peek_mmb_held)
+	if want != _peek_active_emitted:
+		_peek_active_emitted = want
+		peek_crouch_changed.emit(want)
+
+
+func _force_release_peek_crouch() -> void:
+	_peek_key_held = false
+	_peek_mmb_held = false
+	if _peek_active_emitted:
+		_peek_active_emitted = false
+		peek_crouch_changed.emit(false)
 
 
 func update_context(
@@ -106,6 +149,8 @@ func update_context(
 	_is_aim_camera = is_aim_camera
 	if not _is_charging:
 		_desktop_charging = false
+	if not _can_desktop_peek_crouch():
+		_force_release_peek_crouch()
 
 
 func bind_mobile_controls(mc: MobileControls) -> void:
@@ -171,6 +216,10 @@ func bind_mobile_controls(mc: MobileControls) -> void:
 	mc.bih_cancel_requested.connect(func() -> void:
 		if active_source == SourceMode.MOBILE:
 			bih_cancel.emit()
+	)
+	mc.peek_crouch_changed.connect(func(active: bool) -> void:
+		if active_source == SourceMode.MOBILE:
+			peek_crouch_changed.emit(active)
 	)
 
 
@@ -247,6 +296,17 @@ func process_continuous_input(delta: float) -> void:
 
 func _handle_key_event(ev: InputEventKey) -> void:
 	if ev.echo:
+		return
+
+	if ev.keycode == KEY_F:
+		if not ev.pressed:
+			_peek_key_held = false
+			_sync_desktop_peek_crouch()
+			return
+		if active_source == SourceMode.DESKTOP and _can_desktop_peek_crouch():
+			_peek_key_held = true
+			_sync_desktop_peek_crouch()
+			_mark_handled()
 		return
 
 	if ev.pressed and ev.keycode == KEY_F10:
@@ -345,6 +405,16 @@ func _handle_key_event(ev: InputEventKey) -> void:
 
 
 func _handle_desktop_mouse_button(mb: InputEventMouseButton) -> void:
+	if mb.button_index == MOUSE_BUTTON_MIDDLE:
+		if not mb.pressed:
+			_peek_mmb_held = false
+			_sync_desktop_peek_crouch()
+			return
+		if _can_desktop_peek_crouch():
+			_peek_mmb_held = true
+			_sync_desktop_peek_crouch()
+		return
+
 	if _settings_open or _in_menu or _in_briefing or _in_result:
 		return
 	if mb.button_index == MOUSE_BUTTON_WHEEL_UP and mb.pressed:

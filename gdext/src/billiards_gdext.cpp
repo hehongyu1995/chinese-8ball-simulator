@@ -231,6 +231,23 @@ struct BilliardsEngineInstance {
         return billiards::to_json(sim.geometry());
     }
 
+    std::string get_default_table_spec_json() const {
+        return billiards::to_json(billiards::TableSpec{});
+    }
+
+    bool set_table_spec_json(const std::string& json) {
+        billiards::TableSpec spec = sim.spec();
+        std::string err;
+        if (!billiards::from_json(json, spec, &err)) {
+            log_error(err.c_str(), "BilliardsEngine::set_table_spec_json", __LINE__);
+            return false;
+        }
+        sim.set_table_spec(spec);
+        has_last_record = false;
+        last_record = billiards::ShotRecord{};
+        return true;
+    }
+
     std::string get_default_config_json() const {
         return billiards::to_json(billiards::PhysicsConfig{});
     }
@@ -572,6 +589,36 @@ void ptr_install_crash_logger(void*, GDExtensionClassInstancePtr p_inst, const G
     }
 }
 
+// 13. get_default_table_spec_json() -> String
+void call_get_default_table_spec_json(void*, GDExtensionClassInstancePtr p_inst, const GDExtensionConstVariantPtr*, GDExtensionInt argc, GDExtensionVariantPtr r_ret, GDExtensionCallError* r_err) {
+    CHECK_INSTANCE(p_inst, r_err);
+    if (!check_arg_count(argc, 0, r_err)) return;
+    set_variant_string(r_ret, eng->get_default_table_spec_json());
+    set_call_ok(r_err);
+}
+void ptr_get_default_table_spec_json(void*, GDExtensionClassInstancePtr p_inst, const GDExtensionConstTypePtr*, GDExtensionTypePtr r_ret) {
+    if (auto* eng = as_engine(p_inst)) assign_gd_string_ptr(r_ret, eng->get_default_table_spec_json());
+}
+
+// 14. set_table_spec_json(spec_json: String) -> bool
+void call_set_table_spec_json(void*, GDExtensionClassInstancePtr p_inst, const GDExtensionConstVariantPtr* args, GDExtensionInt argc, GDExtensionVariantPtr r_ret, GDExtensionCallError* r_err) {
+    CHECK_INSTANCE(p_inst, r_err);
+    if (!check_arg_count(argc, 1, r_err)) return;
+    std::string spec_json;
+    if (!get_variant_string(args[0], spec_json)) {
+        set_call_error(r_err, GDEXTENSION_CALL_ERROR_INVALID_ARGUMENT, 0, GDEXTENSION_VARIANT_TYPE_STRING);
+        return;
+    }
+    set_variant_bool(r_ret, eng->set_table_spec_json(spec_json));
+    set_call_ok(r_err);
+}
+void ptr_set_table_spec_json(void*, GDExtensionClassInstancePtr p_inst, const GDExtensionConstTypePtr* args, GDExtensionTypePtr r_ret) {
+    if (auto* eng = as_engine(p_inst)) {
+        const bool ok = eng->set_table_spec_json(read_gd_string(args[0]));
+        *static_cast<uint8_t*>(r_ret) = ok ? 1 : 0;
+    }
+}
+
 // ---------------------------------------------------------------------------
 // PropertyInfo & Method registration RAII helpers
 // ---------------------------------------------------------------------------
@@ -704,6 +751,11 @@ void initialize_level(void* /*p_userdata*/, GDExtensionInitializationLevel p_lev
                     GDEXTENSION_VARIANT_TYPE_STRING, {});
     register_method("get_table_geometry_json", &call_get_table_geometry_json, &ptr_get_table_geometry_json, true,
                     GDEXTENSION_VARIANT_TYPE_STRING, {});
+    register_method("get_default_table_spec_json", &call_get_default_table_spec_json, &ptr_get_default_table_spec_json, true,
+                    GDEXTENSION_VARIANT_TYPE_STRING, {});
+    register_method("set_table_spec_json", &call_set_table_spec_json, &ptr_set_table_spec_json, false,
+                    GDEXTENSION_VARIANT_TYPE_BOOL,
+                    {{GDEXTENSION_VARIANT_TYPE_STRING, "spec_json"}});
     register_method("get_default_config_json", &call_get_default_config_json, &ptr_get_default_config_json, true,
                     GDEXTENSION_VARIANT_TYPE_STRING, {});
     register_method("set_config_json", &call_set_config_json, &ptr_set_config_json, false,

@@ -6,7 +6,24 @@ extends RefCounted
 var _engine: RefCounted = null
 var geometry: Dictionary = {}
 var default_config: Dictionary = {}
+var default_table_spec: Dictionary = {}
+var active_table_spec: Dictionary = {}
+var active_physics_config: Dictionary = {}
+var active_physics_profile: Dictionary = {}
+var physics_revision_seq: int = 0
 var last_error: String = ""
+
+var realtime_aim_preview_count: int = 0
+var ai_preview_count: int = 0
+var analysis_preview_count: int = 0
+var general_preview_count: int = 0
+
+
+func reset_preview_counts() -> void:
+	realtime_aim_preview_count = 0
+	ai_preview_count = 0
+	analysis_preview_count = 0
+	general_preview_count = 0
 
 
 func initialize() -> bool:
@@ -25,10 +42,15 @@ func initialize() -> bool:
 	_engine = inst as RefCounted
 	geometry = _parse_dict(_engine.call(&"get_table_geometry_json"))
 	default_config = _parse_dict(_engine.call(&"get_default_config_json"))
+	default_table_spec = _parse_dict(_engine.call(&"get_default_table_spec_json"))
 	if geometry.is_empty():
 		last_error = "BilliardsEngine returned empty table geometry."
 		push_error(last_error)
 		return false
+	active_table_spec = default_table_spec.duplicate(true)
+	active_physics_config = default_config.duplicate(true)
+	active_physics_profile = MatchPhysicsProfile.build_standard(default_table_spec, default_config)
+	physics_revision_seq = 0
 	return true
 
 
@@ -54,11 +76,144 @@ func get_default_config() -> Dictionary:
 	return default_config
 
 
+func get_default_table_spec() -> Dictionary:
+	if default_table_spec.is_empty() and _engine != null:
+		default_table_spec = _parse_dict(_engine.call(&"get_default_table_spec_json"))
+	return default_table_spec.duplicate(true)
+
+
+func get_active_table_spec() -> Dictionary:
+	if active_table_spec.is_empty():
+		return get_default_table_spec()
+	return active_table_spec.duplicate(true)
+
+
+func get_active_physics_config() -> Dictionary:
+	if active_physics_config.is_empty():
+		return get_default_config().duplicate(true)
+	return active_physics_config.duplicate(true)
+
+
+func get_active_physics_profile() -> Dictionary:
+	return active_physics_profile.duplicate(true)
+
+
 func set_config(cfg: Dictionary) -> bool:
 	if _engine == null:
 		return false
 	var json_str := JSON.stringify(cfg)
-	return bool(_engine.call(&"set_config_json", json_str))
+	var ok := bool(_engine.call(&"set_config_json", json_str))
+	if ok:
+		active_physics_config = cfg.duplicate(true)
+	return ok
+
+
+func set_table_spec(spec: Dictionary) -> bool:
+	if _engine == null or spec.is_empty():
+		return false
+	var json_str := JSON.stringify(spec)
+	var ok := bool(_engine.call(&"set_table_spec_json", json_str))
+	if not ok:
+		last_error = "set_table_spec_json rejected table_spec"
+		return false
+	var updated_geom := _parse_dict(_engine.call(&"get_table_geometry_json"))
+	if updated_geom.is_empty():
+		last_error = "Failed to refresh table geometry after set_table_spec"
+		return false
+	geometry = updated_geom
+	active_table_spec = spec.duplicate(true)
+	return true
+
+
+func apply_physics_profile(profile: Dictionary) -> Dictionary:
+	if _engine == null:
+		last_error = "engine_not_initialized"
+		return {
+			"ok": false,
+			"error": last_error,
+			"geometry": geometry,
+			"profile": active_physics_profile,
+			"revision_seq": physics_revision_seq,
+		}
+	if profile.is_empty() or (profile.has("ok") and not bool(profile.get("ok", true))):
+		last_error = str(profile.get("error", "invalid_physics_profile"))
+		if last_error.is_empty():
+			last_error = "invalid_physics_profile"
+		return {
+			"ok": false,
+			"error": last_error,
+			"geometry": geometry,
+			"profile": active_physics_profile,
+			"revision_seq": physics_revision_seq,
+		}
+	var new_spec_var: Variant = profile.get("table_spec", null)
+	var new_cfg_var: Variant = profile.get("physics_config", null)
+	if not (new_spec_var is Dictionary) or (new_spec_var as Dictionary).is_empty() \
+			or not (new_cfg_var is Dictionary) or (new_cfg_var as Dictionary).is_empty():
+		last_error = "profile_missing_table_spec_or_physics_config"
+		return {
+			"ok": false,
+			"error": last_error,
+			"geometry": geometry,
+			"profile": active_physics_profile,
+			"revision_seq": physics_revision_seq,
+		}
+
+	var prev_spec := active_table_spec.duplicate(true)
+	if prev_spec.is_empty():
+		prev_spec = default_table_spec.duplicate(true)
+	var prev_cfg := active_physics_config.duplicate(true)
+	if prev_cfg.is_empty():
+		prev_cfg = default_config.duplicate(true)
+	var prev_geom := geometry.duplicate(true)
+	var prev_profile := active_physics_profile.duplicate(true)
+
+	var new_spec: Dictionary = new_spec_var
+	var new_cfg: Dictionary = new_cfg_var
+
+	if not set_table_spec(new_spec):
+		_engine.call(&"set_table_spec_json", JSON.stringify(prev_spec))
+		var restored_geom_1 := _parse_dict(_engine.call(&"get_table_geometry_json"))
+		geometry = restored_geom_1 if not restored_geom_1.is_empty() else prev_geom
+		active_table_spec = prev_spec
+		active_physics_config = prev_cfg
+		active_physics_profile = prev_profile
+		last_error = "set_table_spec_failed"
+		return {
+			"ok": false,
+			"error": last_error,
+			"geometry": geometry,
+			"profile": active_physics_profile,
+			"revision_seq": physics_revision_seq,
+		}
+
+	if not set_config(new_cfg):
+		_engine.call(&"set_table_spec_json", JSON.stringify(prev_spec))
+		_engine.call(&"set_config_json", JSON.stringify(prev_cfg))
+		var restored_geom_2 := _parse_dict(_engine.call(&"get_table_geometry_json"))
+		geometry = restored_geom_2 if not restored_geom_2.is_empty() else prev_geom
+		active_table_spec = prev_spec
+		active_physics_config = prev_cfg
+		active_physics_profile = prev_profile
+		last_error = "set_config_failed"
+		return {
+			"ok": false,
+			"error": last_error,
+			"geometry": geometry,
+			"profile": active_physics_profile,
+			"revision_seq": physics_revision_seq,
+		}
+
+	active_physics_profile = profile.duplicate(true)
+	physics_revision_seq += 1
+	last_error = ""
+	return {
+		"ok": true,
+		"error": "",
+		"geometry": geometry,
+		"profile": active_physics_profile,
+		"revision_seq": physics_revision_seq,
+	}
 
 
 func get_rack_state(preset_name: String) -> Dictionary:
@@ -96,9 +251,23 @@ func sample_last_shot(time_sec: float) -> Dictionary:
 	return _parse_dict(_engine.call(&"sample_last_shot_json", time_sec))
 
 
-func preview_shot(state: Dictionary, shot_input: Dictionary, max_time_sec: float = 2.0) -> Dictionary:
+func preview_shot(
+	state: Dictionary,
+	shot_input: Dictionary,
+	max_time_sec: float = 2.0,
+	caller_tag: String = "general"
+) -> Dictionary:
 	if _engine == null:
 		return {}
+	match caller_tag:
+		"realtime_aim":
+			realtime_aim_preview_count += 1
+		"ai":
+			ai_preview_count += 1
+		"analysis":
+			analysis_preview_count += 1
+		_:
+			general_preview_count += 1
 	return _parse_dict(_engine.call(&"preview_shot_json", JSON.stringify(state), JSON.stringify(shot_input), max_time_sec))
 
 

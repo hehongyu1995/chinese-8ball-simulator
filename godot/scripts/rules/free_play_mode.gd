@@ -75,6 +75,99 @@ func get_status_label() -> String:
 	return "%s · %s" % [mode_name, get_preset_display_name()]
 
 
+func export_full_snapshot() -> Dictionary:
+	return {
+		"mode_name": mode_name,
+		"active_preset": active_preset,
+		"current_state": current_state.duplicate(true),
+		"potted_ids": potted_ids.duplicate(),
+		"shot_count": shot_count,
+		"last_scratched": last_scratched,
+		"last_summary": last_summary.duplicate(true),
+	}
+
+
+func restore_full_snapshot(snap: Dictionary) -> void:
+	if snap.is_empty():
+		return
+	mode_name = str(snap.get("mode_name", mode_name))
+	active_preset = str(snap.get("active_preset", active_preset))
+	var cs_var: Variant = snap.get("current_state", {})
+	current_state = (cs_var as Dictionary).duplicate(true) if cs_var is Dictionary else {}
+	potted_ids.clear()
+	var pids_var: Variant = snap.get("potted_ids", [])
+	if pids_var is Array:
+		for pid in (pids_var as Array):
+			potted_ids.append(int(pid))
+	shot_count = int(snap.get("shot_count", shot_count))
+	last_scratched = bool(snap.get("last_scratched", last_scratched))
+	var ls_var: Variant = snap.get("last_summary", {})
+	last_summary = (ls_var as Dictionary).duplicate(true) if ls_var is Dictionary else {}
+
+
+func get_drill_state_for_archetype(archetype: String) -> Dictionary:
+	var half_l := 1.270
+	var half_w := 0.635
+	var r := 0.028575
+	if sim_bridge != null:
+		var geom := sim_bridge.get_table_geometry()
+		half_l = float(geom.get("length", 2.540)) * 0.5
+		half_w = float(geom.get("width", 1.270)) * 0.5
+		r = sim_bridge.get_ball_radius()
+
+	var balls: Array = []
+	match archetype.strip_edges().to_lower():
+		"long_straight":
+			# Long diagonal straight-in into top-right corner pocket (+half_l, -half_w).
+			balls = [
+				_make_drill_ball(0, -half_l * 0.60, half_w * 0.60, r),
+				_make_drill_ball(1, half_l * 0.48, -half_w * 0.48, r),
+			]
+		"thin_cut":
+			# Sharp thin cut into top-right corner pocket (+half_l, -half_w).
+			balls = [
+				_make_drill_ball(0, 0.04, -0.02, r),
+				_make_drill_ball(1, half_l * 0.68, -half_w * 0.56, r),
+			]
+		"english_spin":
+			# 3-ball cue-control drill: pocket 1 into top-right, hold/spin for shape on 2.
+			balls = [
+				_make_drill_ball(0, -0.34, 0.06, r),
+				_make_drill_ball(1, half_l * 0.34, -half_w * 0.50, r),
+				_make_drill_ball(2, half_l * 0.44, half_w * 0.50, r),
+			]
+		"rail_shot":
+			# Rail-hugging shot down the top long cushion toward top-right corner pocket.
+			var rail_z := -half_w + r + 0.012
+			balls = [
+				_make_drill_ball(0, -half_l * 0.44, rail_z + 0.020, r),
+				_make_drill_ball(1, half_l * 0.32, rail_z, r),
+			]
+		"bank_shot":
+			# Cross-table bank shot off the top cushion into lower-middle pocket (0, +half_w).
+			balls = [
+				_make_drill_ball(0, -0.22, half_w * 0.38, r),
+				_make_drill_ball(1, 0.0, -half_w * 0.58, r),
+			]
+		_:
+			balls = [
+				_make_drill_ball(0, -half_l * 0.60, half_w * 0.60, r),
+				_make_drill_ball(1, half_l * 0.48, -half_w * 0.48, r),
+			]
+	return {"balls": balls}
+
+
+static func _make_drill_ball(ball_id: int, x: float, z: float, r: float) -> Dictionary:
+	return {
+		"id": ball_id,
+		"pos": [x, r, z],
+		"vel": [0.0, 0.0, 0.0],
+		"omega": [0.0, 0.0, 0.0],
+		"quat": [0.0, 0.0, 0.0, 1.0],
+		"state": "stationary",
+	}
+
+
 func _respot_cue_ball(cue_ball: Dictionary) -> void:
 	if sim_bridge == null:
 		return

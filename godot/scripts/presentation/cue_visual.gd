@@ -8,6 +8,10 @@ const TABLE_TEX_DIR := "res://assets/textures/table/"
 
 var _ball_radius: float = 0.028575
 var _stick_pivot: Node3D = null
+var _cue_id: String = "maple_classic"
+var _tip_id: String = "tip_medium"
+var _cue_profile: Dictionary = {}
+var _tip_profile: Dictionary = {}
 var _strike_offset: float = 0.0
 var _striking: bool = false
 var _strike_timer: float = 0.0
@@ -17,54 +21,132 @@ var _smooth_elev: float = 3.0
 var _elev_initialized: bool = false
 
 
+func get_cue_id() -> String:
+	return _cue_id
+
+
+func get_tip_id() -> String:
+	return _tip_id
+
+
 func setup(ball_radius: float) -> void:
 	_ball_radius = ball_radius
 	for child in get_children():
+		remove_child(child)
 		child.queue_free()
 
 	_stick_pivot = Node3D.new()
 	_stick_pivot.name = "CueStickPivot"
 	add_child(_stick_pivot)
+	_rebuild_stick()
+
+
+func apply_equipment(cue_profile: Dictionary, tip_profile: Dictionary) -> void:
+	if not cue_profile.is_empty():
+		var cid := str(cue_profile.get("id", _cue_id)).strip_edges()
+		if not cid.is_empty():
+			_cue_id = cid
+		_cue_profile = cue_profile.duplicate(true)
+	if not tip_profile.is_empty():
+		var tid := str(tip_profile.get("id", _tip_id)).strip_edges()
+		if not tid.is_empty():
+			_tip_id = tid
+		_tip_profile = tip_profile.duplicate(true)
+
+	if _stick_pivot == null or not is_instance_valid(_stick_pivot):
+		_stick_pivot = Node3D.new()
+		_stick_pivot.name = "CueStickPivot"
+		add_child(_stick_pivot)
+	_rebuild_stick()
+
+
+func _rebuild_stick() -> void:
+	if _stick_pivot == null:
+		return
+	for child in _stick_pivot.get_children():
+		_stick_pivot.remove_child(child)
+		child.queue_free()
+
+	var cue_vis: Dictionary = _cue_profile.get("visual", {}) if _cue_profile.get("visual", {}) is Dictionary else {}
+	var tip_vis: Dictionary = _tip_profile.get("visual", {}) if _tip_profile.get("visual", {}) is Dictionary else {}
+
+	var r_tip := clampf(float(cue_vis.get("tip_radius", 0.0063)), 0.0040, 0.0100)
+	var r_butt := clampf(float(cue_vis.get("butt_radius", 0.0162)), r_tip + 0.0040, 0.0220)
+
+	var tip_color: Color = tip_vis.get("color", Color(0.22, 0.44, 0.66))
+	var tip_rough := 0.86
+	match _tip_id:
+		"tip_soft":
+			tip_rough = 0.90
+		"tip_hard":
+			tip_rough = 0.58
+		_:
+			tip_rough = 0.86
 
 	# Local +Z points back away from the cue ball toward the shooter;
 	# tip face sits exactly at local Z = 0.
-	var leather_mat := _mat(Color(0.22, 0.44, 0.66), 0.86, 0.0) # Chalked blue tip
-	var ferrule_mat := _mat(Color(0.95, 0.94, 0.90), 0.22, 0.0)
+	var leather_mat := _mat(tip_color, tip_rough, 0.0)
+
+	var ferrule_color: Color = cue_vis.get("ferrule_color", Color(0.95, 0.94, 0.90))
+	var default_ferrule_metal := 0.85 if (_cue_id == "ash_snooker" or _cue_id == "heavy_power") else 0.0
+	var ferrule_metal := clampf(float(cue_vis.get("ferrule_metallic", default_ferrule_metal)), 0.0, 1.0)
+	var ferrule_mat := _mat(ferrule_color, 0.22, ferrule_metal)
 	ferrule_mat.clearcoat_enabled = true
 	ferrule_mat.clearcoat = 0.35
 
-	var maple_mat := StandardMaterial3D.new()
-	maple_mat.albedo_color = Color(1.0, 1.0, 1.0)
-	maple_mat.albedo_texture = load(TABLE_TEX_DIR + "maple_albedo.png")
-	maple_mat.normal_enabled = true
-	maple_mat.normal_texture = load(TABLE_TEX_DIR + "maple_normal.png")
-	maple_mat.normal_scale = 0.35
-	maple_mat.roughness = 0.26
-	maple_mat.metallic = 0.0
-	maple_mat.clearcoat_enabled = true
-	maple_mat.clearcoat = 0.45
-	maple_mat.clearcoat_roughness = 0.14
-	maple_mat.uv1_scale = Vector3(1.0, 2.2, 1.0)
+	var shaft_tex_path := str(cue_vis.get("shaft_tex", TABLE_TEX_DIR + "maple_albedo.png"))
+	var is_carbon := (_cue_id == "carbon_ld") or shaft_tex_path.contains("carbon")
+	var shaft_mat := StandardMaterial3D.new()
+	shaft_mat.albedo_color = cue_vis.get("shaft_tint", Color(1.0, 1.0, 1.0))
+	if not shaft_tex_path.is_empty() and ResourceLoader.exists(shaft_tex_path):
+		shaft_mat.albedo_texture = load(shaft_tex_path)
+	else:
+		shaft_mat.albedo_texture = load(TABLE_TEX_DIR + "maple_albedo.png")
+	shaft_mat.normal_enabled = true
+	shaft_mat.normal_texture = load(TABLE_TEX_DIR + "maple_normal.png")
+	shaft_mat.normal_scale = 0.08 if is_carbon else 0.30
+	shaft_mat.roughness = clampf(float(cue_vis.get("shaft_roughness", 0.26)), 0.12, 0.65)
+	shaft_mat.metallic = 0.08 if is_carbon else 0.0
+	shaft_mat.clearcoat_enabled = true
+	shaft_mat.clearcoat = 0.36 if is_carbon else 0.45
+	shaft_mat.clearcoat_roughness = 0.16 if is_carbon else 0.14
+	shaft_mat.uv1_scale = Vector3(1.0, 2.2, 1.0)
 
-	var joint_mat := _mat(Color(0.84, 0.72, 0.40), 0.20, 0.88)
+	var joint_color: Color = cue_vis.get("joint_color", Color(0.84, 0.72, 0.40))
+	var joint_mat := _mat(joint_color, 0.20, 0.88)
 
+	var butt_tex_path := str(cue_vis.get("butt_tex", ""))
+	var has_custom_butt := not butt_tex_path.is_empty() and ResourceLoader.exists(butt_tex_path)
 	var butt_mat := StandardMaterial3D.new()
-	butt_mat.albedo_color = Color(0.88, 0.82, 0.78)
-	butt_mat.albedo_texture = load(TABLE_TEX_DIR + "rosewood_albedo.png")
-	butt_mat.normal_enabled = true
-	butt_mat.normal_texture = load(TABLE_TEX_DIR + "rosewood_normal.png")
-	butt_mat.normal_scale = 0.40
-	butt_mat.roughness = 1.0
-	butt_mat.roughness_texture = load(TABLE_TEX_DIR + "rosewood_roughness.png")
-	butt_mat.roughness_texture_channel = BaseMaterial3D.TEXTURE_CHANNEL_RED
-	butt_mat.metallic = 0.0
-	butt_mat.clearcoat_enabled = true
-	butt_mat.clearcoat = 0.62
-	butt_mat.clearcoat_roughness = 0.12
-	butt_mat.uv1_scale = Vector3(1.0, 1.4, 1.0)
+	if has_custom_butt:
+		butt_mat.albedo_color = cue_vis.get("butt_tint", Color(1.0, 1.0, 1.0))
+		butt_mat.albedo_texture = load(butt_tex_path)
+		butt_mat.normal_enabled = true
+		butt_mat.normal_texture = load(TABLE_TEX_DIR + "maple_normal.png")
+		butt_mat.normal_scale = 0.10 if is_carbon else 0.22
+		butt_mat.roughness = 0.28 if is_carbon else 0.24
+		butt_mat.metallic = 0.08 if is_carbon else 0.0
+		butt_mat.clearcoat_enabled = true
+		butt_mat.clearcoat = 0.62
+		butt_mat.clearcoat_roughness = 0.12
+		butt_mat.uv1_scale = Vector3(1.0, 1.0, 1.0)
+	else:
+		butt_mat.albedo_color = Color(0.88, 0.82, 0.78)
+		butt_mat.albedo_texture = load(TABLE_TEX_DIR + "rosewood_albedo.png")
+		butt_mat.normal_enabled = true
+		butt_mat.normal_texture = load(TABLE_TEX_DIR + "rosewood_normal.png")
+		butt_mat.normal_scale = 0.40
+		butt_mat.roughness = 1.0
+		butt_mat.roughness_texture = load(TABLE_TEX_DIR + "rosewood_roughness.png")
+		butt_mat.roughness_texture_channel = BaseMaterial3D.TEXTURE_CHANNEL_RED
+		butt_mat.metallic = 0.0
+		butt_mat.clearcoat_enabled = true
+		butt_mat.clearcoat = 0.62
+		butt_mat.clearcoat_roughness = 0.12
+		butt_mat.uv1_scale = Vector3(1.0, 1.4, 1.0)
 
 	var wrap_mat := StandardMaterial3D.new()
-	wrap_mat.albedo_color = Color(0.11, 0.11, 0.13)
+	wrap_mat.albedo_color = cue_vis.get("wrap_color", Color(0.11, 0.11, 0.13))
 	wrap_mat.normal_enabled = true
 	wrap_mat.normal_texture = load(TABLE_TEX_DIR + "linen_wrap_normal.png")
 	wrap_mat.normal_scale = 0.70
@@ -74,15 +156,25 @@ func setup(ball_radius: float) -> void:
 
 	var bumper_mat := _mat(Color(0.06, 0.06, 0.07), 0.78, 0.0)
 
+	# Smooth linear taper from exact cue tip_radius to butt_radius (aligned with C++ clearance).
+	var r0 := r_tip
+	var r1 := lerpf(r_tip, r_butt, 0.010)
+	var r2 := lerpf(r_tip, r_butt, 0.030)
+	var r3 := lerpf(r_tip, r_butt, 0.434)
+	var r4 := lerpf(r_tip, r_butt, 0.455)
+	var r5 := lerpf(r_tip, r_butt, 0.697)
+	var r6 := lerpf(r_tip, r_butt, 0.859)
+	var r7 := r_butt
+
 	var z := 0.0
-	z = _add_segment("Tip", 0.0063, 0.0064, 0.008, z, leather_mat)
-	z = _add_segment("Ferrule", 0.0064, 0.0066, 0.022, z, ferrule_mat)
-	z = _add_segment("Shaft", 0.0066, 0.0106, 0.700, z, maple_mat)
-	z = _add_segment("Joint", 0.0106, 0.0108, 0.016, z, joint_mat)
-	z = _add_segment("Forearm", 0.0108, 0.0132, 0.280, z, butt_mat)
-	z = _add_segment("Wrap", 0.0132, 0.0148, 0.280, z, wrap_mat)
-	z = _add_segment("ButtCap", 0.0148, 0.0162, 0.160, z, butt_mat)
-	_add_segment("Bumper", 0.0156, 0.0148, 0.016, z, bumper_mat)
+	z = _add_segment("Tip", r0, r1, 0.008, z, leather_mat)
+	z = _add_segment("Ferrule", r1, r2, 0.022, z, ferrule_mat)
+	z = _add_segment("Shaft", r2, r3, 0.700, z, shaft_mat)
+	z = _add_segment("Joint", r3, r4, 0.016, z, joint_mat)
+	z = _add_segment("Forearm", r4, r5, 0.280, z, butt_mat)
+	z = _add_segment("Wrap", r5, r6, 0.280, z, wrap_mat)
+	z = _add_segment("ButtCap", r6, r7, 0.160, z, butt_mat)
+	_add_segment("Bumper", r7 * 0.963, r7 * 0.914, 0.016, z, bumper_mat)
 
 
 func trigger_strike(pullback: float) -> void:

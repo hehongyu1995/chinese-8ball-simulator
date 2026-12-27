@@ -33,6 +33,13 @@ const GRAPHICS_KEYS: Array[String] = [
 	"vfx_enabled",
 ]
 
+const VALID_AIM_MODES: Array[String] = [
+	"geometric_pro",
+	"sight_line",
+	"pro_none",
+	"physics_lab",
+]
+
 const PRESETS := {
 	"low": {
 		"msaa_3d": 0,
@@ -130,7 +137,11 @@ var ball_wear: float = 1.0
 var contact_ao: bool = true
 var vfx_enabled: bool = true
 var cloth_theme: String = "green"
+var table_model_id: String = EquipmentCatalog.DEFAULT_TABLE_ID
+var cue_model_id: String = EquipmentCatalog.DEFAULT_CUE_ID
+var tip_model_id: String = EquipmentCatalog.DEFAULT_TIP_ID
 var show_coach_avatar: bool = true
+var aim_assist_mode: String = "geometric_pro"
 
 # Audio
 var master_volume: float = 1.0
@@ -171,6 +182,34 @@ static func is_vr_platform() -> bool:
 	return false
 
 
+static func migrate_aim_assist_mode(raw_val: Variant) -> String:
+	if raw_val is String:
+		var s := (raw_val as String).strip_edges().to_lower()
+		if VALID_AIM_MODES.has(s):
+			return s
+		match s:
+			"clean_pro", "training", "0", "1":
+				return "geometric_pro"
+			"basic", "2":
+				return "sight_line"
+			"off", "3":
+				return "pro_none"
+			_:
+				return "geometric_pro"
+	if typeof(raw_val) == TYPE_INT or typeof(raw_val) == TYPE_FLOAT:
+		var f := float(raw_val)
+		var iv := int(f)
+		if is_equal_approx(f, float(iv)):
+			match iv:
+				0, 1:
+					return "geometric_pro"
+				2:
+					return "sight_line"
+				3:
+					return "pro_none"
+	return "geometric_pro"
+
+
 func get_save_path() -> String:
 	return _save_path
 
@@ -181,7 +220,11 @@ func reset_defaults() -> void:
 	ui_scale = 1.0
 	show_fps = false
 	cloth_theme = "green"
+	table_model_id = EquipmentCatalog.DEFAULT_TABLE_ID
+	cue_model_id = EquipmentCatalog.DEFAULT_CUE_ID
+	tip_model_id = EquipmentCatalog.DEFAULT_TIP_ID
 	show_coach_avatar = true
+	aim_assist_mode = "geometric_pro"
 	master_volume = 1.0
 	sfx_volume = 1.0
 	roll_volume = 1.0
@@ -285,8 +328,19 @@ func set_value(key: String, value: Variant) -> void:
 			var ct := str(value).to_lower()
 			if ct in ["green", "blue"]:
 				cloth_theme = ct
+		"table_model_id":
+			var tmid := str(value).strip_edges().to_lower()
+			table_model_id = tmid if EquipmentCatalog.is_valid_table_id(tmid) else EquipmentCatalog.DEFAULT_TABLE_ID
+		"cue_model_id":
+			var cmid := str(value).strip_edges().to_lower()
+			cue_model_id = cmid if EquipmentCatalog.is_valid_cue_id(cmid) else EquipmentCatalog.DEFAULT_CUE_ID
+		"tip_model_id":
+			var tipid := str(value).strip_edges().to_lower()
+			tip_model_id = tipid if EquipmentCatalog.is_valid_tip_id(tipid) else EquipmentCatalog.DEFAULT_TIP_ID
 		"show_coach_avatar":
 			show_coach_avatar = bool(value)
+		"aim_assist_mode", "aim_assist_level":
+			aim_assist_mode = migrate_aim_assist_mode(value)
 		"master_volume":
 			master_volume = clampf(float(value), 0.0, 1.0)
 		"sfx_volume":
@@ -373,7 +427,11 @@ func to_dict() -> Dictionary:
 		"contact_ao": contact_ao,
 		"vfx_enabled": vfx_enabled,
 		"cloth_theme": cloth_theme,
+		"table_model_id": table_model_id,
+		"cue_model_id": cue_model_id,
+		"tip_model_id": tip_model_id,
 		"show_coach_avatar": show_coach_avatar,
+		"aim_assist_mode": aim_assist_mode,
 		"master_volume": master_volume,
 		"sfx_volume": sfx_volume,
 		"roll_volume": roll_volume,
@@ -398,7 +456,9 @@ func from_dict(d: Dictionary) -> void:
 		"render_scale", "ui_scale", "show_fps",
 		"ssao", "ssil", "ssr", "reflection_probe", "shadow_quality",
 		"glow", "tonemap", "debanding",
-		"ball_wear", "contact_ao", "vfx_enabled", "cloth_theme", "show_coach_avatar",
+		"ball_wear", "contact_ao", "vfx_enabled", "cloth_theme",
+		"table_model_id", "cue_model_id", "tip_model_id",
+		"show_coach_avatar",
 		"master_volume", "sfx_volume", "roll_volume",
 		"voice_enabled", "voice_volume", "voice_space",
 		"music_enabled", "music_volume", "dynamic_hot_music",
@@ -406,6 +466,10 @@ func from_dict(d: Dictionary) -> void:
 	]:
 		if d.has(k):
 			set_value(k, d[k])
+	if d.has("aim_assist_mode"):
+		aim_assist_mode = migrate_aim_assist_mode(d["aim_assist_mode"])
+	elif d.has("aim_assist_level"):
+		aim_assist_mode = migrate_aim_assist_mode(d["aim_assist_level"])
 	preset = detect_preset()
 
 
