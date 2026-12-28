@@ -450,13 +450,22 @@ func update_camera(cue_pos: Vector3, aim_yaw: float, delta: float, instant: bool
 		var fwd := Vector3(cos(yaw), 0.0, sin(yaw))
 		var crouch_pitch_deg := clampf(10.0 + _peek_crouch_lift_deg, 9.5, 13.5)
 		var base_pitch_deg := lerpf(aim_pitch_deg, crouch_pitch_deg, _peek_crouch_blend)
+		var elev_lift_t := clampf((cue_elevation_deg - 10.0) / 10.0, 0.0, 1.0)
+		var eff_lift := elev_lift_t * (1.0 - _peek_crouch_blend)
 		var eff_pitch_deg := maxf(base_pitch_deg, clampf(cue_elevation_deg * 0.75, 6.0, 56.0))
 		var eff_distance := aim_distance * lerpf(1.0, 0.84, _peek_crouch_blend)
+		var look_fwd := 0.62
+		if eff_lift > 0.0:
+			var over_cue_pitch := clampf(cue_elevation_deg + 9.0, 17.0, 62.0)
+			var cue_clear_pitch := lerpf(clampf(cue_elevation_deg * 0.75, 6.0, 56.0), over_cue_pitch, eff_lift)
+			eff_pitch_deg = maxf(base_pitch_deg, cue_clear_pitch)
+			eff_distance *= (1.0 + 0.12 * eff_lift)
+			look_fwd = lerpf(0.62, 0.74, eff_lift)
 		var pitch := deg_to_rad(eff_pitch_deg)
 		var horiz := cos(pitch) * eff_distance
 		var vert := sin(pitch) * eff_distance + 0.06
 		_target_pos = cue_pos - fwd * horiz + Vector3(0.0, vert, 0.0)
-		_target_look = cue_pos + fwd * 0.62 + Vector3(0.0, -0.02, 0.0)
+		_target_look = cue_pos + fwd * look_fwd + Vector3(0.0, -0.02, 0.0)
 	elif mode == Mode.TOP_DOWN:
 		_target_pos = Vector3(0.0, top_height, 0.001)
 		_target_look = Vector3(0.0, 0.0, 0.0)

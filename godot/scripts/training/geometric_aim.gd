@@ -12,6 +12,8 @@ const EPS_TIE := 1e-6
 const JAW_ARC_TOL := 0.05
 const FALLBACK_RAY_LEN := 3.20
 const ELEVATION_HIDE_DEG := 12.0
+const AUTO_CLEARANCE_MAX_STRAIGHT_DEG := 38.0
+const MASSE_SPIN_THRESHOLD := 0.08
 const THIN_CUT_MIN_COS := 0.08
 const THIN_CUT_FULL_COS := 0.22
 
@@ -22,7 +24,9 @@ static func compute_aim(
 	geometry: Dictionary,
 	state: Dictionary,
 	elevation_deg: float = 0.0,
-	target_stub_len: float = 0.16
+	target_stub_len: float = 0.16,
+	tip_x: float = 0.0,
+	is_auto_clearance: bool = false
 ) -> Dictionary:
 	var r := float(geometry.get("ball_radius", 0.028575))
 	if not is_finite(r) or r <= 1e-5:
@@ -102,6 +106,7 @@ static func compute_aim(
 			"target_stub_alpha": 0.0,
 			"target_stub_end": Vector3.ZERO,
 			"target_stub_clipped": false,
+			"stub_hidden_reason": "",
 		}
 
 	# 4. Target ball geometric line of centers & anti-penetration short direction stub.
@@ -145,11 +150,25 @@ static func compute_aim(
 		0.0,
 		1.0
 	)
+	var allow_straight_clearance := (
+		is_auto_clearance
+		and absf(tip_x) < MASSE_SPIN_THRESHOLD
+		and elevation_deg <= AUTO_CLEARANCE_MAX_STRAIGHT_DEG
+	)
+	var elev_hides_stub := (elevation_deg > ELEVATION_HIDE_DEG) and (not allow_straight_clearance)
 	var show_target_stub := (
-		elevation_deg <= ELEVATION_HIDE_DEG
+		not elev_hides_stub
 		and target_stub_alpha > 1e-4
 		and stub_t > 1e-4
 	)
+	var stub_hidden_reason := ""
+	if not show_target_stub:
+		if elev_hides_stub:
+			stub_hidden_reason = "elevated_masse"
+		elif target_stub_alpha <= 1e-4:
+			stub_hidden_reason = "thin_cut"
+		elif stub_t <= 1e-4:
+			stub_hidden_reason = "blocked_stub"
 
 	return {
 		"has_ball_hit": true,
@@ -166,6 +185,7 @@ static func compute_aim(
 		"target_stub_alpha": target_stub_alpha,
 		"target_stub_end": target_stub_end,
 		"target_stub_clipped": stub_clipped,
+		"stub_hidden_reason": stub_hidden_reason,
 	}
 
 

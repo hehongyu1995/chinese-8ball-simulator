@@ -31,6 +31,11 @@ static func build_record(
 	var tip_x := float(executed_copy.get("tip_x", 0.0))
 	var tip_y := float(executed_copy.get("tip_y", 0.0))
 	var elevation_deg := float(executed_copy.get("elevation_deg", 0.0))
+	var user_elevation_deg := clampf(
+		float(intended_copy.get("user_elevation_deg", executed_copy.get("user_elevation_deg", 3.0))),
+		3.0,
+		65.0
+	)
 	var speed := float(executed_copy.get("speed", 0.0))
 
 	var cue_pos := _find_ball_pos(pre_state_copy, cue_id, r)
@@ -287,6 +292,7 @@ static func build_record(
 		"tip_x": tip_x,
 		"tip_y": tip_y,
 		"elevation_deg": elevation_deg,
+		"user_elevation_deg": user_elevation_deg,
 		"miscued": miscued,
 		"grip_factor": grip_factor,
 		"has_geometric_hit": has_geo_hit,

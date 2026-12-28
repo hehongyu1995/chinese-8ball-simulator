@@ -238,10 +238,21 @@ func get_pre_shot_input() -> Dictionary:
 
 
 func _extract_pre_shot_input(analysis_record: Dictionary) -> Dictionary:
+	var out: Dictionary = {}
 	var intended: Variant = analysis_record.get("intended_input", null)
 	if intended is Dictionary and not (intended as Dictionary).is_empty():
-		return intended as Dictionary
-	var executed: Variant = analysis_record.get("executed_input", null)
-	if executed is Dictionary and not (executed as Dictionary).is_empty():
-		return executed as Dictionary
-	return {}
+		out = (intended as Dictionary).duplicate(true)
+	else:
+		var executed: Variant = analysis_record.get("executed_input", null)
+		if executed is Dictionary and not (executed as Dictionary).is_empty():
+			out = (executed as Dictionary).duplicate(true)
+	if not out.is_empty() and not out.has("user_elevation_deg"):
+		if analysis_record.has("user_elevation_deg"):
+			out["user_elevation_deg"] = clampf(float(analysis_record.get("user_elevation_deg", 3.0)), 3.0, 65.0)
+		else:
+			var exec_v: Variant = analysis_record.get("executed_input", null)
+			if exec_v is Dictionary and (exec_v as Dictionary).has("user_elevation_deg"):
+				out["user_elevation_deg"] = clampf(float((exec_v as Dictionary).get("user_elevation_deg", 3.0)), 3.0, 65.0)
+			else:
+				out["user_elevation_deg"] = 3.0
+	return out

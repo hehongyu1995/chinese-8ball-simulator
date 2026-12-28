@@ -7583,6 +7583,344 @@ func _process(_delta: float) -> bool:
 			]
 		)
 
+		# =====================================================================
+		# Section 37: v1.3.3 Real-Device 4 Fixes Regression
+		#   37a: High-elevation transparent cue + camera lifts over cue butt
+		#   37b: Elevation never sticks (rotate drop, AI isolation, sandbox & reset)
+		#   37c: Aim target stub predictability (auto-clearance vs elevated masse)
+		#   37d: Ghost single-shot sandbox 3/3 mastery modal & compliance audit
+		# =====================================================================
+		print("--- Section 37: v1.3.3 Real-Device 4 Fixes Regression ---")
+		var orig_store37: ProgressStore = _pending_root.progress_store
+		var s37_store := ProgressStore.new("user://test_v133_s37_store.json")
+		s37_store.clear_all(true)
+		_pending_root.progress_store = s37_store
+
+		# 37a. CueVisual ghost transparency + CameraRig lift over butt at 27 deg.
+		_pending_root.enter_free_play()
+		_pending_root.camera_rig.set_mode(CameraRig.Mode.AIM)
+		_pending_root.camera_rig.aim_pitch_deg = 17.0
+		_pending_root.camera_rig.aim_distance = 1.28
+		var r37: float = _pending_root.sim_bridge.get_ball_radius()
+		var cue_p37 := Vector3(0.0, r37, 0.0)
+		_pending_root.cue_visual.update_transform(false, cue_p37, 0.0, 3.0, 0.0, 0.0, 0.1, 0.016)
+		_pending_root.cue_visual.update_transform(true, cue_p37, 0.0, 3.0, 0.0, 0.0, 0.1, 0.016)
+		var alpha_flat: float = _pending_root.cue_visual.get_current_cue_alpha()
+		_pending_root.cue_visual.update_transform(false, cue_p37, 0.0, 27.0, 0.0, 0.0, 0.1, 0.016)
+		_pending_root.cue_visual.update_transform(true, cue_p37, 0.0, 27.0, 0.0, 0.0, 0.1, 0.016)
+		var alpha_high: float = _pending_root.cue_visual.get_current_cue_alpha()
+
+		_pending_root.camera_rig.update_camera(cue_p37, 0.0, 0.016, true, 27.0)
+		var d27: Vector3 = _pending_root.camera_rig.global_position - cue_p37
+		var cam_elev_27: float = rad_to_deg(atan2(d27.y, maxf(0.001, Vector2(d27.x, d27.z).length())))
+		_pending_root.camera_rig.update_camera(cue_p37, 0.0, 0.016, true, 3.0)
+		var d3: Vector3 = _pending_root.camera_rig.global_position - cue_p37
+		var cam_elev_3: float = rad_to_deg(atan2(d3.y, maxf(0.001, Vector2(d3.x, d3.z).length())))
+		_assert_true(
+			is_equal_approx(alpha_flat, 1.0) and alpha_high <= 0.25 and cam_elev_27 >= 35.0 and cam_elev_3 < 25.0,
+			"37a High-elev transparent cue & camera over butt (a3=%.2f, a27=%.2f, cam27=%.1f deg, cam3=%.1f deg)" % [
+				alpha_flat, alpha_high, cam_elev_27, cam_elev_3
+			]
+		)
+
+		# 37b. Elevation never sticks: blocker behind -> rotate drops -> sandbox non-pollution -> AI isolation -> reset_tip.
+		var s37_blocker_state := _mk_rack_state([2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 15])
+		for bi in range((s37_blocker_state["balls"] as Array).size()):
+			var bd: Dictionary = (s37_blocker_state["balls"] as Array)[bi]
+			match int(bd.get("id", -1)):
+				0:
+					bd["pos"] = [0.0, r37, 0.0]
+					bd["state"] = "stationary"
+				14:
+					bd["pos"] = [-0.072, r37, 0.0]
+					bd["state"] = "stationary"
+				1:
+					bd["pos"] = [0.42, r37, 0.0]
+					bd["state"] = "stationary"
+		_pending_root.current_state = s37_blocker_state.duplicate(true)
+		_pending_root.active_mode.current_state = _pending_root.current_state.duplicate(true)
+		_pending_root.ball_manager.apply_state(_pending_root.current_state, false)
+		_pending_root.aim_yaw = 0.0
+		_pending_root.tip_x = 0.0
+		_pending_root.tip_y = 0.0
+		_pending_root.user_elevation_deg = 3.0
+		_pending_root._preview_dirty = true
+		_pending_root._process(0.016)
+		var blk_eff: float = _pending_root.effective_elevation_deg
+		var blk_user: float = _pending_root.user_elevation_deg
+
+		# Rotate ~135 deg away from blocker into open cloth -> must drop back to <= 3.5 deg immediately.
+		_pending_root._on_intent_aim_yaw_delta(PI * 0.75)
+		_pending_root._process(0.016)
+		var rot_eff: float = _pending_root.effective_elevation_deg
+		var rot_user: float = _pending_root.user_elevation_deg
+
+		# Shoot from blocker angle (auto-lifted >= 20 deg, user == 3.0), enter & exit sandbox -> user_elevation_deg stays 3.0.
+		_pending_root.aim_yaw = 0.0
+		_pending_root.user_elevation_deg = 3.0
+		_pending_root._preview_dirty = true
+		_pending_root._process(0.016)
+		_pending_root.trigger_shot(2.2)
+		_pending_root.skip_active_playback()
+		_pending_root._finish_settling()
+		var sb_entered_37: bool = _pending_root.enter_retry_sandbox()
+		var sb_user_in: float = _pending_root.user_elevation_deg
+		var sb_eff_in: float = _pending_root.effective_elevation_deg
+		_pending_root._on_intent_aim_yaw_delta(PI * 0.75)
+		_pending_root._process(0.016)
+		var sb_eff_rot: float = _pending_root.effective_elevation_deg
+		var sb_exited_37: bool = _pending_root.exit_retry_sandbox()
+		var sb_user_out: float = _pending_root.user_elevation_deg
+
+		# Manual lift + _reset_tip() must also drop elevation to 3.0.
+		_pending_root.user_elevation_deg = 24.0
+		_pending_root._reset_tip()
+		var reset_user_ok: bool = is_equal_approx(_pending_root.user_elevation_deg, 3.0)
+
+		# AI turn isolation: AI plans elevation_deg = 27.0 and misses -> player receives user_elevation_deg == 3.0, eff <= 3.5.
+		_pending_root.enter_pve_match("easy")
+		var s37_pve_state := _mk_rack_state([2, 3, 4, 5, 6, 7, 10, 11, 12, 13, 14, 15])
+		for bi in range((s37_pve_state["balls"] as Array).size()):
+			var bd: Dictionary = (s37_pve_state["balls"] as Array)[bi]
+			match int(bd.get("id", -1)):
+				0:
+					bd["pos"] = [0.0, r37, 0.0]
+					bd["state"] = "stationary"
+				1:
+					bd["pos"] = [0.55, r37, 0.0]
+					bd["state"] = "stationary"
+				9:
+					bd["pos"] = [-0.55, r37, 0.0]
+					bd["state"] = "stationary"
+				8:
+					bd["pos"] = [0.55, r37, 0.32]
+					bd["state"] = "stationary"
+		_pending_root.current_state = s37_pve_state.duplicate(true)
+		_pending_root.match_mode.current_state = _pending_root.current_state.duplicate(true)
+		_pending_root.match_mode.is_break_shot = false
+		_pending_root.match_mode.current_turn = MatchMode.Side.AI
+		_pending_root.ball_manager.apply_state(_pending_root.current_state, false)
+		_pending_root.user_elevation_deg = 3.0
+		_pending_root._begin_ai_turn()
+		_pending_root._ai_plan = {
+			"shot_input": {
+				"aim_yaw": PI * 0.5,
+				"speed": 1.6,
+				"tip_x": 0.25,
+				"tip_y": -0.20,
+				"elevation_deg": 27.0,
+			},
+			"target_ball_id": 9,
+			"plan_summary": "test_elev_27",
+		}
+		_pending_root._ai_elevation_deg = 27.0
+		_pending_root.aim_yaw = PI * 0.5
+		_pending_root.tip_x = 0.25
+		_pending_root.tip_y = -0.20
+		var ai_kept_player_user_3: bool = is_equal_approx(_pending_root.user_elevation_deg, 3.0)
+		_pending_root.trigger_shot(1.6, true)
+		_pending_root.skip_active_playback()
+		var after_ai_player_turn: bool = (_pending_root.match_mode.current_turn == MatchMode.Side.PLAYER)
+		var after_ai_user_3: bool = is_equal_approx(_pending_root.user_elevation_deg, 3.0)
+		var after_ai_eff_flat: bool = (_pending_root.effective_elevation_deg <= 3.5)
+		var after_ai_tip_clean: bool = (is_equal_approx(_pending_root.tip_x, 0.0) and is_equal_approx(_pending_root.tip_y, 0.0))
+
+		_assert_true(
+			blk_eff >= 20.0 and is_equal_approx(blk_user, 3.0)
+			and rot_eff <= 3.5 and is_equal_approx(rot_user, 3.0)
+			and sb_entered_37 and sb_exited_37 and is_equal_approx(sb_user_in, 3.0) and sb_eff_in >= 20.0
+			and sb_eff_rot <= 3.5 and is_equal_approx(sb_user_out, 3.0) and reset_user_ok
+			and ai_kept_player_user_3 and after_ai_player_turn and after_ai_user_3 and after_ai_eff_flat and after_ai_tip_clean,
+			"37b Elevation never sticks (blk=%.1f/u=%.1f, rot=%.1f, sb=%.1f->%.1f/u=%.1f->%.1f, ai_ok=%s/%s/u=%.1f/eff=%.1f)" % [
+				blk_eff, blk_user, rot_eff, sb_eff_in, sb_eff_rot, sb_user_in, sb_user_out,
+				str(ai_kept_player_user_3), str(after_ai_player_turn), _pending_root.user_elevation_deg, _pending_root.effective_elevation_deg
+			]
+		)
+
+		# 37c. Aim target stub predictability (auto-clearance straight vs elevated masse with spin).
+		_pending_root.enter_free_play()
+		_pending_root.aim_assist.set_mode_id(AimAssist.MODE_GEOMETRIC_PRO)
+		_pending_root.current_state = s37_blocker_state.duplicate(true)
+		_pending_root.active_mode.current_state = _pending_root.current_state.duplicate(true)
+		_pending_root.ball_manager.apply_state(_pending_root.current_state, false)
+		_pending_root.aim_yaw = 0.0
+		_pending_root.tip_x = 0.0
+		_pending_root.tip_y = 0.0
+		_pending_root.user_elevation_deg = 3.0
+		_pending_root._preview_dirty = true
+		_pending_root._process(0.016)
+		var s37_geo_auto: Dictionary = _pending_root.aim_assist.get_last_geometric()
+		var auto_stub_shown: bool = bool(s37_geo_auto.get("show_target_stub", false))
+		var auto_hint_empty: bool = _pending_root.aim_assist.get_stub_hidden_reason_text().is_empty()
+
+		_pending_root.tip_x = 0.30
+		_pending_root.user_elevation_deg = 18.0
+		_pending_root._preview_dirty = true
+		_pending_root._process(0.016)
+		var s37_geo_masse: Dictionary = _pending_root.aim_assist.get_last_geometric()
+		var masse_stub_hidden: bool = not bool(s37_geo_masse.get("show_target_stub", true))
+		var masse_hint: String = _pending_root.aim_assist.get_stub_hidden_reason_text()
+		var masse_hint_ok: bool = (not masse_hint.is_empty() and masse_hint.contains("高抬扎杆"))
+		_assert_true(
+			auto_stub_shown and auto_hint_empty and masse_stub_hidden and masse_hint_ok,
+			"37c Aim stub predictability (auto_stub=%s, auto_hint_empty=%s, masse_hidden=%s, hint='%s')" % [
+				str(auto_stub_shown), str(auto_hint_empty), str(masse_stub_hidden), masse_hint
+			]
+		)
+
+		# 37d. Ghost single-shot sandbox 3/3 mastery modal + zero-pollution return + compliance audit.
+		_pending_root.start_ghost_run({
+			"sub_mode": GhostChallengeMode.GhostSubMode.CERTIFIED,
+			"ball_count": 3,
+			"table_id": "xingpai_pro",
+		})
+		var s37_ghost_state := _mk_rack_state([4, 5, 6, 7, 9, 10, 11, 12, 13, 14, 15])
+		# Top-right corner pocket is near (1.27, -0.635); place ball 1 directly in front of pocket and cue straight behind it.
+		var pk_tr := Vector2(1.27, -0.635)
+		var obj1_2d := pk_tr + Vector2(-0.18, 0.18)
+		var line_dir := (pk_tr - obj1_2d).normalized()
+		var cue_g_2d := obj1_2d - line_dir * 0.34
+		var pot_yaw37 := atan2(line_dir.y, line_dir.x)
+		for bi in range((s37_ghost_state["balls"] as Array).size()):
+			var bd: Dictionary = (s37_ghost_state["balls"] as Array)[bi]
+			match int(bd.get("id", -1)):
+				0:
+					bd["pos"] = [cue_g_2d.x, r37, cue_g_2d.y]
+					bd["state"] = "stationary"
+				1:
+					bd["pos"] = [obj1_2d.x, r37, obj1_2d.y]
+					bd["state"] = "stationary"
+				2:
+					bd["pos"] = [-0.45, r37, 0.25]
+					bd["state"] = "stationary"
+				3:
+					bd["pos"] = [-0.25, r37, -0.25]
+					bd["state"] = "stationary"
+				8:
+					bd["pos"] = [0.15, r37, 0.30]
+					bd["state"] = "stationary"
+		_pending_root.current_state = s37_ghost_state.duplicate(true)
+		_pending_root.ghost_mode.current_state = _pending_root.current_state.duplicate(true)
+		_pending_root.ghost_mode.last_frame_start_state = _pending_root.current_state.duplicate(true)
+		_pending_root.ball_manager.apply_state(_pending_root.current_state, false)
+		_pending_root.phase = _pending_root.PlayPhase.AIMING
+		_pending_root.tip_x = 0.0
+		_pending_root.tip_y = 0.0
+		_pending_root.user_elevation_deg = 3.0
+		# Deliberately graze ball 1 off-line so target_ball_id == 1 is recorded and the Ghost frame fails.
+		_pending_root.aim_yaw = pot_yaw37 + deg_to_rad(6.0)
+		_pending_root._preview_dirty = true
+		_pending_root._process(0.016)
+		_pending_root.trigger_shot(2.4)
+		_pending_root.skip_active_playback()
+		_pending_root._finish_settling()
+		var ghost_failed_modal_up: bool = _pending_root.menu_ctrl.is_ghost_frame_result_visible()
+		var ghost_pf_before: int = _pending_root.ghost_mode.player_frames
+		var ghost_gf_before: int = _pending_root.ghost_mode.ghost_frames
+		var ghost_sb_entered: bool = _pending_root.enter_critical_miss_sandbox()
+		# Pot target ball 1 three times in a row inside sandbox.
+		for _pot_i in range(3):
+			_pending_root.aim_yaw = pot_yaw37
+			_pending_root.tip_x = 0.0
+			_pending_root.tip_y = 0.0
+			_pending_root.user_elevation_deg = 3.0
+			_pending_root._preview_dirty = true
+			_pending_root._process(0.016)
+			_pending_root.trigger_shot(3.0)
+			_pending_root.skip_active_playback()
+			_pending_root._finish_settling()
+		var mastered_modal_up: bool = _pending_root.menu_ctrl.is_sandbox_mastered_visible()
+		var mastered_hits: int = _pending_root.shot_sandbox.consecutive_hits
+		_pending_root.menu_ctrl.sandbox_mastered_return_requested.emit()
+		var sb_closed_after: bool = (not _pending_root.shot_sandbox.active and not _pending_root.menu_ctrl.is_sandbox_mastered_visible())
+		var ghost_res_restored: bool = _pending_root.menu_ctrl.is_ghost_frame_result_visible()
+		var ghost_scores_unchanged: bool = (
+			_pending_root.ghost_mode.player_frames == ghost_pf_before
+			and _pending_root.ghost_mode.ghost_frames == ghost_gf_before
+		)
+
+		var s37_new_strings: Array[String] = [
+			"击球点与杆角已回中",
+			"击球点已回中",
+			"辅助瞄准：实战短线（母球线 + 目标短箭头）",
+			"辅助瞄准：老炮准星（仅母球方向线，无目标箭头）",
+			"辅助瞄准：职业盲打（纯实景无辅助线）",
+			"辅助瞄准：物理透视（完整物理落点预演）",
+			"◆ 已进入单杆练习沙盒（不影响原局比分）：反复练同一杆，连进 3 次掌握，点上方「返回原局」继续",
+			"★ 此杆已掌握（连进 3 / 3）!",
+			"你已连续 3 次打进刚才失误的那一杆！",
+			"单杆练习沙盒仅用于反复练习同一杆，不会推进正式对局或改变比分。",
+			"▶ 返回幽灵挑战继续",
+			"▶ 返回对局继续",
+			"▶ 返回原局继续",
+			"留在沙盒再练几杆",
+			"高抬扎杆 · 球路会弯，已隐藏直线箭头",
+			"极薄切角 · 目标箭头已渐隐",
+			"★ 已掌握 (3/3)！点右侧返回",
+			"◆ 单杆练习沙盒（反复练同一杆）· 连进 0/3",
+		]
+		var s37_files := [
+			"res://scripts/presentation/main.gd",
+			"res://scripts/presentation/cue_visual.gd",
+			"res://scripts/presentation/camera_rig.gd",
+			"res://scripts/training/geometric_aim.gd",
+			"res://scripts/training/aim_assist.gd",
+			"res://scripts/presentation/menu_controller.gd",
+			"res://scripts/presentation/hud_controller.gd",
+			"res://scripts/presentation/mobile_controls.gd",
+			"res://scripts/training/shot_analysis.gd",
+			"res://scripts/training/shot_practice_sandbox.gd",
+		]
+		var s37_emoji_clean_files := [
+			"res://scripts/presentation/cue_visual.gd",
+			"res://scripts/presentation/camera_rig.gd",
+			"res://scripts/training/geometric_aim.gd",
+			"res://scripts/training/aim_assist.gd",
+			"res://scripts/presentation/hud_controller.gd",
+			"res://scripts/presentation/mobile_controls.gd",
+			"res://scripts/training/shot_analysis.gd",
+			"res://scripts/training/shot_practice_sandbox.gd",
+		]
+		var s37_missing := 0
+		var s37_emojis := 0
+		var s37_samples: Array[String] = []
+		for ns37 in s37_new_strings:
+			for mcs in UiFont.find_missing_chars(ns37):
+				s37_missing += 1
+				if s37_samples.size() < 8:
+					s37_samples.append(str(mcs))
+			s37_emojis += _count_disallowed_emojis(ns37)
+		for fp37 in s37_files:
+			var txt37 := FileAccess.get_file_as_string(fp37)
+			for mc37 in UiFont.find_missing_chars(txt37):
+				s37_missing += 1
+				if s37_samples.size() < 8:
+					s37_samples.append(str(mc37))
+		for efp37 in s37_emoji_clean_files:
+			s37_emojis += _count_disallowed_emojis(FileAccess.get_file_as_string(efp37))
+		var s37_gpu := 0
+		var s37_stack: Array[Node] = [_pending_root]
+		while not s37_stack.is_empty():
+			var n37: Node = s37_stack.pop_back()
+			if n37 is GPUParticles3D:
+				s37_gpu += 1
+			for ch37 in n37.get_children():
+				s37_stack.append(ch37)
+
+		_pending_root.progress_store = orig_store37
+		s37_store.clear_all(true)
+
+		_assert_true(
+			ghost_failed_modal_up and ghost_sb_entered and mastered_modal_up and mastered_hits == 3
+			and sb_closed_after and ghost_res_restored and ghost_scores_unchanged
+			and s37_missing == 0 and s37_emojis == 0 and s37_gpu == 0,
+			"37d Ghost sandbox 3/3 mastered modal & compliance (fail_m=%s, enter=%s, mast_m=%s, hits=%d, closed=%s, rest=%s, zero_pol=%s, miss=%d, emj=%d, gpu=%d, samp=%s)" % [
+				str(ghost_failed_modal_up), str(ghost_sb_entered), str(mastered_modal_up), mastered_hits,
+				str(sb_closed_after), str(ghost_res_restored), str(ghost_scores_unchanged),
+				s37_missing, s37_emojis, s37_gpu, ",".join(s37_samples)
+			]
+		)
+
 		# Clean up isolated test settings file.
 		if _test_gset != null:
 			_test_gset.delete_file()

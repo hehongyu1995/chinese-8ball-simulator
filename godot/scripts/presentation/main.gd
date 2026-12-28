@@ -107,6 +107,9 @@ var tip_y: float = 0.0
 var user_elevation_deg: float = 3.0
 var min_elevation_deg: float = 0.0
 var effective_elevation_deg: float = 3.0
+var _ai_elevation_deg: float = 3.0
+var _pending_sandbox_mastered: bool = false
+var _last_aim_stub_hint: String = ""
 var _blocker_type: String = "none"
 var _blocker_ball_id: int = -1
 var preset_power: float = 3.8
@@ -370,6 +373,8 @@ func _ready() -> void:
 	menu_ctrl.open_profile_requested.connect(open_profile_modal)
 	menu_ctrl.next_frame_requested.connect(advance_match_frame)
 	menu_ctrl.retry_critical_miss_requested.connect(enter_critical_miss_sandbox)
+	menu_ctrl.sandbox_mastered_return_requested.connect(_on_sandbox_mastered_return_requested)
+	menu_ctrl.sandbox_mastered_continue_requested.connect(_on_sandbox_mastered_continue_requested)
 	menu_ctrl.ghost_challenge_requested.connect(func() -> void: open_ghost_select_modal(-1))
 	menu_ctrl.ghost_next_frame_requested.connect(advance_ghost_frame)
 	menu_ctrl.ghost_continue_practice_requested.connect(continue_ghost_practice_after_miss)
@@ -1113,6 +1118,9 @@ func _on_equipment_closed() -> void:
 
 
 func _abort_sandbox_if_active() -> void:
+	_pending_sandbox_mastered = false
+	if menu_ctrl != null and menu_ctrl.is_sandbox_mastered_visible():
+		menu_ctrl.hide_all()
 	if shot_sandbox.active:
 		shot_sandbox.exit_sandbox()
 	if hud != null:
@@ -3599,10 +3607,12 @@ func _begin_ai_turn() -> void:
 	_ai_aim_elapsed = 0.0
 	_ai_strike_elapsed = 0.0
 	_ai_plan = {}
+	_ai_elevation_deg = 3.0
 	_ai_cue_power_ratio = 0.0
 	_lmb_dragging = false
 	_reset_aim_idle_timer()
 	aim_assist.clear()
+	_set_aim_stub_hint_all("")
 	_hide_ball_in_hand_visuals()
 	if input_router != null:
 		input_router.reset_transient_state()
@@ -3653,6 +3663,8 @@ func trigger_shot(custom_speed: float = -1.0, from_ai: bool = false) -> Dictiona
 	if not from_ai and input_router != null:
 		stroke_res = input_router.consume_last_stroke_result()
 	var intended_shot := build_shot_input(speed)
+	if from_ai:
+		intended_shot["elevation_deg"] = _ai_elevation_deg
 	var shot_input := intended_shot.duplicate(true)
 	var apply_realistic_yaw := (
 		not from_ai
@@ -3692,7 +3704,9 @@ func trigger_shot(custom_speed: float = -1.0, from_ai: bool = false) -> Dictiona
 					mobile_ctrl.apply_capabilities(g_caps)
 		_last_pre_shot_state = current_state.duplicate(true)
 		_last_intended_shot = intended_shot.duplicate(true)
+		_last_intended_shot["user_elevation_deg"] = user_elevation_deg
 		_last_executed_shot = shot_input.duplicate(true)
+		_last_executed_shot["user_elevation_deg"] = user_elevation_deg
 		_last_shot_was_local_player = true
 	elif from_ai:
 		_last_shot_was_local_player = false
@@ -4775,12 +4789,15 @@ func _trigger_lan_pvp_shot(custom_speed: float, from_ai: bool) -> Dictionary:
 	if input_router != null:
 		stroke_res = input_router.consume_last_stroke_result()
 	var intended_shot := build_shot_input(speed)
+	if from_ai:
+		intended_shot["elevation_deg"] = _ai_elevation_deg
 	var shot_input := intended_shot.duplicate(true)
 	if _effective_realistic_stroke and not stroke_res.is_empty():
 		var yaw_err := float(stroke_res.get("yaw_error_rad", 0.0))
 		if is_finite(yaw_err):
 			shot_input["aim_yaw"] = float(intended_shot["aim_yaw"]) + yaw_err
 	_pending_pvp_intended_shot = intended_shot.duplicate(true)
+	_pending_pvp_intended_shot["user_elevation_deg"] = user_elevation_deg
 	preset_power = speed
 	match_mode.record_session_assist_used(aim_assist.get_mode_id())
 	match_mode.record_stroke_mode_used(_effective_realistic_stroke)
@@ -4933,8 +4950,11 @@ func _start_pvp_shot_playback(shot_input: Dictionary, summary: Dictionary, is_lo
 	if is_local_shooter:
 		_last_pre_shot_state = current_state.duplicate(true)
 		_last_intended_shot = _pending_pvp_intended_shot.duplicate(true) if not _pending_pvp_intended_shot.is_empty() else shot_input.duplicate(true)
+		if not _last_intended_shot.has("user_elevation_deg"):
+			_last_intended_shot["user_elevation_deg"] = user_elevation_deg
 		_pending_pvp_intended_shot.clear()
 		_last_executed_shot = shot_input.duplicate(true)
+		_last_executed_shot["user_elevation_deg"] = float(_last_intended_shot.get("user_elevation_deg", user_elevation_deg))
 		_last_shot_was_local_player = true
 	else:
 		_pending_pvp_intended_shot.clear()
@@ -5160,9 +5180,11 @@ func _apply_pvp_post_shot_commit(summary: Dictionary) -> void:
 				turn_banner = "★ 轮到你了！轮到你出杆"
 
 		camera_rig.end_shot()
+		user_elevation_deg = 3.0
 		if bih_req:
 			replay_ctrl.stop()
 			phase = PlayPhase.AIMING
+			_update_cue_clearance()
 			if not is_vr_mode:
 				if _is_top_down_allowed():
 					camera_rig.set_mode(CameraRig.Mode.TOP_DOWN)
@@ -5585,6 +5607,7 @@ func _process(delta: float) -> void:
 		haptics.stop_power_bow_hold()
 
 	if app_mode == AppMode.MENU and not _best_shot_replay_active:
+		_set_aim_stub_hint_all("")
 		audio.stop_rolling()
 		camera_rig.update_menu_orbit(delta)
 		table_builder.set_canopy_visible(camera_rig.global_position.y < 1.20)
@@ -5595,6 +5618,7 @@ func _process(delta: float) -> void:
 		return
 
 	if _best_shot_replay_active:
+		_set_aim_stub_hint_all("")
 		if phase == PlayPhase.SIMULATING:
 			var bt := replay_ctrl.advance(delta)
 			if _best_shot_replay_active and phase == PlayPhase.SIMULATING:
@@ -5630,6 +5654,7 @@ func _process(delta: float) -> void:
 		return
 
 	if phase == PlayPhase.SAND_TABLE_BRIEF:
+		_set_aim_stub_hint_all("")
 		audio.stop_rolling()
 		camera_rig.update_sand_table(delta, false)
 		table_builder.set_canopy_visible(camera_rig.global_position.y < 1.20)
@@ -5640,6 +5665,7 @@ func _process(delta: float) -> void:
 		return
 
 	if phase == PlayPhase.COACH_DEMO_PREP:
+		_set_aim_stub_hint_all("")
 		if not _demo_token.is_empty() and not shot_sandbox.is_token_valid(_demo_token):
 			return
 		audio.stop_rolling()
@@ -5664,6 +5690,7 @@ func _process(delta: float) -> void:
 		return
 
 	if phase == PlayPhase.COACH_DEMO_WAIT:
+		_set_aim_stub_hint_all("")
 		if not _demo_token.is_empty() and not shot_sandbox.is_token_valid(_demo_token):
 			return
 		audio.stop_rolling()
@@ -5678,6 +5705,7 @@ func _process(delta: float) -> void:
 		return
 
 	if phase == PlayPhase.RESULT:
+		_set_aim_stub_hint_all("")
 		audio.stop_rolling()
 		if not is_vr_mode:
 			camera_rig.update_shot_camera(delta, _last_contact_pos if _has_last_contact_pos else Vector3.ZERO)
@@ -5689,6 +5717,7 @@ func _process(delta: float) -> void:
 		return
 
 	if phase == PlayPhase.AI_THINKING:
+		_set_aim_stub_hint_all("")
 		if app_mode != AppMode.PVE_MATCH or match_mode.stage != SeriesState.MatchStage.PLAYING:
 			return
 		if not _ai_turn_token.is_empty() and not shot_sandbox.is_token_valid(_ai_turn_token):
@@ -5702,7 +5731,7 @@ func _process(delta: float) -> void:
 		if not is_vr_mode:
 			camera_rig.update_ai_watch(coach_w_t, cue_pos_t, aim_yaw, delta)
 			table_builder.set_canopy_visible(camera_rig.global_position.y < 1.20)
-		cue_visual.update_transform(false, cue_pos_t, aim_yaw, effective_elevation_deg, tip_x, tip_y, 0.0, delta)
+		cue_visual.update_transform(false, cue_pos_t, aim_yaw, _ai_elevation_deg, tip_x, tip_y, 0.0, delta)
 		if coach_avatar != null:
 			coach_avatar.update_tracking(_get_active_viewer_pos(), cue_pos_t, aim_yaw, cue_pos_t, false)
 		if think_done and _ai_think_elapsed >= 0.55:
@@ -5717,9 +5746,10 @@ func _process(delta: float) -> void:
 			aim_yaw = float(shot_in.get("aim_yaw", aim_yaw))
 			tip_x = float(shot_in.get("tip_x", 0.0))
 			tip_y = float(shot_in.get("tip_y", 0.0))
-			user_elevation_deg = clampf(float(shot_in.get("elevation_deg", 3.0)), 3.0, 65.0)
+			_ai_elevation_deg = clampf(float(shot_in.get("elevation_deg", 3.0)), 3.0, 65.0)
 			preset_power = clampf(float(shot_in.get("cue_speed_mps", shot_in.get("speed", 3.0))), MIN_POWER, MAX_POWER)
 			_update_cue_clearance()
+			_ai_elevation_deg = clampf(maxf(_ai_elevation_deg, min_elevation_deg), 3.0, 65.0)
 			var cue_pos_now := _get_cue_pos()
 			var tgt_id := int(_ai_plan.get("target_ball_id", -1))
 			if tgt_id > 0 and ball_manager.get_ball_motion_state(tgt_id) != "pocketed":
@@ -5739,6 +5769,7 @@ func _process(delta: float) -> void:
 		return
 
 	if phase == PlayPhase.AI_AIMING:
+		_set_aim_stub_hint_all("")
 		if app_mode != AppMode.PVE_MATCH or match_mode.stage != SeriesState.MatchStage.PLAYING:
 			return
 		if not _ai_turn_token.is_empty() and not shot_sandbox.is_token_valid(_ai_turn_token):
@@ -5762,7 +5793,7 @@ func _process(delta: float) -> void:
 				var target_ratio := clampf((preset_power - MIN_POWER) / (MAX_POWER - MIN_POWER), 0.18, 0.92)
 				var base_ratio := 0.14 + 0.10 * sin(0.95 * TAU / 0.55)
 				_ai_cue_power_ratio = lerpf(base_ratio, target_ratio, pull_t * pull_t * (3.0 - 2.0 * pull_t))
-			cue_visual.update_transform(true, cue_pos_a, aim_yaw, effective_elevation_deg, tip_x, tip_y, _ai_cue_power_ratio, delta)
+			cue_visual.update_transform(true, cue_pos_a, aim_yaw, _ai_elevation_deg, tip_x, tip_y, _ai_cue_power_ratio, delta)
 			if coach_avatar != null:
 				coach_avatar.set_pve_cue_ray(
 					cue_visual.get_tip_world_pos(),
@@ -5779,7 +5810,7 @@ func _process(delta: float) -> void:
 				cue_visual.trigger_strike(0.025 + _ai_cue_power_ratio * 0.28)
 				_refresh_hud()
 		else:
-			cue_visual.update_transform(false, cue_pos_a, aim_yaw, effective_elevation_deg, tip_x, tip_y, 0.0, delta)
+			cue_visual.update_transform(false, cue_pos_a, aim_yaw, _ai_elevation_deg, tip_x, tip_y, 0.0, delta)
 			if coach_avatar != null:
 				coach_avatar.update_tracking(_get_active_viewer_pos(), cue_pos_a, aim_yaw, _ai_focus_pos, false)
 		if _hud_dirty:
@@ -5787,6 +5818,7 @@ func _process(delta: float) -> void:
 		return
 
 	if phase == PlayPhase.AI_STRIKING:
+		_set_aim_stub_hint_all("")
 		if app_mode != AppMode.PVE_MATCH or match_mode.stage != SeriesState.MatchStage.PLAYING:
 			return
 		if not _ai_turn_token.is_empty() and not shot_sandbox.is_token_valid(_ai_turn_token):
@@ -5799,7 +5831,7 @@ func _process(delta: float) -> void:
 		if not is_vr_mode:
 			camera_rig.update_ai_watch(coach_w_s, cue_pos_s, aim_yaw, delta)
 			table_builder.set_canopy_visible(camera_rig.global_position.y < 1.20)
-		cue_visual.update_transform(true, cue_pos_s, aim_yaw, effective_elevation_deg, tip_x, tip_y, _ai_cue_power_ratio, delta)
+		cue_visual.update_transform(true, cue_pos_s, aim_yaw, _ai_elevation_deg, tip_x, tip_y, _ai_cue_power_ratio, delta)
 		if coach_avatar != null:
 			coach_avatar.set_pve_cue_ray(
 				cue_visual.get_tip_world_pos(),
@@ -5818,6 +5850,7 @@ func _process(delta: float) -> void:
 		return
 
 	if phase == PlayPhase.REMOTE_WAIT:
+		_set_aim_stub_hint_all("")
 		audio.stop_rolling()
 		if haptics != null:
 			haptics.stop_rolling()
@@ -5979,11 +6012,16 @@ func _process(delta: float) -> void:
 	if aiming_now and _preview_dirty and not _error_review_active:
 		_preview_dirty = false
 		var preview_shot := build_shot_input(active_power)
+		preview_shot["is_auto_clearance"] = (user_elevation_deg <= 3.5 and min_elevation_deg > 3.5)
 		aim_assist.update_overlay(cue_pos, aim_yaw, sim_bridge, current_state, preview_shot)
 		if aim_assist.uses_physics_preview():
 			var pv := aim_assist.get_last_preview()
 			if bool(pv.get("will_scratch", false)):
 				hud.show_banner("⚠ 警告：当前线路母球可能摔袋!", Color(1.0, 0.36, 0.36), 0.35)
+	if aiming_now and not modal_open and not _error_review_active:
+		_set_aim_stub_hint_all(aim_assist.get_stub_hidden_reason_text())
+	else:
+		_set_aim_stub_hint_all("")
 
 	if not shot_sandbox.active and app_mode == AppMode.LAN_PVP and lan_session != null and not _pvp_awaiting_shot_commit and (phase == PlayPhase.AIMING or phase == PlayPhase.CHARGING or phase == PlayPhase.BALL_IN_HAND):
 		lan_session.send_aim_sync(_build_local_aim_sync_payload(), false)
@@ -6133,6 +6171,7 @@ func _sync_mobile_and_input_state() -> void:
 	if mobile_ctrl == null:
 		return
 	var settings_open := _is_any_modal_open()
+	var sandbox_mastered_open := (shot_sandbox.active and menu_ctrl != null and menu_ctrl.is_sandbox_mastered_visible())
 	var gameplay_visible := (
 		not _best_shot_replay_active
 		and (
@@ -6143,11 +6182,12 @@ func _sync_mobile_and_input_state() -> void:
 			or app_mode == AppMode.GHOST_CHALLENGE
 		)
 		and phase != PlayPhase.SAND_TABLE_BRIEF
-		and phase != PlayPhase.RESULT
+		and (phase != PlayPhase.RESULT or sandbox_mastered_open)
 		and not settings_open
 	)
 	var can_shoot := (
 		gameplay_visible
+		and not sandbox_mastered_open
 		and (
 			shot_sandbox.active
 			or (
@@ -6605,6 +6645,7 @@ func _on_playback_finished(was_replay: bool) -> void:
 			_sync_ball_contact_ao()
 		var sb_eval := shot_sandbox.evaluate_sandbox_shot(sb_summary)
 		if bool(sb_eval.get("just_mastered", false)):
+			_pending_sandbox_mastered = true
 			progress_store.record_sandbox_mastered()
 			hud.show_banner("★ 此杆已掌握！可点「返回原局」继续", Color(1.0, 0.86, 0.28), 3.6)
 			if coach_avatar != null:
@@ -6794,9 +6835,15 @@ func _on_playback_finished(was_replay: bool) -> void:
 				voice.play_pve_ai_miss()
 
 			camera_rig.end_shot()
+			user_elevation_deg = 3.0
+			if shooter != MatchMode.Side.PLAYER:
+				tip_x = 0.0
+				tip_y = 0.0
+				_ai_elevation_deg = 3.0
 			if bool(turn_res.get("ball_in_hand_required", false)):
 				replay_ctrl.stop()
 				phase = PlayPhase.AIMING
+				_update_cue_clearance()
 				if not is_vr_mode:
 					if _is_top_down_allowed():
 						camera_rig.set_mode(CameraRig.Mode.TOP_DOWN)
@@ -7044,6 +7091,27 @@ func _finish_settling() -> void:
 	_settle_token = {}
 
 	if shot_sandbox.active:
+		if _pending_sandbox_mastered:
+			_pending_sandbox_mastered = false
+			camera_rig.end_shot()
+			phase = PlayPhase.RESULT
+			aim_assist.clear()
+			_set_aim_stub_hint_all("")
+			var ret_lbl := "▶ 返回原局继续"
+			if app_mode == AppMode.GHOST_CHALLENGE:
+				ret_lbl = "▶ 返回幽灵挑战继续"
+			elif app_mode == AppMode.PVE_MATCH or app_mode == AppMode.LAN_PVP:
+				ret_lbl = "▶ 返回对局继续"
+			if menu_ctrl != null:
+				menu_ctrl.show_sandbox_mastered_modal({
+					"hits": shot_sandbox.consecutive_hits,
+					"target": ShotPracticeSandbox.MASTERY_STREAK,
+					"return_label": ret_lbl,
+				})
+			_sync_sandbox_hud_ui()
+			_refresh_hud()
+			_sync_mobile_and_input_state()
+			return
 		current_state = shot_sandbox.get_pre_shot_state()
 		ball_manager.clear_drop_animations()
 		ball_manager.apply_state(current_state, false)
@@ -7182,6 +7250,9 @@ func _finish_settling() -> void:
 	_reset_aim_idle_timer()
 	camera_rig.end_shot()
 
+	if app_mode != AppMode.CHALLENGE:
+		user_elevation_deg = 3.0
+
 	var cue_now := _get_cue_pos()
 	var target_pocketed := (_last_target_ball_id > 0 and active_mode.potted_ids.has(_last_target_ball_id))
 	var cue_moved := cue_now.distance_to(_cue_pos_at_shot) >= 0.12
@@ -7194,6 +7265,7 @@ func _finish_settling() -> void:
 		if next_yaw != null:
 			aim_yaw = float(next_yaw)
 
+	_update_cue_clearance()
 	_preview_dirty = true
 	_refresh_post_shot_ui_state()
 	_refresh_hud()
@@ -7242,11 +7314,15 @@ func _on_hud_tip_changed(tx: float, ty: float) -> void:
 func _reset_tip() -> void:
 	if _is_ai_turn_phase() or _is_remote_turn_locked():
 		return
+	var was_manual_elev := user_elevation_deg > 3.5
 	tip_x = 0.0
 	tip_y = 0.0
+	user_elevation_deg = 3.0
+	_update_cue_clearance()
 	_preview_dirty = true
 	_hud_dirty = true
-	hud.show_banner("击球点已回中", Color(0.75, 0.90, 1.0), 0.9)
+	var msg := "击球点与杆角已回中" if was_manual_elev else "击球点已回中"
+	hud.show_banner(msg, Color(0.75, 0.90, 1.0), 0.9)
 
 
 func _on_hud_elevation_changed(deg: float) -> void:
@@ -7421,6 +7497,32 @@ func _on_hud_action(action: String) -> void:
 # Aim Assist Mode Isolation, Peek Crouch, Causal Error Review & Retry Sandbox
 # ---------------------------------------------------------------------------
 
+func _set_aim_stub_hint_all(text: String) -> void:
+	var cleaned := text.strip_edges()
+	if cleaned == _last_aim_stub_hint:
+		return
+	_last_aim_stub_hint = cleaned
+	if hud != null:
+		hud.set_aim_stub_hint(cleaned)
+	if mobile_ctrl != null:
+		mobile_ctrl.set_aim_stub_hint(cleaned)
+
+
+func _format_aim_assist_banner(mode_id: String, in_sandbox: bool = false) -> String:
+	var prefix := "沙盒辅助瞄准：" if in_sandbox else "辅助瞄准："
+	match mode_id:
+		AimAssist.MODE_GEOMETRIC_PRO:
+			return prefix + "实战短线（母球线 + 目标短箭头）"
+		AimAssist.MODE_SIGHT_LINE:
+			return prefix + "老炮准星（仅母球方向线，无目标箭头）"
+		AimAssist.MODE_PRO_NONE:
+			return prefix + "职业盲打（纯实景无辅助线）"
+		AimAssist.MODE_PHYSICS_LAB:
+			return prefix + "物理透视（完整物理落点预演）"
+		_:
+			return prefix + aim_assist.get_level_name()
+
+
 func cycle_aim_assist() -> String:
 	if shot_sandbox.active:
 		if phase == PlayPhase.SETTLING:
@@ -7430,7 +7532,7 @@ func cycle_aim_assist() -> String:
 		_preview_dirty = true
 		_hud_dirty = true
 		_sync_sandbox_hud_ui()
-		hud.show_banner("沙盒辅助线：" + aim_assist.get_level_name(), Color(0.55, 0.95, 0.72), 1.2)
+		hud.show_banner(_format_aim_assist_banner(aim_assist.get_mode_id(), true), Color(0.55, 0.95, 0.72), 1.6)
 		_sync_mobile_and_input_state()
 		return aim_assist.get_level_name()
 
@@ -7452,7 +7554,7 @@ func cycle_aim_assist() -> String:
 		graphics_settings.save_settings()
 	_preview_dirty = true
 	_hud_dirty = true
-	hud.show_banner("辅助线：" + aim_assist.get_level_name(), Color(0.55, 0.95, 0.72), 1.2)
+	hud.show_banner(_format_aim_assist_banner(aim_assist.get_mode_id(), false), Color(0.55, 0.95, 0.72), 1.6)
 	_sync_mobile_and_input_state()
 	return aim_assist.get_level_name()
 
@@ -7696,6 +7798,7 @@ func enter_retry_sandbox() -> bool:
 
 
 func _enter_retry_sandbox_with_record(record: Dictionary) -> bool:
+	_pending_sandbox_mastered = false
 	_set_peek_crouch(false)
 
 	var mode_snap: Dictionary = {}
@@ -7773,10 +7876,22 @@ func _enter_retry_sandbox_with_record(record: Dictionary) -> bool:
 
 	_apply_sandbox_shot_setup(res)
 	_sync_sandbox_hud_ui()
-	hud.show_banner("◆ 已进入「重打此杆」隔离沙盒 · 连进 3 次掌握此球型", Color(0.98, 0.84, 0.36), 2.8)
+	hud.show_banner("◆ 已进入单杆练习沙盒（不影响原局比分）：反复练同一杆，连进 3 次掌握，点上方「返回原局」继续", Color(0.98, 0.84, 0.36), 3.6)
 	_refresh_hud()
 	_sync_mobile_and_input_state()
 	return true
+
+
+func _on_sandbox_mastered_return_requested() -> void:
+	exit_retry_sandbox()
+
+
+func _on_sandbox_mastered_continue_requested() -> void:
+	_pending_sandbox_mastered = false
+	if menu_ctrl != null:
+		menu_ctrl.hide_all()
+	if shot_sandbox.active:
+		reset_sandbox_attempt()
 
 
 func reset_sandbox_attempt() -> bool:
@@ -7809,6 +7924,9 @@ func toggle_sandbox_physics_lab() -> String:
 
 
 func exit_retry_sandbox() -> bool:
+	_pending_sandbox_mastered = false
+	if menu_ctrl != null and menu_ctrl.is_sandbox_mastered_visible():
+		menu_ctrl.hide_all()
 	if not shot_sandbox.active:
 		return false
 	_set_peek_crouch(false)
@@ -7831,7 +7949,7 @@ func _apply_sandbox_shot_setup(res: Dictionary) -> void:
 		aim_yaw = float(pre_in.get("aim_yaw", aim_yaw))
 		tip_x = float(pre_in.get("tip_x", 0.0))
 		tip_y = float(pre_in.get("tip_y", 0.0))
-		user_elevation_deg = clampf(float(pre_in.get("elevation_deg", 3.0)), 3.0, 65.0)
+		user_elevation_deg = clampf(float(pre_in.get("user_elevation_deg", 3.0)), 3.0, 65.0)
 		preset_power = clampf(float(pre_in.get("speed", preset_power)), MIN_POWER, MAX_POWER)
 	aim_assist.set_mode_id(str(res.get("aim_mode", shot_sandbox.sandbox_aim_mode)))
 	ball_manager.clear_drop_animations()
@@ -8429,9 +8547,10 @@ func _refresh_hud() -> void:
 		pwr_label = "教练示范力度 "
 	elif phase == PlayPhase.CHARGING:
 		pwr_label = "手动拉杆中 " if _charge_mouse_moved else "蓄力中 "
-	hud.update_controls_state(tip_x, tip_y, effective_elevation_deg, disp_power, phase == PlayPhase.CHARGING, pwr_label, min_elevation_deg, _blocker_type, _blocker_ball_id)
+	var disp_elev := _ai_elevation_deg if _is_ai_turn_phase() else effective_elevation_deg
+	hud.update_controls_state(tip_x, tip_y, disp_elev, disp_power, phase == PlayPhase.CHARGING, pwr_label, min_elevation_deg, _blocker_type, _blocker_ball_id)
 	if mobile_ctrl != null:
-		mobile_ctrl.update_controls_state(tip_x, tip_y, effective_elevation_deg, disp_power, phase == PlayPhase.CHARGING, min_elevation_deg, _blocker_type, _blocker_ball_id)
+		mobile_ctrl.update_controls_state(tip_x, tip_y, disp_elev, disp_power, phase == PlayPhase.CHARGING, min_elevation_deg, _blocker_type, _blocker_ball_id)
 	_sync_mobile_and_input_state()
 
 

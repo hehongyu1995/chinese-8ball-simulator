@@ -316,6 +316,22 @@ func get_last_geometric() -> Dictionary:
 	return _last_geometric
 
 
+func get_stub_hidden_reason_text() -> String:
+	if level != Level.GEOMETRIC_PRO:
+		return ""
+	if not bool(_last_geometric.get("has_ball_hit", false)):
+		return ""
+	if bool(_last_geometric.get("show_target_stub", false)):
+		return ""
+	match str(_last_geometric.get("stub_hidden_reason", "")):
+		"elevated_masse":
+			return "高抬扎杆 · 球路会弯，已隐藏直线箭头"
+		"thin_cut":
+			return "极薄切角 · 目标箭头已渐隐"
+		_:
+			return ""
+
+
 func get_layer_mesh(key: String) -> ImmediateMesh:
 	if _layers.has(key):
 		return _layers[key]["mesh"] as ImmediateMesh
@@ -413,7 +429,9 @@ func update_overlay(cue_pos: Vector3, aim_yaw: float, bridge: SimBridge, state: 
 		_last_preview = {}
 		var geom: Dictionary = bridge.get_table_geometry() if (bridge != null and bridge.is_ready()) else {}
 		var elev := float(shot_input.get("elevation_deg", 0.0))
-		var geo: Dictionary = _GeometricAim.compute_aim(cue_pos, aim_yaw, geom, state, elev, 0.16)
+		var tip_x := float(shot_input.get("tip_x", 0.0))
+		var is_auto_clear := bool(shot_input.get("is_auto_clearance", false))
+		var geo: Dictionary = _GeometricAim.compute_aim(cue_pos, aim_yaw, geom, state, elev, 0.16, tip_x, is_auto_clear)
 		_last_geometric = geo
 		if level == Level.SIGHT_LINE:
 			_render_sight_line(cue_pos, aim_dir, geo)

@@ -16,6 +16,8 @@ signal ghost_next_frame_requested()
 signal ghost_continue_practice_requested()
 signal ghost_retry_failed_in_practice_requested()
 signal ghost_rematch_requested()
+signal sandbox_mastered_return_requested()
+signal sandbox_mastered_continue_requested()
 signal best_shot_replay_requested()
 signal open_lan_lobby_requested()
 signal pvp_frame_ready_requested()
@@ -44,6 +46,7 @@ var _match_result_view: Control = null
 var _frame_result_view: Control = null
 var _ghost_frame_result_view: Control = null
 var _ghost_series_result_view: Control = null
+var _sandbox_mastered_view: Control = null
 
 var _tier_filter: String = "all"
 var _cached_stages: Array = []
@@ -112,6 +115,7 @@ var _gfres_title_lbl: Label = null
 var _gfres_score_lbl: Label = null
 var _gfres_progress_lbl: Label = null
 var _gfres_reason_lbl: Label = null
+var _gfres_rule_lbl: Label = null
 var _gfres_btn_row: HBoxContainer = null
 
 var _gsres_title_lbl: Label = null
@@ -120,6 +124,11 @@ var _gsres_progress_lbl: Label = null
 var _gsres_unlock_box: VBoxContainer = null
 var _gsres_reason_lbl: Label = null
 var _gsres_btn_row: HFlowContainer = null
+
+var _sbm_title_lbl: Label = null
+var _sbm_body_lbl: Label = null
+var _sbm_return_btn: Button = null
+var _sbm_continue_btn: Button = null
 
 
 func _init() -> void:
@@ -142,6 +151,7 @@ func _ready() -> void:
 	_build_frame_result_modal()
 	_build_ghost_frame_result_modal()
 	_build_ghost_series_result_modal()
+	_build_sandbox_mastered_modal()
 	var vp := get_viewport()
 	if vp != null:
 		vp.size_changed.connect(_update_responsive_layout)
@@ -166,6 +176,8 @@ func hide_all() -> void:
 		_ghost_frame_result_view.visible = false
 	if _ghost_series_result_view != null:
 		_ghost_series_result_view.visible = false
+	if _sandbox_mastered_view != null:
+		_sandbox_mastered_view.visible = false
 
 
 func is_main_menu_visible() -> bool:
@@ -200,6 +212,10 @@ func is_ghost_series_result_visible() -> bool:
 	return _ghost_series_result_view != null and _ghost_series_result_view.visible
 
 
+func is_sandbox_mastered_visible() -> bool:
+	return _sandbox_mastered_view != null and _sandbox_mastered_view.visible
+
+
 func is_blocking_input() -> bool:
 	return (
 		is_main_menu_visible()
@@ -209,6 +225,7 @@ func is_blocking_input() -> bool:
 		or is_frame_result_visible()
 		or is_ghost_frame_result_visible()
 		or is_ghost_series_result_visible()
+		or is_sandbox_mastered_visible()
 	)
 
 
@@ -260,7 +277,16 @@ static func get_all_static_ui_strings() -> Array[String]:
 		"◆ 练习局断杆",
 		"◆ 练习局清台成功!",
 		"▶ 进入第 2 局",
+		"▶ 继续第 2 局（开新阵）",
 		"重打关键失误杆",
+		"单杆沙盒练此球",
+		"规则：幽灵模式需一杆连续清完台面所有球（含黑八）才算赢本局，未进球即失 1 局。",
+		"提示：练习局不计认证胜负，可继续打完残局或重新开局。",
+		"★ 此杆已掌握（连进 3 / 3）!",
+		"你已连续 3 次打进刚才失误的那一杆！\n单杆练习沙盒仅用于反复练习同一杆，不会推进正式对局或改变比分。",
+		"▶ 返回原对局继续",
+		"▶ 返回幽灵挑战继续",
+		"留在沙盒再练几杆",
 		"▶ 继续打完本局",
 		"再来一局",
 		"返回幽灵大厅",
@@ -826,6 +852,16 @@ func show_ghost_frame_result(info: Dictionary) -> void:
 		_gfres_reason_lbl.text = miss_reason
 		_gfres_reason_lbl.visible = not miss_reason.is_empty()
 
+	if _gfres_rule_lbl != null:
+		if cleared:
+			_gfres_rule_lbl.visible = false
+		elif is_practice:
+			_gfres_rule_lbl.text = "提示：练习局不计认证胜负，可继续打完残局或重新开局。"
+			_gfres_rule_lbl.visible = true
+		else:
+			_gfres_rule_lbl.text = "规则：幽灵模式需一杆连续清完台面所有球（含黑八）才算赢本局，未进球即失 1 局。"
+			_gfres_rule_lbl.visible = true
+
 	if _gfres_btn_row != null:
 		for ch in _gfres_btn_row.get_children():
 			ch.queue_free()
@@ -847,17 +883,17 @@ func show_ghost_frame_result(info: Dictionary) -> void:
 			back_btn.custom_minimum_size = Vector2(108, 40)
 			_gfres_btn_row.add_child(back_btn)
 		else:
-			var next_btn := _make_accent_button("▶ 进入第 %d 局" % next_frame_num, Color(0.14, 0.58, 0.42), func() -> void:
+			var next_btn := _make_accent_button("▶ 继续第 %d 局（开新阵）" % next_frame_num, Color(0.14, 0.58, 0.42), func() -> void:
 				ghost_next_frame_requested.emit()
 			)
-			next_btn.custom_minimum_size = Vector2(152, 40)
+			next_btn.custom_minimum_size = Vector2(218, 40)
 			_gfres_btn_row.add_child(next_btn)
 
 			var has_miss := bool(info.get("has_critical_miss", false))
-			var retry_btn := _make_accent_button("重打关键失误杆", Color(0.56, 0.38, 0.12), func() -> void:
+			var retry_btn := _make_accent_button("单杆沙盒练此球", Color(0.56, 0.38, 0.12), func() -> void:
 				retry_critical_miss_requested.emit()
 			)
-			retry_btn.custom_minimum_size = Vector2(148, 40)
+			retry_btn.custom_minimum_size = Vector2(158, 40)
 			retry_btn.disabled = not has_miss
 			retry_btn.add_theme_color_override("font_color", Color(0.98, 0.94, 0.80) if has_miss else Color(0.50, 0.56, 0.62))
 			_gfres_btn_row.add_child(retry_btn)
@@ -870,6 +906,28 @@ func show_ghost_frame_result(info: Dictionary) -> void:
 
 	if _ghost_frame_result_view != null:
 		_ghost_frame_result_view.visible = true
+
+
+func show_sandbox_mastered_modal(info: Dictionary = {}) -> void:
+	hide_all()
+	var hits := maxi(1, int(info.get("hits", info.get("consecutive_hits", 3))))
+	var target := maxi(hits, int(info.get("target", 3)))
+	var return_label := str(info.get("return_label", "")).strip_edges()
+	if return_label.is_empty():
+		return_label = "▶ 返回原对局继续"
+
+	if _sbm_title_lbl != null:
+		_sbm_title_lbl.text = "★ 此杆已掌握（连进 %d / %d）!" % [hits, target]
+	if _sbm_body_lbl != null:
+		_sbm_body_lbl.text = (
+			"你已连续 %d 次打进刚才失误的那一杆！\n"
+			+ "单杆练习沙盒仅用于反复练习同一杆，不会推进正式对局或改变比分。"
+		) % hits
+	if _sbm_return_btn != null:
+		_sbm_return_btn.text = return_label
+
+	if _sandbox_mastered_view != null:
+		_sandbox_mastered_view.visible = true
 
 
 func show_ghost_series_result(info: Dictionary) -> void:
@@ -1831,7 +1889,7 @@ func _build_frame_result_modal() -> void:
 	var c_st := card.get_theme_stylebox("panel") as StyleBoxFlat
 	if c_st != null:
 		c_st.set_border_width_all(2)
-	card.custom_minimum_size = Vector2(560, 0)
+	card.custom_minimum_size = Vector2(584, 0)
 	center.add_child(card)
 
 	var vbox := VBoxContainer.new()
@@ -1878,10 +1936,10 @@ func _build_frame_result_modal() -> void:
 	_fres_next_btn.custom_minimum_size = Vector2(156, 40)
 	btn_row.add_child(_fres_next_btn)
 
-	_fres_retry_miss_btn = _make_accent_button("重打关键失误杆", Color(0.56, 0.38, 0.12), func() -> void:
+	_fres_retry_miss_btn = _make_accent_button("单杆沙盒练此球", Color(0.56, 0.38, 0.12), func() -> void:
 		retry_critical_miss_requested.emit()
 	)
-	_fres_retry_miss_btn.custom_minimum_size = Vector2(152, 40)
+	_fres_retry_miss_btn.custom_minimum_size = Vector2(158, 40)
 	btn_row.add_child(_fres_retry_miss_btn)
 
 	_fres_exit_btn = _make_std_button("结束返回菜单", func() -> void:
@@ -1913,7 +1971,7 @@ func _build_ghost_frame_result_modal() -> void:
 	var c_st := card.get_theme_stylebox("panel") as StyleBoxFlat
 	if c_st != null:
 		c_st.set_border_width_all(2)
-	card.custom_minimum_size = Vector2(560, 0)
+	card.custom_minimum_size = Vector2(600, 0)
 	center.add_child(card)
 
 	var vbox := VBoxContainer.new()
@@ -1936,6 +1994,12 @@ func _build_ghost_frame_result_modal() -> void:
 	_gfres_reason_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	_gfres_reason_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	vbox.add_child(_gfres_reason_lbl)
+
+	_gfres_rule_lbl = _make_label("", 12, Color(1.0, 0.84, 0.44))
+	_gfres_rule_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_gfres_rule_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_gfres_rule_lbl.visible = false
+	vbox.add_child(_gfres_rule_lbl)
 
 	vbox.add_child(HSeparator.new())
 
@@ -2003,6 +2067,68 @@ func _build_ghost_series_result_modal() -> void:
 	_gsres_btn_row.add_theme_constant_override("h_separation", 8)
 	_gsres_btn_row.add_theme_constant_override("v_separation", 8)
 	vbox.add_child(_gsres_btn_row)
+
+
+func _build_sandbox_mastered_modal() -> void:
+	_sandbox_mastered_view = Control.new()
+	_sandbox_mastered_view.name = "SandboxMasteredModal"
+	_sandbox_mastered_view.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	_sandbox_mastered_view.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_root.add_child(_sandbox_mastered_view)
+
+	var scrim := ColorRect.new()
+	scrim.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	scrim.color = Color(0.014, 0.024, 0.040, 0.64)
+	scrim.mouse_filter = Control.MOUSE_FILTER_STOP
+	_sandbox_mastered_view.add_child(scrim)
+
+	var center := CenterContainer.new()
+	center.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	center.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_sandbox_mastered_view.add_child(center)
+
+	var card := _make_glass_panel(Color(0.048, 0.068, 0.098, 0.96), Color(1.0, 0.82, 0.30, 0.90), 14, 24)
+	var c_st := card.get_theme_stylebox("panel") as StyleBoxFlat
+	if c_st != null:
+		c_st.set_border_width_all(2)
+	card.custom_minimum_size = Vector2(560, 0)
+	center.add_child(card)
+
+	var vbox := VBoxContainer.new()
+	vbox.add_theme_constant_override("separation", 14)
+	card.add_child(vbox)
+
+	_sbm_title_lbl = _make_label("★ 此杆已掌握（连进 3 / 3）!", 26, Color(1.0, 0.86, 0.28))
+	_sbm_title_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	vbox.add_child(_sbm_title_lbl)
+
+	_sbm_body_lbl = _make_label(
+		"你已连续 3 次打进刚才失误的那一杆！\n单杆练习沙盒仅用于反复练习同一杆，不会推进正式对局或改变比分。",
+		14,
+		Color(0.92, 0.96, 1.0)
+	)
+	_sbm_body_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_sbm_body_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	vbox.add_child(_sbm_body_lbl)
+
+	vbox.add_child(HSeparator.new())
+
+	var btn_row := HBoxContainer.new()
+	btn_row.alignment = BoxContainer.ALIGNMENT_CENTER
+	btn_row.add_theme_constant_override("separation", 12)
+	vbox.add_child(btn_row)
+
+	_sbm_return_btn = _make_accent_button("▶ 返回原对局继续", Color(0.14, 0.58, 0.42), func() -> void:
+		sandbox_mastered_return_requested.emit()
+	)
+	_sbm_return_btn.custom_minimum_size = Vector2(226, 44)
+	btn_row.add_child(_sbm_return_btn)
+
+	_sbm_continue_btn = _make_std_button("留在沙盒再练几杆", func() -> void:
+		sandbox_mastered_continue_requested.emit()
+	)
+	_sbm_continue_btn.custom_minimum_size = Vector2(168, 44)
+	btn_row.add_child(_sbm_continue_btn)
 
 
 func _format_stars(stars: int) -> String:

@@ -369,6 +369,10 @@ var _sandbox_hits: int = 0
 var _sandbox_mastered: bool = false
 var _sandbox_lab_on: bool = false
 
+var _aim_stub_hint_panel: PanelContainer = null
+var _aim_stub_hint_lbl: Label = null
+var _aim_stub_hint_text: String = ""
+
 var _updating_sliders: bool = false
 var _ui_font: Font = null
 var _show_task_card: bool = false
@@ -770,6 +774,25 @@ func set_sandbox_state(active: bool, consecutive_hits: int = 0, mastered: bool =
 	_update_banner_and_sandbox_offsets()
 
 
+func set_aim_stub_hint(text: String) -> void:
+	_aim_stub_hint_text = text.strip_edges()
+	if _aim_stub_hint_lbl != null:
+		_aim_stub_hint_lbl.text = _aim_stub_hint_text
+	_refresh_aim_stub_hint_ui()
+
+
+func _refresh_aim_stub_hint_ui() -> void:
+	if _aim_stub_hint_panel == null:
+		return
+	var show_hint := (not _mobile_compact and not _aim_stub_hint_text.is_empty())
+	_aim_stub_hint_panel.visible = show_hint
+	if show_hint:
+		var post_pill_up := (_post_shot_pill != null and _post_shot_pill.visible)
+		var bot := -212 if post_pill_up else -164
+		_aim_stub_hint_panel.offset_bottom = bot
+		_aim_stub_hint_panel.offset_top = bot - 30
+
+
 func _refresh_post_shot_ui() -> void:
 	var has_record := not _post_record.is_empty()
 	var show_card := has_record and _post_review_active
@@ -791,6 +814,7 @@ func _refresh_post_shot_ui() -> void:
 			_post_pill_review_btn.visible = has_record
 		if _post_pill_retry_btn != null:
 			_post_pill_retry_btn.visible = _post_can_retry
+	_refresh_aim_stub_hint_ui()
 
 
 func _populate_analysis_card() -> void:
@@ -858,10 +882,10 @@ func _refresh_sandbox_ui() -> void:
 	_sandbox_panel.visible = _sandbox_active and not _mobile_compact
 	if _sandbox_title_lbl != null:
 		if _sandbox_mastered:
-			_sandbox_title_lbl.text = "★ 此杆已掌握 · 连成 %d/3" % _sandbox_hits
+			_sandbox_title_lbl.text = "★ 此杆已掌握 (%d/3)！点右侧返回原局" % _sandbox_hits
 			_sandbox_title_lbl.add_theme_color_override("font_color", Color(1.0, 0.86, 0.34))
 		else:
-			_sandbox_title_lbl.text = "◆ 重打练杆沙盒 · 连成 %d/3" % _sandbox_hits
+			_sandbox_title_lbl.text = "◆ 单杆练习沙盒（反复练同一杆）· 连进 %d/3" % _sandbox_hits
 			_sandbox_title_lbl.add_theme_color_override("font_color", Color(0.98, 0.88, 0.56))
 	if _sandbox_lab_btn != null:
 		_sandbox_lab_btn.text = "物理透视: 开" if _sandbox_lab_on else "物理透视: 关"
@@ -954,6 +978,7 @@ func _build_ui() -> void:
 	_build_bottom_left_help()
 	_build_bottom_center_power()
 	_build_post_shot_pill()
+	_build_aim_stub_hint()
 	_build_analysis_card()
 	_build_bottom_right_strike_pad()
 
@@ -1585,8 +1610,8 @@ func _build_sandbox_top_bar() -> void:
 	_sandbox_panel.anchor_top = 0.0
 	_sandbox_panel.anchor_bottom = 0.0
 	_sandbox_panel.grow_horizontal = Control.GROW_DIRECTION_BOTH
-	_sandbox_panel.offset_left = -316
-	_sandbox_panel.offset_right = 316
+	_sandbox_panel.offset_left = -396
+	_sandbox_panel.offset_right = 396
 	_sandbox_panel.offset_top = 14
 	_sandbox_panel.offset_bottom = 60
 	_sandbox_panel.visible = false
@@ -1606,7 +1631,7 @@ func _build_sandbox_top_bar() -> void:
 	hbox.add_theme_constant_override("separation", 10)
 	_sandbox_panel.add_child(hbox)
 
-	_sandbox_title_lbl = _make_label("◆ 重打练杆沙盒 · 连成 0/3", 14, Color(0.98, 0.88, 0.56))
+	_sandbox_title_lbl = _make_label("◆ 单杆练习沙盒（反复练同一杆）· 连进 0/3", 14, Color(0.98, 0.88, 0.56))
 	hbox.add_child(_sandbox_title_lbl)
 
 	var reset_btn := _make_action_button("重摆此杆 (R)", "sandbox_reset_shot")
@@ -1615,7 +1640,22 @@ func _build_sandbox_top_bar() -> void:
 	_sandbox_lab_btn = _make_action_button("物理透视: 关", "sandbox_toggle_physics_lab")
 	hbox.add_child(_sandbox_lab_btn)
 
-	var exit_btn := _make_action_button("返回原局", "exit_retry_sandbox")
+	var exit_btn := _make_action_button("▶ 返回原局", "exit_retry_sandbox")
+	var exit_st := StyleBoxFlat.new()
+	exit_st.bg_color = Color(0.14, 0.58, 0.42, 0.96)
+	exit_st.border_color = Color(0.42, 0.96, 0.72, 0.92)
+	exit_st.set_border_width_all(1)
+	exit_st.set_corner_radius_all(6)
+	exit_st.content_margin_left = 12
+	exit_st.content_margin_right = 12
+	exit_st.content_margin_top = 4
+	exit_st.content_margin_bottom = 4
+	exit_btn.add_theme_stylebox_override("normal", exit_st)
+	var exit_hv := exit_st.duplicate() as StyleBoxFlat
+	exit_hv.bg_color = exit_st.bg_color.lightened(0.12)
+	exit_btn.add_theme_stylebox_override("hover", exit_hv)
+	exit_btn.add_theme_stylebox_override("pressed", exit_hv)
+	exit_btn.add_theme_color_override("font_color", Color(0.98, 1.0, 0.99))
 	hbox.add_child(exit_btn)
 
 
@@ -1628,8 +1668,8 @@ func _build_post_shot_pill() -> void:
 	_post_shot_pill.anchor_bottom = 1.0
 	_post_shot_pill.grow_horizontal = Control.GROW_DIRECTION_BOTH
 	_post_shot_pill.grow_vertical = Control.GROW_DIRECTION_BEGIN
-	_post_shot_pill.offset_left = -132
-	_post_shot_pill.offset_right = 132
+	_post_shot_pill.offset_left = -146
+	_post_shot_pill.offset_right = 146
 	_post_shot_pill.offset_bottom = -164
 	_post_shot_pill.offset_top = -204
 	_post_shot_pill.visible = false
@@ -1651,8 +1691,40 @@ func _build_post_shot_pill() -> void:
 	_post_pill_review_btn = _make_action_button("◆ 误差复盘", "toggle_error_review")
 	hbox.add_child(_post_pill_review_btn)
 
-	_post_pill_retry_btn = _make_action_button("▶ 重打此杆", "enter_retry_sandbox")
+	_post_pill_retry_btn = _make_action_button("▶ 沙盒练此杆", "enter_retry_sandbox")
 	hbox.add_child(_post_pill_retry_btn)
+
+
+func _build_aim_stub_hint() -> void:
+	_aim_stub_hint_panel = _make_glass_panel(Color(0.095, 0.072, 0.032, 0.86))
+	_aim_stub_hint_panel.name = "AimStubHintPill"
+	_aim_stub_hint_panel.anchor_left = 0.5
+	_aim_stub_hint_panel.anchor_right = 0.5
+	_aim_stub_hint_panel.anchor_top = 1.0
+	_aim_stub_hint_panel.anchor_bottom = 1.0
+	_aim_stub_hint_panel.grow_horizontal = Control.GROW_DIRECTION_BOTH
+	_aim_stub_hint_panel.grow_vertical = Control.GROW_DIRECTION_BEGIN
+	_aim_stub_hint_panel.offset_left = -210
+	_aim_stub_hint_panel.offset_right = 210
+	_aim_stub_hint_panel.offset_bottom = -164
+	_aim_stub_hint_panel.offset_top = -194
+	_aim_stub_hint_panel.visible = false
+	_aim_stub_hint_panel.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	var st := _aim_stub_hint_panel.get_theme_stylebox("panel") as StyleBoxFlat
+	if st != null:
+		st.border_color = Color(0.96, 0.76, 0.30, 0.62)
+		st.set_border_width_all(1)
+		st.set_corner_radius_all(12)
+		st.content_margin_left = 12
+		st.content_margin_right = 12
+		st.content_margin_top = 4
+		st.content_margin_bottom = 4
+	_root.add_child(_aim_stub_hint_panel)
+
+	_aim_stub_hint_lbl = _make_label("", 12, Color(1.0, 0.88, 0.56))
+	_aim_stub_hint_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_aim_stub_hint_lbl.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+	_aim_stub_hint_panel.add_child(_aim_stub_hint_lbl)
 
 
 func _build_analysis_card() -> void:
@@ -1712,7 +1784,7 @@ func _build_analysis_card() -> void:
 	var close_btn := _make_action_button("关闭复盘", "toggle_error_review")
 	btn_row.add_child(close_btn)
 
-	_analysis_retry_btn = _make_action_button("▶ 重打此杆", "enter_retry_sandbox")
+	_analysis_retry_btn = _make_action_button("▶ 沙盒练此杆", "enter_retry_sandbox")
 	btn_row.add_child(_analysis_retry_btn)
 
 

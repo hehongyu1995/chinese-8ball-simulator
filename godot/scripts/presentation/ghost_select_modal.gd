@@ -155,9 +155,14 @@ func select_tab(idx: int) -> void:
 			_practice_page.visible = (_active_tab == 2)
 
 
+const RULE_CERTIFIED_TEXT := "◆ 玩法规则：首杆摆自由球，必须一杆连续清完台面全部球（最后收黑八）才赢本局；任一杆未进或犯规即判幽灵胜 1 局，抢 3 局决胜。"
+const RULE_PRACTICE_TEXT := "◆ 练习规则：首杆摆自由球，目标是连续清光台面全部球；断杆后可选择「继续打完残局」或重新开局，不计认证。"
+
 static func get_all_static_ui_strings() -> Array[String]:
 	var strings: Array[String] = [
 		"◆ 幽灵清台大厅",
+		RULE_CERTIFIED_TEXT,
+		RULE_PRACTICE_TEXT,
 		"关闭 (Esc)",
 		"◆ 幽灵认证",
 		"◆ 每日幽灵",
@@ -348,6 +353,8 @@ func _build_certified_page(parent: Control) -> void:
 	(_cert_page as VBoxContainer).add_theme_constant_override("separation", 8)
 	parent.add_child(_cert_page)
 
+	_cert_page.add_child(_make_rule_hint_banner(RULE_CERTIFIED_TEXT, GOLD_ACCENT))
+
 	# Top compact selector bar: 4 tables + pro_none toggle
 	var top_bar := _make_panel(
 		Color(0.036, 0.058, 0.088, 0.90),
@@ -450,6 +457,8 @@ func _build_daily_page(parent: Control) -> void:
 	(_daily_page as VBoxContainer).add_theme_constant_override("separation", 10)
 	parent.add_child(_daily_page)
 
+	_daily_page.add_child(_make_rule_hint_banner(RULE_CERTIFIED_TEXT, GOLD_ACCENT))
+
 	var scroll := ScrollContainer.new()
 	scroll.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
@@ -482,6 +491,8 @@ func _build_practice_page(parent: Control) -> void:
 	_practice_page.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	(_practice_page as VBoxContainer).add_theme_constant_override("separation", 10)
 	parent.add_child(_practice_page)
+
+	_practice_page.add_child(_make_rule_hint_banner(RULE_PRACTICE_TEXT, CYAN_ACCENT))
 
 	var scroll := ScrollContainer.new()
 	scroll.size_flags_horizontal = Control.SIZE_EXPAND_FILL
@@ -1441,6 +1452,21 @@ func _update_responsive_layout() -> void:
 		_root_vbox.add_theme_constant_override("separation", 8 if vp_sz.y < 760.0 else 10)
 	if _cert_tiers_grid != null:
 		_cert_tiers_grid.columns = 3 if mw >= 860.0 else 2
+
+
+func _make_rule_hint_banner(text: String, accent: Color) -> PanelContainer:
+	var panel := _make_panel(
+		Color(0.068, 0.064, 0.036, 0.92) if accent.r > 0.7 else Color(0.036, 0.072, 0.098, 0.92),
+		Color(accent.r, accent.g, accent.b, 0.68),
+		9,
+		12,
+		6
+	)
+	panel.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	var lbl := _make_label(text, 12, accent.lightened(0.24))
+	lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	panel.add_child(lbl)
+	return panel
 
 
 func _make_panel(bg_col: Color, border_col: Color, radius: int, pad_h: int, pad_v: int) -> PanelContainer:

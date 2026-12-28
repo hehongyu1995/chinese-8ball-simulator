@@ -19,6 +19,12 @@ var _strike_start_pull: float = 0.0
 var _strike_duration: float = 0.085
 var _smooth_elev: float = 3.0
 var _elev_initialized: bool = false
+var _body_mats: Array[StandardMaterial3D] = []
+var _body_base_colors: Array[Color] = []
+var _tip_mats: Array[StandardMaterial3D] = []
+var _tip_base_colors: Array[Color] = []
+var _cue_body_alpha: float = 1.0
+var _alpha_transparent_on: bool = false
 
 
 func get_cue_id() -> String:
@@ -27,6 +33,10 @@ func get_cue_id() -> String:
 
 func get_tip_id() -> String:
 	return _tip_id
+
+
+func get_current_cue_alpha() -> float:
+	return _cue_body_alpha
 
 
 func setup(ball_radius: float) -> void:
@@ -66,6 +76,12 @@ func _rebuild_stick() -> void:
 	for child in _stick_pivot.get_children():
 		_stick_pivot.remove_child(child)
 		child.queue_free()
+	_body_mats.clear()
+	_body_base_colors.clear()
+	_tip_mats.clear()
+	_tip_base_colors.clear()
+	_cue_body_alpha = 1.0
+	_alpha_transparent_on = false
 
 	var cue_vis: Dictionary = _cue_profile.get("visual", {}) if _cue_profile.get("visual", {}) is Dictionary else {}
 	var tip_vis: Dictionary = _tip_profile.get("visual", {}) if _tip_profile.get("visual", {}) is Dictionary else {}
@@ -176,6 +192,14 @@ func _rebuild_stick() -> void:
 	z = _add_segment("ButtCap", r6, r7, 0.160, z, butt_mat)
 	_add_segment("Bumper", r7 * 0.963, r7 * 0.914, 0.016, z, bumper_mat)
 
+	# Cache material groups for high-elevation ghost transparency (flat shots stay 100% opaque).
+	for m in [shaft_mat, joint_mat, butt_mat, wrap_mat, bumper_mat]:
+		_body_mats.append(m)
+		_body_base_colors.append(m.albedo_color)
+	for m in [leather_mat, ferrule_mat]:
+		_tip_mats.append(m)
+		_tip_base_colors.append(m.albedo_color)
+
 
 func trigger_strike(pullback: float) -> void:
 	_striking = true
@@ -265,6 +289,62 @@ func update_transform(
 	var back_dir := -u_c
 	_stick_pivot.position = tip_pos
 	_stick_pivot.basis = Basis(r_vec, y_c, back_dir).orthonormalized()
+
+	_update_cue_ghost_alpha()
+
+
+func _update_cue_ghost_alpha() -> void:
+	var elev_t := 0.0
+	if not _striking and _smooth_elev > 10.5:
+		elev_t = clampf((_smooth_elev - 10.5) / 14.5, 0.0, 1.0)
+	var target_body_alpha := lerpf(1.0, 0.22, elev_t)
+	var target_tip_alpha := lerpf(1.0, 0.58, elev_t)
+	var want_transparent := target_body_alpha < 0.995
+
+	if not want_transparent:
+		if _alpha_transparent_on or not is_equal_approx(_cue_body_alpha, 1.0):
+			for i in range(_body_mats.size()):
+				var m := _body_mats[i]
+				if m == null:
+					continue
+				m.transparency = BaseMaterial3D.TRANSPARENCY_DISABLED
+				m.depth_draw_mode = BaseMaterial3D.DEPTH_DRAW_OPAQUE_ONLY
+				var bc := _body_base_colors[i]
+				m.albedo_color = Color(bc.r, bc.g, bc.b, bc.a)
+			for i in range(_tip_mats.size()):
+				var m := _tip_mats[i]
+				if m == null:
+					continue
+				m.transparency = BaseMaterial3D.TRANSPARENCY_DISABLED
+				m.depth_draw_mode = BaseMaterial3D.DEPTH_DRAW_OPAQUE_ONLY
+				var tc := _tip_base_colors[i]
+				m.albedo_color = Color(tc.r, tc.g, tc.b, tc.a)
+			_alpha_transparent_on = false
+			_cue_body_alpha = 1.0
+		return
+
+	var mode_changed := not _alpha_transparent_on
+	if mode_changed or absf(target_body_alpha - _cue_body_alpha) > 0.001:
+		for i in range(_body_mats.size()):
+			var m := _body_mats[i]
+			if m == null:
+				continue
+			if mode_changed:
+				m.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+				m.depth_draw_mode = BaseMaterial3D.DEPTH_DRAW_DISABLED
+			var bc := _body_base_colors[i]
+			m.albedo_color = Color(bc.r, bc.g, bc.b, bc.a * target_body_alpha)
+		for i in range(_tip_mats.size()):
+			var m := _tip_mats[i]
+			if m == null:
+				continue
+			if mode_changed:
+				m.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+				m.depth_draw_mode = BaseMaterial3D.DEPTH_DRAW_DISABLED
+			var tc := _tip_base_colors[i]
+			m.albedo_color = Color(tc.r, tc.g, tc.b, tc.a * target_tip_alpha)
+		_alpha_transparent_on = true
+		_cue_body_alpha = target_body_alpha
 
 
 func _add_segment(seg_name: String, r_front: float, r_back: float, length: float, z_start: float, mat: Material) -> float:

@@ -946,6 +946,11 @@ var _sandbox_hits: int = 0
 var _sandbox_mastered: bool = false
 var _sandbox_lab_on: bool = false
 
+# Lightweight non-blocking aim stub hidden reason hint pill
+var _aim_stub_hint_panel: PanelContainer = null
+var _aim_stub_hint_lbl: Label = null
+var _aim_stub_hint_text: String = ""
+
 # Ball-in-Hand bottom bar
 var _bih_bar: PanelContainer = null
 var _bih_hint_lbl: Label = null
@@ -1384,10 +1389,10 @@ func set_sandbox_hud_state(active: bool, consecutive_hits: int = 0, mastered: bo
 	_sandbox_lab_on = physics_lab_on
 	if _sandbox_status_lbl != null:
 		if mastered:
-			_sandbox_status_lbl.text = "★ 练杆沙盒 · 已掌握 (%d/3)" % _sandbox_hits
+			_sandbox_status_lbl.text = "★ 已掌握 (%d/3)！点右侧返回" % _sandbox_hits
 			_sandbox_status_lbl.add_theme_color_override("font_color", Color(1.0, 0.86, 0.34))
 		else:
-			_sandbox_status_lbl.text = "◆ 练杆沙盒 · 连成 %d/3" % _sandbox_hits
+			_sandbox_status_lbl.text = "◆ 单杆沙盒 · 连进 %d/3" % _sandbox_hits
 			_sandbox_status_lbl.add_theme_color_override("font_color", Color(0.98, 0.88, 0.58))
 	if _btn_sandbox_lab != null:
 		_btn_sandbox_lab.text = "物理透视:开" if physics_lab_on else "物理透视:关"
@@ -1396,6 +1401,13 @@ func set_sandbox_hud_state(active: bool, consecutive_hits: int = 0, mastered: bo
 			Color(0.10, 0.42, 0.56, 0.96) if physics_lab_on else Color(0.070, 0.105, 0.150, 0.90),
 			physics_lab_on
 		)
+	_apply_visibility_state()
+
+
+func set_aim_stub_hint(text: String) -> void:
+	_aim_stub_hint_text = text.strip_edges()
+	if _aim_stub_hint_lbl != null:
+		_aim_stub_hint_lbl.text = _aim_stub_hint_text
 	_apply_visibility_state()
 
 
@@ -1697,17 +1709,30 @@ func _apply_visibility_state() -> void:
 		_cancel_badge.visible = false
 	if _bih_bar != null:
 		_bih_bar.visible = _active and _gameplay_visible and _is_ball_in_hand
+	var show_post := (
+		_active
+		and _gameplay_visible
+		and not _sandbox_active
+		and not _is_ball_in_hand
+		and (_post_show_review or _post_show_retry)
+	)
 	if _post_shot_bar != null:
-		var show_post := (
-			_active
-			and _gameplay_visible
-			and not _sandbox_active
-			and not _is_ball_in_hand
-			and (_post_show_review or _post_show_retry)
-		)
 		_post_shot_bar.visible = show_post
 	if _sandbox_bar != null:
 		_sandbox_bar.visible = _active and _gameplay_visible and _sandbox_active
+	if _aim_stub_hint_panel != null:
+		var show_hint := (
+			not _aim_stub_hint_text.is_empty()
+			and _active
+			and _gameplay_visible
+			and not _is_ball_in_hand
+			and not _ai_turn_locked
+		)
+		_aim_stub_hint_panel.visible = show_hint
+		if show_hint:
+			var bot := -70 if show_post else -14
+			_aim_stub_hint_panel.offset_bottom = bot
+			_aim_stub_hint_panel.offset_top = bot - 30
 	if _btn_assist != null:
 		_btn_assist.visible = bool(_caps.get("allow_aim_assist_cycle", true))
 	if _btn_camera != null:
@@ -1793,6 +1818,7 @@ func _build_ui() -> void:
 	_build_left_vernier()
 	_build_right_shoot_cluster()
 	_build_post_shot_bar()
+	_build_aim_stub_hint()
 	_build_bih_bar()
 	_build_spin_popover()
 
@@ -1910,8 +1936,8 @@ func _build_post_shot_bar() -> void:
 	_post_shot_bar.anchor_bottom = 1.0
 	_post_shot_bar.grow_horizontal = Control.GROW_DIRECTION_BOTH
 	_post_shot_bar.grow_vertical = Control.GROW_DIRECTION_BEGIN
-	_post_shot_bar.offset_left = -152
-	_post_shot_bar.offset_right = 152
+	_post_shot_bar.offset_left = -162
+	_post_shot_bar.offset_right = 162
 	_post_shot_bar.offset_bottom = -10
 	_post_shot_bar.offset_top = -62
 	_post_shot_bar.visible = false
@@ -1950,10 +1976,10 @@ func _build_post_shot_bar() -> void:
 	hbox.add_child(_btn_post_review)
 
 	_btn_post_retry = Button.new()
-	_btn_post_retry.text = "▶ 重打此杆"
+	_btn_post_retry.text = "▶ 沙盒练此杆"
 	_btn_post_retry.focus_mode = Control.FOCUS_NONE
 	_btn_post_retry.mouse_filter = Control.MOUSE_FILTER_STOP
-	_btn_post_retry.custom_minimum_size = Vector2(126, 40)
+	_btn_post_retry.custom_minimum_size = Vector2(138, 40)
 	if _ui_font != null:
 		_btn_post_retry.add_theme_font_override("font", _ui_font)
 	_btn_post_retry.add_theme_font_size_override("font_size", 14)
@@ -1973,8 +1999,8 @@ func _build_sandbox_bar() -> void:
 	_sandbox_bar.anchor_top = 0.0
 	_sandbox_bar.anchor_bottom = 0.0
 	_sandbox_bar.grow_horizontal = Control.GROW_DIRECTION_BOTH
-	_sandbox_bar.offset_left = -286
-	_sandbox_bar.offset_right = 286
+	_sandbox_bar.offset_left = -304
+	_sandbox_bar.offset_right = 304
 	_sandbox_bar.offset_top = 52
 	_sandbox_bar.offset_bottom = 98
 	_sandbox_bar.visible = false
@@ -1997,7 +2023,7 @@ func _build_sandbox_bar() -> void:
 	hbox.add_theme_constant_override("separation", 8)
 	_sandbox_bar.add_child(hbox)
 
-	_sandbox_status_lbl = _make_label("◆ 练杆沙盒 · 连成 0/3", 13, Color(0.98, 0.88, 0.58))
+	_sandbox_status_lbl = _make_label("◆ 单杆沙盒 · 连进 0/3", 13, Color(0.98, 0.88, 0.58))
 	hbox.add_child(_sandbox_status_lbl)
 
 	_btn_sandbox_reset = Button.new()
@@ -2031,14 +2057,14 @@ func _build_sandbox_bar() -> void:
 	hbox.add_child(_btn_sandbox_lab)
 
 	_btn_sandbox_exit = Button.new()
-	_btn_sandbox_exit.text = "返回原局"
+	_btn_sandbox_exit.text = "▶ 返回原局"
 	_btn_sandbox_exit.focus_mode = Control.FOCUS_NONE
 	_btn_sandbox_exit.mouse_filter = Control.MOUSE_FILTER_STOP
-	_btn_sandbox_exit.custom_minimum_size = Vector2(88, 34)
+	_btn_sandbox_exit.custom_minimum_size = Vector2(110, 34)
 	if _ui_font != null:
 		_btn_sandbox_exit.add_theme_font_override("font", _ui_font)
 	_btn_sandbox_exit.add_theme_font_size_override("font_size", 13)
-	_style_pill_button(_btn_sandbox_exit, Color(0.36, 0.16, 0.18, 0.92), false)
+	_style_pill_button(_btn_sandbox_exit, Color(0.14, 0.58, 0.42, 0.96), true)
 	_btn_sandbox_exit.pressed.connect(func() -> void:
 		haptic_ui_tap.emit()
 		action_requested.emit("exit_retry_sandbox")
@@ -2164,6 +2190,39 @@ func _style_cancel_badge(armed_cancel: bool) -> void:
 	if _cancel_badge_lbl != null:
 		_cancel_badge_lbl.text = "× 松手取消" if armed_cancel else "× 滑此取消"
 		_cancel_badge_lbl.add_theme_color_override("font_color", Color(1.0, 0.98, 0.98) if armed_cancel else Color(1.0, 0.82, 0.82))
+
+
+func _build_aim_stub_hint() -> void:
+	_aim_stub_hint_panel = PanelContainer.new()
+	_aim_stub_hint_panel.name = "AimStubHintPill"
+	_aim_stub_hint_panel.anchor_left = 0.5
+	_aim_stub_hint_panel.anchor_right = 0.5
+	_aim_stub_hint_panel.anchor_top = 1.0
+	_aim_stub_hint_panel.anchor_bottom = 1.0
+	_aim_stub_hint_panel.grow_horizontal = Control.GROW_DIRECTION_BOTH
+	_aim_stub_hint_panel.grow_vertical = Control.GROW_DIRECTION_BEGIN
+	_aim_stub_hint_panel.offset_left = -200
+	_aim_stub_hint_panel.offset_right = 200
+	_aim_stub_hint_panel.offset_bottom = -14
+	_aim_stub_hint_panel.offset_top = -44
+	_aim_stub_hint_panel.visible = false
+	_aim_stub_hint_panel.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	var st := StyleBoxFlat.new()
+	st.bg_color = Color(0.095, 0.072, 0.032, 0.86)
+	st.border_color = Color(0.96, 0.76, 0.30, 0.62)
+	st.set_border_width_all(1)
+	st.set_corner_radius_all(12)
+	st.content_margin_left = 12
+	st.content_margin_right = 12
+	st.content_margin_top = 4
+	st.content_margin_bottom = 4
+	_aim_stub_hint_panel.add_theme_stylebox_override("panel", st)
+	_safe_overlay.add_child(_aim_stub_hint_panel)
+
+	_aim_stub_hint_lbl = _make_label("", 12, Color(1.0, 0.88, 0.56))
+	_aim_stub_hint_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_aim_stub_hint_lbl.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+	_aim_stub_hint_panel.add_child(_aim_stub_hint_lbl)
 
 
 func _build_bih_bar() -> void:
