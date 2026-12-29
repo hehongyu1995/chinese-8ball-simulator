@@ -34,6 +34,8 @@ const CLOTH_THEMES := {
 
 var _canopy_root: Node3D = null
 var _canopy_lights: Array[SpotLight3D] = []
+var _lounge_root: Node3D = null
+var _room_floor_mat: StandardMaterial3D = null
 var _reflection_probe: ReflectionProbe = null
 var _cloth_mat: ShaderMaterial = null
 var _cushion_mat: StandardMaterial3D = null
@@ -41,7 +43,11 @@ var _lip_mat: StandardMaterial3D = null
 var _wood_mat: StandardMaterial3D = null
 var _chrome_mat: StandardMaterial3D = null
 var _built_geometry_sig: String = ""
+var _last_built_hx: float = 1.270
+var _last_built_hz: float = 0.635
 var _table_model_id: String = "xingpai_pro"
+var _venue_theme_id: String = VenueEnvironmentBuilder.DEFAULT_VENUE_ID
+var _canopy_visible: bool = true
 var _active_table_profile: Dictionary = {}
 var _using_table_pattern: bool = false
 var _cloth_theme: String = "green"
@@ -54,8 +60,35 @@ var _last_ball_ao_count: int = 0
 
 
 func set_canopy_visible(vis: bool) -> void:
+	_canopy_visible = vis
 	if _canopy_root != null:
 		_canopy_root.visible = vis
+
+
+func set_overhead_fixture_visible(vis: bool) -> void:
+	set_canopy_visible(vis)
+
+
+func is_overhead_fixture_visible() -> bool:
+	if _canopy_root != null:
+		return _canopy_root.visible
+	return _canopy_visible
+
+
+func get_venue_theme() -> String:
+	return _venue_theme_id
+
+
+func apply_venue_theme(venue_id: String) -> String:
+	var target_id := VenueEnvironmentBuilder.normalize_venue_id(venue_id)
+	if target_id == _venue_theme_id and _lounge_root != null and _canopy_root != null:
+		return _venue_theme_id
+	_venue_theme_id = target_id
+	if _lounge_root != null or _canopy_root != null:
+		_refresh_venue_nodes()
+		if _reflection_probe != null and not _vr_low_spec_lighting:
+			_rebuild_reflection_probe()
+	return _venue_theme_id
 
 
 func set_reflection_probe_enabled(enabled: bool) -> void:
@@ -232,12 +265,24 @@ func apply_table_model(table_profile: Dictionary, geometry: Dictionary = {}) -> 
 	if table_profile.is_empty():
 		return false
 	var prev_model_id := _table_model_id
+	var prev_venue_id := _venue_theme_id
 	var was_patterned := _using_table_pattern
 	var new_id := str(table_profile.get("id", _table_model_id)).strip_edges()
 	if new_id.is_empty():
 		new_id = "xingpai_pro"
 	_table_model_id = new_id
 	_active_table_profile = table_profile.duplicate(true)
+
+	# Auto-map venue architecture theme from explicit venue/station id or table preset id,
+	# while preserving Masters Final ("tour_5") when refreshing its shared vintage_nap table.
+	var explicit_venue := str(table_profile.get("venue_id", table_profile.get("station_id", ""))).strip_edges()
+	var next_venue := _venue_theme_id
+	if not explicit_venue.is_empty():
+		next_venue = VenueEnvironmentBuilder.normalize_venue_id(explicit_venue)
+	elif not (new_id == "vintage_nap" and prev_model_id == "vintage_nap" and _venue_theme_id == "tour_5"):
+		next_venue = VenueEnvironmentBuilder.venue_id_for_table_id(new_id)
+	_venue_theme_id = next_venue
+	var venue_changed := (_venue_theme_id != prev_venue_id)
 
 	var rebuilt := false
 	if not geometry.is_empty():
@@ -248,10 +293,36 @@ func apply_table_model(table_profile: Dictionary, geometry: Dictionary = {}) -> 
 
 	if not rebuilt:
 		_apply_table_visuals(_active_table_profile)
-		var changed := (prev_model_id != _table_model_id) or not was_patterned
+		if venue_changed and (_lounge_root != null or _canopy_root != null):
+			_refresh_venue_nodes()
+		var changed := (prev_model_id != _table_model_id) or not was_patterned or venue_changed
 		if changed and _reflection_probe != null and not _vr_low_spec_lighting:
 			_rebuild_reflection_probe()
 	return true
+
+
+func apply_table_profile(table_profile: Dictionary, geometry: Dictionary = {}) -> bool:
+	return apply_table_model(table_profile, geometry)
+
+
+func apply_equipment_profile(profile: Dictionary, geometry: Dictionary = {}) -> bool:
+	if profile.is_empty():
+		return false
+	var table_p: Dictionary = {}
+	if profile.has("table_profile") and profile["table_profile"] is Dictionary:
+		table_p = (profile["table_profile"] as Dictionary).duplicate(true)
+	elif profile.has("id"):
+		table_p = profile.duplicate(true)
+	else:
+		var tid := str(profile.get("table_id", _table_model_id)).strip_edges()
+		if not tid.is_empty():
+			table_p = EquipmentCatalog.get_table(tid)
+	if table_p.is_empty():
+		return false
+	var explicit_venue := str(profile.get("venue_id", profile.get("station_id", ""))).strip_edges()
+	if not explicit_venue.is_empty() and not table_p.has("venue_id"):
+		table_p["venue_id"] = explicit_venue
+	return apply_table_model(table_p, geometry)
 
 
 func _compute_geometry_sig(geometry: Dictionary) -> String:
@@ -314,12 +385,16 @@ func build(geometry: Dictionary) -> void:
 		child.queue_free()
 	_canopy_root = null
 	_canopy_lights.clear()
+	_lounge_root = null
+	_room_floor_mat = null
 	_reflection_probe = null
 
 	var L := float(geometry.get("length", 2.540))
 	var W := float(geometry.get("width", 1.270))
 	var hx := L * 0.5
 	var hz := W * 0.5
+	_last_built_hx = hx
+	_last_built_hz = hz
 	var h_c := float(geometry.get("cushion_height", 0.03629))
 	var ball_r := float(geometry.get("ball_radius", 0.028575))
 	var head_spot: Array = geometry.get("head_spot", [-0.635, 0.028575, 0.0])
@@ -1560,172 +1635,49 @@ func _build_legs(hx: float, hz: float, apron_light_mat: Material, chrome_mat: Ma
 
 
 func _build_room_environment(_hx: float, _hz: float, wood_mat: Material) -> void:
-	# Architectural dark charcoal-slate billiard lounge floor with baked tiled carpet PBR maps.
+	# Architectural billiard lounge floor with baked tiled carpet PBR maps & venue-matched tint.
 	var floor_mesh := PlaneMesh.new()
 	floor_mesh.size = Vector2(18.0, 18.0)
-	var floor_mat := StandardMaterial3D.new()
-	floor_mat.albedo_color = Color(1.0, 1.0, 1.0)
-	floor_mat.albedo_texture = load(TABLE_TEX_DIR + "carpet_albedo.png")
-	floor_mat.normal_enabled = true
-	floor_mat.normal_texture = load(TABLE_TEX_DIR + "carpet_normal.png")
-	floor_mat.normal_scale = 0.45
-	floor_mat.uv1_scale = Vector3(16.0, 16.0, 1.0)
-	floor_mat.roughness = 0.88
-	floor_mat.metallic = 0.0
+	_room_floor_mat = StandardMaterial3D.new()
+	_room_floor_mat.albedo_color = VenueEnvironmentBuilder.get_floor_tint(_venue_theme_id)
+	_room_floor_mat.albedo_texture = load(TABLE_TEX_DIR + "carpet_albedo.png")
+	_room_floor_mat.normal_enabled = true
+	_room_floor_mat.normal_texture = load(TABLE_TEX_DIR + "carpet_normal.png")
+	_room_floor_mat.normal_scale = 0.45
+	_room_floor_mat.uv1_scale = Vector3(16.0, 16.0, 1.0)
+	_room_floor_mat.roughness = 0.88
+	_room_floor_mat.metallic = 0.0
 	var floor_mi := MeshInstance3D.new()
 	floor_mi.name = "RoomFloor"
 	floor_mi.mesh = floor_mesh
 	floor_mi.position = Vector3(0.0, FLOOR_Y, 0.0)
-	floor_mi.material_override = floor_mat
+	floor_mi.material_override = _room_floor_mat
 	floor_mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	add_child(floor_mi)
 
-	# Modern architectural billiard lounge enclosure well outside normal camera orbit range.
-	# Single-sided inward-facing wall & ceiling planes enclose reflections and atmosphere
-	# while staying transparent from outside if the user zooms way out in top-down/orbit.
-	var lounge := Node3D.new()
-	lounge.name = "LoungeEnclosure"
-	add_child(lounge)
-
-	var room_hx := 5.4
-	var room_hz := 4.4
-	var ceil_y := 3.2
-	var wall_h := ceil_y - FLOOR_Y
-	var wall_cy := (ceil_y + FLOOR_Y) * 0.5
-
-	var wall_mat := _make_standard_material(Color(0.075, 0.085, 0.102), 0.86, 0.04, 0.0)
-	var ceil_mat := _make_standard_material(Color(0.048, 0.054, 0.066), 0.92, 0.02, 0.0)
-	var cove_mat := _make_standard_material(Color(0.042, 0.046, 0.052), 0.42, 0.65, 0.08)
-
-	var led_mat := StandardMaterial3D.new()
-	led_mat.albedo_color = Color(1.0, 0.86, 0.64)
-	led_mat.emission_enabled = true
-	led_mat.emission = Color(1.0, 0.82, 0.58)
-	led_mat.emission_energy_multiplier = 1.6
-	led_mat.roughness = 0.25
-
-	# Ceiling (faces -Y).
-	var ceil_pm := PlaneMesh.new()
-	ceil_pm.size = Vector2(room_hx * 2.0, room_hz * 2.0)
-	var ceil_mi := MeshInstance3D.new()
-	ceil_mi.name = "LoungeCeiling"
-	ceil_mi.mesh = ceil_pm
-	ceil_mi.position = Vector3(0.0, ceil_y, 0.0)
-	ceil_mi.rotation_degrees = Vector3(180.0, 0.0, 0.0)
-	ceil_mi.material_override = ceil_mat
-	ceil_mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-	lounge.add_child(ceil_mi)
-
-	# 4 inward-facing perimeter walls.
-	var wall_specs := [
-		["WallNorth", Vector2(room_hx * 2.0, wall_h), Vector3(0.0, wall_cy, -room_hz), Vector3(90.0, 0.0, 0.0)],
-		["WallSouth", Vector2(room_hx * 2.0, wall_h), Vector3(0.0, wall_cy, room_hz), Vector3(-90.0, 0.0, 0.0)],
-		["WallWest", Vector2(wall_h, room_hz * 2.0), Vector3(-room_hx, wall_cy, 0.0), Vector3(0.0, 0.0, -90.0)],
-		["WallEast", Vector2(wall_h, room_hz * 2.0), Vector3(room_hx, wall_cy, 0.0), Vector3(0.0, 0.0, 90.0)],
-	]
-	for ws in wall_specs:
-		var pm := PlaneMesh.new()
-		pm.size = ws[1] as Vector2
-		var wmi := MeshInstance3D.new()
-		wmi.name = str(ws[0])
-		wmi.mesh = pm
-		wmi.position = ws[2] as Vector3
-		wmi.rotation_degrees = ws[3] as Vector3
-		wmi.material_override = wall_mat
-		wmi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-		lounge.add_child(wmi)
-
-	# Warm mahogany wainscot paneling & architectural chair-rail molding around perimeter.
-	var wain_h := 0.88
-	var wain_y := FLOOR_Y + wain_h * 0.5
-	var trim_y := FLOOR_Y + wain_h + 0.028
-	var sconce_y := 1.58
-
-	for sz_v in [-1.0, 1.0]:
-		var sz := float(sz_v)
-		var wz := sz * (room_hz - 0.025)
-		_add_lounge_box(lounge, "WainscotZ_%d" % int(sz), Vector3(room_hx * 2.0 - 0.04, wain_h, 0.032), Vector3(0.0, wain_y, wz), wood_mat)
-		_add_lounge_box(lounge, "ChairRailZ_%d" % int(sz), Vector3(room_hx * 2.0 - 0.04, 0.056, 0.058), Vector3(0.0, trim_y, sz * (room_hz - 0.036)), wood_mat)
-		# Indirect warm linear LED wall sconce bar + sleek dark architectural baffle.
-		for sx_sv in [-2.6, 0.0, 2.6]:
-			var sx_s := float(sx_sv)
-			_add_lounge_box(lounge, "SconceCoveZ_%d_%d" % [int(sz), int(sx_s * 10)], Vector3(1.65, 0.068, 0.042), Vector3(sx_s, sconce_y, sz * (room_hz - 0.03)), cove_mat)
-			_add_lounge_box(lounge, "SconceLedZ_%d_%d" % [int(sz), int(sx_s * 10)], Vector3(1.56, 0.026, 0.026), Vector3(sx_s, sconce_y + 0.042, sz * (room_hz - 0.024)), led_mat)
-
-	for sx_v in [-1.0, 1.0]:
-		var sx := float(sx_v)
-		var wx := sx * (room_hx - 0.025)
-		_add_lounge_box(lounge, "WainscotX_%d" % int(sx), Vector3(0.032, wain_h, room_hz * 2.0 - 0.04), Vector3(wx, wain_y, 0.0), wood_mat)
-		_add_lounge_box(lounge, "ChairRailX_%d" % int(sx), Vector3(0.058, 0.056, room_hz * 2.0 - 0.04), Vector3(sx * (room_hx - 0.036), trim_y, 0.0), wood_mat)
-		for sz_sv in [-1.85, 1.85]:
-			var sz_s := float(sz_sv)
-			_add_lounge_box(lounge, "SconceCoveX_%d_%d" % [int(sx), int(sz_s * 10)], Vector3(0.042, 0.068, 1.75), Vector3(sx * (room_hx - 0.03), sconce_y, sz_s), cove_mat)
-			_add_lounge_box(lounge, "SconceLedX_%d_%d" % [int(sx), int(sz_s * 10)], Vector3(0.026, 0.026, 1.66), Vector3(sx * (room_hx - 0.024), sconce_y + 0.042, sz_s), led_mat)
+	# 5-station differentiated 3D billiard hall enclosure built via VenueEnvironmentBuilder.
+	_lounge_root = Node3D.new()
+	_lounge_root.name = "LoungeEnclosure"
+	add_child(_lounge_root)
+	_venue_theme_id = VenueEnvironmentBuilder.build_lounge_enclosure(_lounge_root, _venue_theme_id, wood_mat)
 
 
-func _add_lounge_box(parent: Node3D, node_name: String, size: Vector3, pos: Vector3, mat: Material) -> MeshInstance3D:
-	var bm := BoxMesh.new()
-	bm.size = size
-	var mi := MeshInstance3D.new()
-	mi.name = node_name
-	mi.mesh = bm
-	mi.position = pos
-	mi.material_override = mat
-	mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-	parent.add_child(mi)
-	return mi
-
-
-func _build_overhead_canopy(hx: float, _hz: float) -> void:
-	var canopy_y := 1.48
-	var shade_mat := _make_standard_material(Color(0.06, 0.07, 0.08), 0.35, 0.75, 0.1)
-	var glow_mat := StandardMaterial3D.new()
-	glow_mat.albedo_color = Color(1.0, 0.97, 0.92)
-	glow_mat.emission_enabled = true
-	glow_mat.emission = Color(1.0, 0.96, 0.88)
-	glow_mat.emission_energy_multiplier = 4.2
-
+func _build_overhead_canopy(hx: float, hz: float) -> void:
 	_canopy_root = Node3D.new()
 	_canopy_root.name = "OverheadCanopy"
-	_canopy_root.position = Vector3(0.0, canopy_y, 0.0)
 	add_child(_canopy_root)
+	VenueEnvironmentBuilder.build_overhead_fixture(_canopy_root, hx, hz, _venue_theme_id)
+	_canopy_root.visible = _canopy_visible
 
-	var body := BoxMesh.new()
-	body.size = Vector3(hx * 1.42, 0.065, 0.38)
-	var body_mi := MeshInstance3D.new()
-	body_mi.mesh = body
-	body_mi.material_override = shade_mat
-	body_mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-	_canopy_root.add_child(body_mi)
-
-	var diffuser := BoxMesh.new()
-	diffuser.size = Vector3(hx * 1.34, 0.012, 0.30)
-	var diff_mi := MeshInstance3D.new()
-	diff_mi.mesh = diffuser
-	diff_mi.position = Vector3(0.0, -0.032, 0.0)
-	diff_mi.material_override = glow_mat
-	diff_mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-	_canopy_root.add_child(diff_mi)
-
-	for sx in [-0.62, 0.62]:
-		var rod := CylinderMesh.new()
-		rod.top_radius = 0.008
-		rod.bottom_radius = 0.008
-		rod.height = 1.72
-		var rod_mi := MeshInstance3D.new()
-		rod_mi.mesh = rod
-		rod_mi.position = Vector3(sx, 0.88, 0.0)
-		rod_mi.material_override = shade_mat
-		rod_mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-		_canopy_root.add_child(rod_mi)
-
+	var spot_y := 1.42
+	var spot_tint := VenueEnvironmentBuilder.get_spot_tint(_venue_theme_id)
 	_canopy_lights.clear()
 	for lx in [-0.78, 0.0, 0.78]:
 		var spot := SpotLight3D.new()
 		spot.name = "CanopySpot_%d" % int(round(lx * 100.0))
-		spot.position = Vector3(lx, canopy_y - 0.06, 0.0)
+		spot.position = Vector3(lx, spot_y, 0.0)
 		spot.rotation_degrees = Vector3(-90.0, 0.0, 0.0)
-		spot.light_color = Color(1.0, 0.96, 0.91)
+		spot.light_color = spot_tint
 		spot.light_energy = 1.65
 		spot.spot_range = 4.6
 		spot.spot_angle = 62.0
@@ -1739,6 +1691,20 @@ func _build_overhead_canopy(hx: float, _hz: float) -> void:
 		set_vr_low_spec_lighting(true)
 	else:
 		set_shadow_quality(_shadow_quality)
+
+
+func _refresh_venue_nodes() -> void:
+	if _lounge_root != null:
+		VenueEnvironmentBuilder.build_lounge_enclosure(_lounge_root, _venue_theme_id, _wood_mat)
+	if _canopy_root != null:
+		VenueEnvironmentBuilder.build_overhead_fixture(_canopy_root, _last_built_hx, _last_built_hz, _venue_theme_id)
+		_canopy_root.visible = _canopy_visible
+	if _room_floor_mat != null:
+		_room_floor_mat.albedo_color = VenueEnvironmentBuilder.get_floor_tint(_venue_theme_id)
+	var spot_tint := VenueEnvironmentBuilder.get_spot_tint(_venue_theme_id)
+	for spot in _canopy_lights:
+		if spot != null:
+			spot.light_color = spot_tint
 
 
 func _rebuild_reflection_probe() -> void:
