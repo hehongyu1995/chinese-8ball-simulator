@@ -42,6 +42,7 @@ var _peak_rank_tier: int = 1
 var _equipped_title: String = ""
 var _station_last_loadout: Dictionary = {}
 var _tour_briefing_seen: Dictionary = {}
+var _neon_rush: Dictionary = {}
 
 
 func _init(custom_path: String = DEFAULT_PATH) -> void:
@@ -91,6 +92,96 @@ const DAILY_GHOST_STATUSES: Array[String] = [
 	"abandoned",
 ]
 const MAX_GHOST_RECENT_RESULTS := 10
+const MAX_NEON_RUSH_HISTORY := 10
+const NEON_RUSH_RANKS: Array[String] = ["C", "B", "A", "S", "S+"]
+
+
+func _default_neon_rush() -> Dictionary:
+	var empty_history: Array[Dictionary] = []
+	return {
+		"best_score": 0,
+		"best_rank": "",
+		"best_pots": 0,
+		"best_racks_cleared": 0,
+		"best_streak": 0,
+		"games_played": 0,
+		"history": empty_history,
+	}
+
+
+static func _neon_rush_rank_tier(rank: String) -> int:
+	match rank.strip_edges().to_upper():
+		"C":
+			return 1
+		"B":
+			return 2
+		"A":
+			return 3
+		"S":
+			return 4
+		"S+":
+			return 5
+		_:
+			return 0
+
+
+static func _sanitize_neon_rush_rank(raw: Variant, allow_empty: bool = false) -> String:
+	var r := str(raw).strip_edges().to_upper()
+	if NEON_RUSH_RANKS.has(r):
+		return r
+	return "" if allow_empty else "C"
+
+
+static func _compute_neon_rush_rank_fallback(total_score: int, racks_cleared: int) -> String:
+	if total_score >= 3800 and racks_cleared >= 2:
+		return "S+"
+	if total_score >= 2500:
+		return "S"
+	if total_score >= 1500:
+		return "A"
+	if total_score >= 800:
+		return "B"
+	return "C"
+
+
+func _sanitize_neon_rush_history_entry(raw: Dictionary) -> Dictionary:
+	var score_val := maxi(0, int(raw.get("score", 0)))
+	var racks_val := maxi(0, int(raw.get("racks_cleared", 0)))
+	var rank_raw := str(raw.get("rank", "")).strip_edges().to_upper()
+	var rank_val := rank_raw if NEON_RUSH_RANKS.has(rank_raw) else _compute_neon_rush_rank_fallback(score_val, racks_val)
+	return {
+		"run_id": str(raw.get("run_id", "")).strip_edges(),
+		"score": score_val,
+		"rank": rank_val,
+		"pots": maxi(0, int(raw.get("pots", raw.get("pots_total", 0)))),
+		"racks_cleared": racks_val,
+		"max_streak": maxi(0, int(raw.get("max_streak", raw.get("best_streak", 0)))),
+		"trick_shots": maxi(0, int(raw.get("trick_shots", raw.get("trick_shots_total", 0)))),
+		"fouls": maxi(0, int(raw.get("fouls", raw.get("fouls_total", 0)))),
+		"shots": maxi(0, int(raw.get("shots", raw.get("shots_total", 0)))),
+		"table_id": str(raw.get("table_id", EquipmentCatalog.DEFAULT_TABLE_ID)).strip_edges(),
+		"timestamp_unix": maxi(0, int(raw.get("timestamp_unix", raw.get("finished_at_unix", 0)))),
+	}
+
+
+func _sanitize_neon_rush(raw: Dictionary) -> Dictionary:
+	var hist: Array[Dictionary] = []
+	var raw_hist: Variant = raw.get("history", [])
+	if raw_hist is Array:
+		for item in (raw_hist as Array):
+			if item is Dictionary:
+				hist.append(_sanitize_neon_rush_history_entry(item as Dictionary))
+				if hist.size() >= MAX_NEON_RUSH_HISTORY:
+					break
+	return {
+		"best_score": maxi(0, int(raw.get("best_score", 0))),
+		"best_rank": _sanitize_neon_rush_rank(raw.get("best_rank", ""), true),
+		"best_pots": maxi(0, int(raw.get("best_pots", 0))),
+		"best_racks_cleared": maxi(0, int(raw.get("best_racks_cleared", 0))),
+		"best_streak": maxi(0, int(raw.get("best_streak", 0))),
+		"games_played": maxi(0, int(raw.get("games_played", 0))),
+		"history": hist,
+	}
 
 
 func _default_daily_ghost() -> Dictionary:
@@ -322,6 +413,7 @@ func _reset_v3_state() -> void:
 	_equipped_title = ""
 	_station_last_loadout.clear()
 	_tour_briefing_seen.clear()
+	_neon_rush = _default_neon_rush()
 
 
 func _sanitize_string_array(raw: Variant) -> Array[String]:
@@ -510,6 +602,10 @@ func load_progress() -> void:
 			if not sid.is_empty() and bool(b_dict[k]):
 				_tour_briefing_seen[sid] = true
 
+	var raw_neon_rush: Variant = data.get("neon_rush", null)
+	if raw_neon_rush is Dictionary:
+		_neon_rush = _sanitize_neon_rush(raw_neon_rush as Dictionary)
+
 
 func save_progress() -> bool:
 	var payload := {
@@ -531,6 +627,7 @@ func save_progress() -> bool:
 		"equipped_title": _equipped_title,
 		"station_last_loadout": _station_last_loadout,
 		"tour_briefing_seen": _tour_briefing_seen,
+		"neon_rush": _neon_rush,
 	}
 	var json_text := JSON.stringify(payload, "\t")
 	var tmp_path := file_path + ".tmp"
@@ -1305,6 +1402,79 @@ func mark_station_briefing_seen(station_id: String) -> void:
 		return
 	_tour_briefing_seen[sid] = true
 	save_progress()
+
+
+# --- Neon Rush 90s arcade mode persistence ---
+
+func get_neon_rush_stats() -> Dictionary:
+	return _sanitize_neon_rush(_neon_rush)
+
+
+func record_neon_rush_result(summary: Dictionary) -> Dictionary:
+	var event_key_raw := str(summary.get("event_key", "")).strip_edges()
+	if event_key_raw.is_empty():
+		event_key_raw = str(summary.get("run_id", "")).strip_edges()
+	if not event_key_raw.is_empty():
+		var ledger_key := "neon_rush:%s" % event_key_raw
+		if not _add_settled_key_internal(ledger_key):
+			return {
+				"recorded": false,
+				"duplicate": true,
+				"saved": false,
+				"is_new_best_score": false,
+				"is_new_best_rank": false,
+				"entry": {},
+				"stats": get_neon_rush_stats(),
+			}
+
+	var entry := _sanitize_neon_rush_history_entry(summary)
+	if int(entry["timestamp_unix"]) <= 0:
+		entry["timestamp_unix"] = int(Time.get_unix_time_from_system())
+
+	var score_val := int(entry["score"])
+	var rank_val := str(entry["rank"])
+	var pots_val := int(entry["pots"])
+	var racks_val := int(entry["racks_cleared"])
+	var streak_val := int(entry["max_streak"])
+
+	var prev_best_score := maxi(0, int(_neon_rush.get("best_score", 0)))
+	var prev_best_rank := _sanitize_neon_rush_rank(_neon_rush.get("best_rank", ""), true)
+	var prev_best_pots := maxi(0, int(_neon_rush.get("best_pots", 0)))
+	var prev_best_racks := maxi(0, int(_neon_rush.get("best_racks_cleared", 0)))
+	var prev_best_streak := maxi(0, int(_neon_rush.get("best_streak", 0)))
+	var prev_games := maxi(0, int(_neon_rush.get("games_played", 0)))
+
+	var is_new_best_score := (prev_games == 0 and score_val > 0) or (score_val > prev_best_score)
+	var is_new_best_rank := _neon_rush_rank_tier(rank_val) > _neon_rush_rank_tier(prev_best_rank)
+
+	_neon_rush["best_score"] = maxi(prev_best_score, score_val)
+	_neon_rush["best_rank"] = rank_val if is_new_best_rank else prev_best_rank
+	_neon_rush["best_pots"] = maxi(prev_best_pots, pots_val)
+	_neon_rush["best_racks_cleared"] = maxi(prev_best_racks, racks_val)
+	_neon_rush["best_streak"] = maxi(prev_best_streak, streak_val)
+	_neon_rush["games_played"] = prev_games + 1
+
+	var hist: Array[Dictionary] = []
+	var existing_hist: Variant = _neon_rush.get("history", [])
+	hist.append(entry)
+	if existing_hist is Array:
+		for item in (existing_hist as Array):
+			if hist.size() >= MAX_NEON_RUSH_HISTORY:
+				break
+			if item is Dictionary:
+				hist.append(_sanitize_neon_rush_history_entry(item as Dictionary))
+	_neon_rush["history"] = hist
+
+	var saved := save_progress()
+	return {
+		"recorded": true,
+		"duplicate": false,
+		"saved": saved,
+		"is_new_best_score": is_new_best_score,
+		"is_new_best_rank": is_new_best_rank,
+		"entry": entry.duplicate(true),
+		"stats": get_neon_rush_stats(),
+	}
 
 
 func clear_all(delete_file: bool = false) -> void:
