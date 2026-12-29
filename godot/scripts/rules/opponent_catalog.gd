@@ -29,6 +29,16 @@ const OPPONENTS_BY_STATION: Dictionary = {
 			"position": 52,
 			"defense": 25,
 		},
+		"ai_style": {
+			"aggression": 0.92,
+			"power_bias": 1.22,
+			"safety_threshold": 0.08,
+			"shape_weight": 0.35,
+			"snooker_weight": 0.10,
+			"bank_combo_weight": 0.25,
+			"side_pocket_bonus": 1.00,
+			"long_pot_bonus": 1.00,
+		},
 		"voice_lines": [
 			{
 				"id": "t1_start_1",
@@ -166,6 +176,16 @@ const OPPONENTS_BY_STATION: Dictionary = {
 			"offense": 74,
 			"position": 76,
 			"defense": 70,
+		},
+		"ai_style": {
+			"aggression": 0.62,
+			"power_bias": 0.96,
+			"safety_threshold": 0.34,
+			"shape_weight": 0.72,
+			"snooker_weight": 0.45,
+			"bank_combo_weight": 0.60,
+			"side_pocket_bonus": 1.25,
+			"long_pot_bonus": 0.95,
 		},
 		"voice_lines": [
 			{
@@ -305,6 +325,16 @@ const OPPONENTS_BY_STATION: Dictionary = {
 			"position": 90,
 			"defense": 58,
 		},
+		"ai_style": {
+			"aggression": 0.76,
+			"power_bias": 1.00,
+			"safety_threshold": 0.30,
+			"shape_weight": 1.45,
+			"snooker_weight": 0.35,
+			"bank_combo_weight": 0.75,
+			"side_pocket_bonus": 1.00,
+			"long_pot_bonus": 1.20,
+		},
 		"voice_lines": [
 			{
 				"id": "t3_start_1",
@@ -443,6 +473,16 @@ const OPPONENTS_BY_STATION: Dictionary = {
 			"position": 88,
 			"defense": 96,
 		},
+		"ai_style": {
+			"aggression": 0.42,
+			"power_bias": 0.88,
+			"safety_threshold": 0.58,
+			"shape_weight": 0.90,
+			"snooker_weight": 1.55,
+			"bank_combo_weight": 0.45,
+			"side_pocket_bonus": 1.05,
+			"long_pot_bonus": 0.90,
+		},
 		"voice_lines": [
 			{
 				"id": "t4_start_1",
@@ -580,6 +620,16 @@ const OPPONENTS_BY_STATION: Dictionary = {
 			"offense": 94,
 			"position": 96,
 			"defense": 88,
+		},
+		"ai_style": {
+			"aggression": 0.84,
+			"power_bias": 1.02,
+			"safety_threshold": 0.48,
+			"shape_weight": 1.35,
+			"snooker_weight": 1.20,
+			"bank_combo_weight": 1.35,
+			"side_pocket_bonus": 1.05,
+			"long_pot_bonus": 1.15,
 		},
 		"voice_lines": [
 			{
@@ -726,6 +776,29 @@ static func get_all_opponents() -> Array[Dictionary]:
 	for st_id in OPPONENTS_BY_STATION.keys():
 		out.append((OPPONENTS_BY_STATION[st_id] as Dictionary).duplicate(true))
 	return out
+
+
+static func get_ai_style_for_station(station_id: String) -> Dictionary:
+	if not OPPONENTS_BY_STATION.has(station_id):
+		return {}
+	var profile: Dictionary = OPPONENTS_BY_STATION[station_id]
+	var style_var: Variant = profile.get("ai_style", {})
+	if style_var is Dictionary:
+		return (style_var as Dictionary).duplicate(true)
+	return {}
+
+
+static func get_ai_style_by_id(opponent_id: String) -> Dictionary:
+	if opponent_id.is_empty():
+		return {}
+	for st_id in OPPONENTS_BY_STATION.keys():
+		var profile: Dictionary = OPPONENTS_BY_STATION[st_id]
+		if str(profile.get("id", "")) == opponent_id:
+			var style_var: Variant = profile.get("ai_style", {})
+			if style_var is Dictionary:
+				return (style_var as Dictionary).duplicate(true)
+			return {}
+	return {}
 
 
 static func get_voice_lines_for_event(opponent_id: String, event_name: String) -> Array[Dictionary]:
