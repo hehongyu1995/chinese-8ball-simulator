@@ -15,6 +15,14 @@ const COL_OBSTACLE := Color(1.0, 0.26, 0.28, 0.96)
 const COL_POCKET := Color(0.22, 0.98, 0.62, 0.96)
 const COL_ZONE := Color(0.26, 0.92, 0.96, 0.96)
 
+# Scheme B Neon Dual-Track Tactical Replay Overlay Colors
+const COL_TACTICAL_ACTUAL := Color(0.109804, 0.909804, 1.0, 0.94)   # Cyber Cyan #1CE8FF
+const COL_TACTICAL_IDEAL := Color(0.85098, 1.0, 0.247059, 0.96)     # Neon Lime  #D9FF3F
+const TACTICAL_ACTUAL_WIDTH := 0.0115
+const TACTICAL_IDEAL_WIDTH := 0.0125
+const TACTICAL_RING_OUTER_MULT := 1.15
+const TACTICAL_RING_INNER_MULT := 0.48
+
 var _ball_radius: float = 0.028575
 var _pockets_by_id: Dictionary = {}
 var _zone_shader: Shader = null
@@ -26,6 +34,15 @@ var _rings_mesh: ImmediateMesh = null
 var _rings_inst: MeshInstance3D = null
 var _arrows_mesh: ImmediateMesh = null
 var _arrows_inst: MeshInstance3D = null
+
+# Scheme B tactical comparison layers (zero shadow, zero GPUParticles3D).
+var _tactical_actual_mesh: ImmediateMesh = null
+var _tactical_actual_inst: MeshInstance3D = null
+var _tactical_ideal_mesh: ImmediateMesh = null
+var _tactical_ideal_inst: MeshInstance3D = null
+var _tactical_ring_mesh: ImmediateMesh = null
+var _tactical_ring_inst: MeshInstance3D = null
+var _tactical_visible: bool = false
 
 var _briefing_active: bool = false
 var _zone_visible: bool = false
@@ -58,6 +75,13 @@ func setup(ball_radius: float, pockets: Array, cam: Camera3D) -> void:
 	for child in get_children():
 		child.queue_free()
 	_callouts.clear()
+	_tactical_actual_mesh = null
+	_tactical_actual_inst = null
+	_tactical_ideal_mesh = null
+	_tactical_ideal_inst = null
+	_tactical_ring_mesh = null
+	_tactical_ring_inst = null
+	_tactical_visible = false
 
 	_zone_shader = load("res://shaders/target_zone.gdshader")
 	_ribbon_shader = load("res://shaders/aim_ribbon.gdshader")
@@ -125,6 +149,8 @@ func setup(ball_radius: float, pockets: Array, cam: Camera3D) -> void:
 	_callout_root.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_callout_layer.add_child(_callout_root)
 
+	_ensure_tactical_nodes()
+
 
 func configure_stage(markers: Dictionary, briefing_active: bool) -> void:
 	_active_markers = markers.duplicate(true)
@@ -150,6 +176,14 @@ func set_briefing_active(active: bool) -> void:
 		_rebuild_callouts()
 
 
+func _exit_tree() -> void:
+	clear_tactical_comparison()
+
+
+func clear() -> void:
+	clear_all()
+
+
 func clear_all() -> void:
 	_briefing_active = false
 	_zone_visible = false
@@ -163,6 +197,159 @@ func clear_all() -> void:
 	_clear_callouts()
 	if _callout_layer != null:
 		_callout_layer.visible = false
+	clear_tactical_comparison()
+
+
+func show_tactical_comparison(
+	actual_pts: PackedVector3Array,
+	ideal_pts: PackedVector3Array,
+	target_pos: Vector3
+) -> void:
+	_ensure_tactical_nodes()
+	clear_tactical_comparison()
+
+	var clean_actual := _sanitize_packed_points(actual_pts)
+	var clean_ideal := _sanitize_packed_points(ideal_pts)
+	if clean_actual.size() < 2 and clean_ideal.size() < 2:
+		return
+
+	var y_tactical := _ball_radius * 0.25
+
+	if clean_actual.size() >= 2 and _tactical_actual_mesh != null and _tactical_actual_inst != null:
+		_tactical_actual_mesh.surface_begin(Mesh.PRIMITIVE_TRIANGLES)
+		_append_polyline_ribbon(_tactical_actual_mesh, clean_actual, y_tactical, TACTICAL_ACTUAL_WIDTH, COL_TACTICAL_ACTUAL)
+		_tactical_actual_mesh.surface_end()
+		_tactical_actual_inst.visible = true
+
+	if clean_ideal.size() >= 2 and _tactical_ideal_mesh != null and _tactical_ideal_inst != null:
+		_tactical_ideal_mesh.surface_begin(Mesh.PRIMITIVE_TRIANGLES)
+		_append_polyline_ribbon(_tactical_ideal_mesh, clean_ideal, y_tactical, TACTICAL_IDEAL_WIDTH, COL_TACTICAL_IDEAL)
+		_tactical_ideal_mesh.surface_end()
+		_tactical_ideal_inst.visible = true
+
+	if is_finite(target_pos.x) and is_finite(target_pos.z) and _tactical_ring_mesh != null and _tactical_ring_inst != null:
+		_tactical_ring_mesh.surface_begin(Mesh.PRIMITIVE_TRIANGLES)
+		_append_ring(
+			_tactical_ring_mesh,
+			target_pos.x,
+			target_pos.z,
+			_ball_radius * TACTICAL_RING_OUTER_MULT,
+			0.0085,
+			COL_TACTICAL_IDEAL,
+			y_tactical,
+			44
+		)
+		_append_ring(
+			_tactical_ring_mesh,
+			target_pos.x,
+			target_pos.z,
+			_ball_radius * TACTICAL_RING_INNER_MULT,
+			0.0052,
+			Color(COL_TACTICAL_IDEAL.r, COL_TACTICAL_IDEAL.g, COL_TACTICAL_IDEAL.b, 0.86),
+			y_tactical,
+			32
+		)
+		_tactical_ring_mesh.surface_end()
+		_tactical_ring_inst.visible = true
+
+	_tactical_visible = true
+
+
+func clear_tactical_comparison() -> void:
+	_tactical_visible = false
+	if _tactical_actual_mesh != null:
+		_tactical_actual_mesh.clear_surfaces()
+	if _tactical_actual_inst != null:
+		_tactical_actual_inst.visible = false
+	if _tactical_ideal_mesh != null:
+		_tactical_ideal_mesh.clear_surfaces()
+	if _tactical_ideal_inst != null:
+		_tactical_ideal_inst.visible = false
+	if _tactical_ring_mesh != null:
+		_tactical_ring_mesh.clear_surfaces()
+	if _tactical_ring_inst != null:
+		_tactical_ring_inst.visible = false
+
+
+func is_tactical_comparison_visible() -> bool:
+	return _tactical_visible
+
+
+func _ensure_tactical_nodes() -> void:
+	if _ribbon_shader == null:
+		_ribbon_shader = load("res://shaders/aim_ribbon.gdshader")
+
+	if _tactical_actual_inst == null or not is_instance_valid(_tactical_actual_inst):
+		var actual_mat := ShaderMaterial.new()
+		actual_mat.shader = _ribbon_shader
+		actual_mat.render_priority = 12
+		actual_mat.set_shader_parameter("dash_period", 0.0)
+		actual_mat.set_shader_parameter("core_sharpness", 2.3)
+		actual_mat.set_shader_parameter("edge_shadow", 0.42)
+		actual_mat.set_shader_parameter("pulse_speed", 0.0)
+		actual_mat.set_shader_parameter("core_boost", 0.32)
+		actual_mat.set_shader_parameter("shape_mode", 0)
+		_tactical_actual_mesh = ImmediateMesh.new()
+		_tactical_actual_inst = MeshInstance3D.new()
+		_tactical_actual_inst.name = "TacticalActualTrack"
+		_tactical_actual_inst.mesh = _tactical_actual_mesh
+		_tactical_actual_inst.material_override = actual_mat
+		_tactical_actual_inst.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		_tactical_actual_inst.visible = false
+		add_child(_tactical_actual_inst)
+
+	if _tactical_ideal_inst == null or not is_instance_valid(_tactical_ideal_inst):
+		var ideal_mat := ShaderMaterial.new()
+		ideal_mat.shader = _ribbon_shader
+		ideal_mat.render_priority = 13
+		ideal_mat.set_shader_parameter("dash_period", 0.064)
+		ideal_mat.set_shader_parameter("dash_duty", 0.54)
+		ideal_mat.set_shader_parameter("core_sharpness", 2.1)
+		ideal_mat.set_shader_parameter("edge_shadow", 0.40)
+		ideal_mat.set_shader_parameter("pulse_speed", 1.8)
+		ideal_mat.set_shader_parameter("core_boost", 0.34)
+		ideal_mat.set_shader_parameter("shape_mode", 0)
+		_tactical_ideal_mesh = ImmediateMesh.new()
+		_tactical_ideal_inst = MeshInstance3D.new()
+		_tactical_ideal_inst.name = "TacticalIdealTrack"
+		_tactical_ideal_inst.mesh = _tactical_ideal_mesh
+		_tactical_ideal_inst.material_override = ideal_mat
+		_tactical_ideal_inst.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		_tactical_ideal_inst.visible = false
+		add_child(_tactical_ideal_inst)
+
+	if _tactical_ring_inst == null or not is_instance_valid(_tactical_ring_inst):
+		var ring_mat := ShaderMaterial.new()
+		ring_mat.shader = _ribbon_shader
+		ring_mat.render_priority = 14
+		ring_mat.set_shader_parameter("dash_period", 0.0)
+		ring_mat.set_shader_parameter("core_sharpness", 2.2)
+		ring_mat.set_shader_parameter("edge_shadow", 0.38)
+		ring_mat.set_shader_parameter("pulse_speed", 2.6)
+		ring_mat.set_shader_parameter("core_boost", 0.34)
+		ring_mat.set_shader_parameter("shape_mode", 0)
+		_tactical_ring_mesh = ImmediateMesh.new()
+		_tactical_ring_inst = MeshInstance3D.new()
+		_tactical_ring_inst.name = "TacticalTargetMarker"
+		_tactical_ring_inst.mesh = _tactical_ring_mesh
+		_tactical_ring_inst.material_override = ring_mat
+		_tactical_ring_inst.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		_tactical_ring_inst.visible = false
+		add_child(_tactical_ring_inst)
+
+
+func _sanitize_packed_points(raw: PackedVector3Array) -> Array[Vector3]:
+	var clean: Array[Vector3] = []
+	for p in raw:
+		if not (is_finite(p.x) and is_finite(p.z)):
+			continue
+		if clean.is_empty():
+			clean.append(p)
+		else:
+			var prev := clean[clean.size() - 1]
+			if Vector2(p.x - prev.x, p.z - prev.z).length() >= 1e-4:
+				clean.append(p)
+	return clean
 
 
 func is_briefing_active() -> bool:
