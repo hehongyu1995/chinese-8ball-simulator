@@ -68,6 +68,10 @@ var _last_cushion_ms: int = -10000
 var _last_cushion_impulse: float = 0.0
 var _last_jaw_ms: int = -10000
 var _last_ui_tap_ms: int = -10000
+var _last_ui_confirm_ms: int = -10000
+var _last_ui_tab_ms: int = -10000
+var _last_ui_back_ms: int = -10000
+var _last_rush_tick_ms: int = -10000
 var _last_impact_ms: int = -10000
 var _roll_accum_s: float = 0.0
 
@@ -258,6 +262,10 @@ func reset_telemetry() -> void:
 	_last_cushion_impulse = 0.0
 	_last_jaw_ms = -10000
 	_last_ui_tap_ms = -10000
+	_last_ui_confirm_ms = -10000
+	_last_ui_tab_ms = -10000
+	_last_ui_back_ms = -10000
+	_last_rush_tick_ms = -10000
 	_last_impact_ms = -10000
 	_roll_accum_s = 0.0
 
@@ -850,4 +858,116 @@ func play_turn_notify(is_ball_in_hand: bool = false) -> void:
 		],
 		18,
 		second_scale
+	)
+
+
+# ---------------------------------------------------------------------------
+# Street-Tech Refined UI & Combo Haptics Primitives
+# ---------------------------------------------------------------------------
+
+func pulse_ui_confirm() -> bool:
+	## Crisp, snappy medium-short haptic pulse for primary CTA confirmation.
+	if _strength == "off":
+		return false
+	var now := _now_ms()
+	if now - _last_ui_confirm_ms < 35:
+		throttled_drop_count += 1
+		return false
+	_last_ui_confirm_ms = now
+	return _emit_composition(
+		"ui_confirm",
+		[
+			{"prim": _prim_click, "scale": 0.56, "delay_ms": 0},
+			{"prim": _prim_tick, "scale": 0.28, "delay_ms": 22},
+		],
+		14,
+		0.56
+	)
+
+
+func pulse_ui_tab() -> bool:
+	## Ultra-light detent tick for switching tabs or filter pills.
+	if _strength == "off":
+		return false
+	var now := _now_ms()
+	if now - _last_ui_tab_ms < 20:
+		throttled_drop_count += 1
+		return false
+	_last_ui_tab_ms = now
+	return _emit_composition(
+		"ui_tab",
+		[{"prim": _prim_low_tick, "scale": 0.24, "delay_ms": 0}],
+		6,
+		0.24
+	)
+
+
+func pulse_ui_back() -> bool:
+	## Soft gentle touch for closing modals or stepping back.
+	if _strength == "off":
+		return false
+	var now := _now_ms()
+	if now - _last_ui_back_ms < 25:
+		throttled_drop_count += 1
+		return false
+	_last_ui_back_ms = now
+	return _emit_composition(
+		"ui_back",
+		[{"prim": _prim_low_tick, "scale": 0.18, "delay_ms": 0}],
+		6,
+		0.18
+	)
+
+
+func pulse_pocket_skill(is_eight_ball: bool = false) -> bool:
+	## Compound double-pulse for skill pockets and clutch 8-ball finishes.
+	if _strength == "off":
+		return false
+	_last_impact_ms = _now_ms()
+	if is_eight_ball:
+		return _emit_composition(
+			"pocket_eight_ball",
+			[
+				{"prim": _prim_quick_rise, "scale": 0.84, "delay_ms": 0},
+				{"prim": _prim_click, "scale": 0.98, "delay_ms": 26},
+				{"prim": _prim_thud, "scale": 0.92, "delay_ms": 42},
+			],
+			28,
+			0.98
+		)
+	return _emit_composition(
+		"pocket_skill",
+		[
+			{"prim": _prim_quick_rise, "scale": 0.62, "delay_ms": 0},
+			{"prim": _prim_click, "scale": 0.84, "delay_ms": 30},
+		],
+		22,
+		0.84
+	)
+
+
+func pulse_rush_countdown(urgent: bool = false) -> bool:
+	## Stopwatch tick pulse for speed-clear countdown (gentle normal tick / insistent urgent double-tap).
+	if _strength == "off":
+		return false
+	var now := _now_ms()
+	if now - _last_rush_tick_ms < 80:
+		throttled_drop_count += 1
+		return false
+	_last_rush_tick_ms = now
+	if urgent:
+		return _emit_composition(
+			"rush_countdown_urgent",
+			[
+				{"prim": _prim_click, "scale": 0.68, "delay_ms": 0},
+				{"prim": _prim_tick, "scale": 0.50, "delay_ms": 40},
+			],
+			16,
+			0.68
+		)
+	return _emit_composition(
+		"rush_countdown",
+		[{"prim": _prim_tick, "scale": 0.34, "delay_ms": 0}],
+		8,
+		0.34
 	)
