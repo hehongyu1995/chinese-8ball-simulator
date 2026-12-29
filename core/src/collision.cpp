@@ -12,11 +12,16 @@ double resolve_ball_ball_collision(BallState& a,
                                    const TableSpec& spec,
                                    const PhysicsConfig& cfg) noexcept {
     const Vec2 dp = b.pos.xz() - a.pos.xz();
-    const double dist = dp.length();
-    if (dist <= 1e-12) return 0.0;
+    const double dist_sq = dp.length_sq();
+    if (dist_sq <= 1e-24) return 0.0;
 
+    // Early separation reject before sqrt: dot(va - vb, dp) <= 0 iff v_n <= 0.
+    const Vec3 dv_ab = a.vel - b.vel;
+    if (dv_ab.x * dp.x + dv_ab.z * dp.y <= 0.0) return 0.0;
+
+    const double dist = std::sqrt(dist_sq);
     const Vec3 n{dp.x / dist, 0.0, dp.y / dist};
-    const double v_n = dot(a.vel - b.vel, n);
+    const double v_n = dot(dv_ab, n);
     if (v_n <= 0.0) return 0.0;
 
     const double r = spec.ball_radius;
@@ -30,10 +35,11 @@ double resolve_ball_ball_collision(BallState& a,
     const Vec3 r_b = -n * r;
     const Vec3 v_rel = (a.vel + cross(a.omega, r_a)) - (b.vel + cross(b.omega, r_b));
     const Vec3 v_t = v_rel - n * dot(v_rel, n);
-    const double vt_mag = v_t.length();
+    const double vt_sq = v_t.length_sq();
 
     Vec3 j_t_vec{};
-    if (vt_mag > 1e-12) {
+    if (vt_sq > 1e-24) {
+        const double vt_mag = std::sqrt(vt_sq);
         const double j_t = std::min((m / 7.0) * vt_mag, cfg.mu_bb * j_n);
         j_t_vec = v_t * (j_t / vt_mag);
     }
@@ -57,6 +63,9 @@ double resolve_ball_cushion_collision(BallState& ball,
                                       const Vec2& inward_normal_xz,
                                       const TableSpec& spec,
                                       const PhysicsConfig& cfg) noexcept {
+    // Fast separation reject before normalizing inward_normal_xz.
+    if (ball.vel.x * inward_normal_xz.x + ball.vel.z * inward_normal_xz.y >= 0.0) return 0.0;
+
     const Vec2 n2 = inward_normal_xz.normalized();
     if (n2.length_sq() <= 0.5) return 0.0;
 
