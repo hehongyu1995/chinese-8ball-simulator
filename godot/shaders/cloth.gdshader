@@ -15,6 +15,11 @@ uniform float cloth_normal_depth : hint_range(0.0, 1.0) = 0.30;
 uniform sampler2D cloth_pattern_tex : source_color, filter_linear_mipmap_anisotropic, repeat_disable;
 uniform float cloth_pattern_strength : hint_range(0.0, 1.0) = 0.0;
 
+// Directional worsted/nap anisotropic sheen (head -> foot along +X) and soft arena edge vignette.
+uniform vec2 nap_direction = vec2(1.0, 0.0);
+uniform float nap_strength : hint_range(0.0, 1.0) = 0.50;
+uniform float edge_vignette_strength : hint_range(0.0, 1.0) = 0.54;
+
 uniform vec4 ball_ao_positions[16];
 uniform int ball_ao_count = 16;
 uniform float ball_ao_radius = 0.028575;
@@ -68,11 +73,16 @@ void fragment() {
 		cloth = mix(cloth, patterned_cloth, cloth_pattern_strength);
 	}
 
-	// Soft ambient darkening near straight cushions & pocket mouths.
+	// Soft ambient darkening near straight cushions & pocket mouths + natural arena perimeter vignette
+	// so the central tournament playing field glows naturally while preserving true cloth hue.
 	float dx = max(0.0, half_length - abs(xz.x));
 	float dz = max(0.0, half_width - abs(xz.y));
-	float rail_ao = smoothstep(0.0, 0.090, min(dx, dz));
-	cloth *= mix(0.68, 1.0, rail_ao);
+	float rail_ao = smoothstep(0.0, 0.092, min(dx, dz));
+	vec2 norm_pos = vec2(xz.x / max(half_length, 0.001), xz.y / max(half_width, 0.001));
+	float arena_r = length(norm_pos * vec2(0.88, 0.96));
+	float edge_vig = smoothstep(0.56, 1.18, arena_r);
+	float arena_focus = mix(1.0 + 0.042 * center_glow * edge_vignette_strength, 1.0 - 0.145 * edge_vignette_strength, edge_vig);
+	cloth *= mix(0.66, 1.0, rail_ao) * arena_focus;
 
 	// Authentic subtle break-lane, head-spot & foot-spot chalk dust patina (2-4%).
 	float chalk_tex = clamp(broad_var * 0.65 + fine_weave * 0.35, 0.0, 1.0);
@@ -125,17 +135,37 @@ void fragment() {
 	}
 	cloth *= (1.0 - clamp(ao_accum, 0.0, 0.70));
 
-	// Warm wool Fresnel velvety sheen on low-angle shots.
-	float ndv = clamp(dot(NORMAL, VIEW), 0.0, 1.0);
+	// Directional worsted/nap anisotropic velvet sheen + warm wool Fresnel fuzz on low-angle shots.
+	float ndv = clamp(dot(normalize(NORMAL), normalize(VIEW)), 0.0, 1.0);
 	float om = 1.0 - ndv;
-	float fuzz = om * om * om * 0.16;
-	cloth += cloth_sheen * fuzz * (1.0 - clamp(ao_accum * 0.75, 0.0, 0.65));
+	float grazing = om * om;
+	float fuzz = om * om * om * 0.15;
+
+	vec3 view_world = normalize((INV_VIEW_MATRIX * vec4(VIEW, 0.0)).xyz);
+	float vxz_len = length(view_world.xz);
+	vec2 view_horiz = (vxz_len > 0.0001) ? (view_world.xz / vxz_len) : vec2(0.0, 1.0);
+	float nap_len = length(nap_direction);
+	vec2 nap_n = (nap_len > 0.0001) ? (nap_direction / nap_len) : vec2(1.0, 0.0);
+	// +1 when viewing WITH the nap (baulk -> foot, silkier sheen), -1 viewing AGAINST the nap (deeper velvet).
+	float nap_align = dot(-view_horiz, nap_n);
+	float micro_vis = 1.0 - smoothstep(0.0028, 0.014, aa_r);
+	float aniso_wave = (fine_weave - 0.5) * 0.026 * micro_vis * (0.45 + 0.55 * grazing);
+	float nap_tone = 1.0 + nap_align * 0.052 * nap_strength * (0.35 + 0.65 * grazing) + aniso_wave * nap_strength;
+	float aniso_sheen = (0.045 + 0.065 * clamp(nap_align * 0.5 + 0.5, 0.0, 1.0)) * nap_strength * grazing * (0.55 + 0.45 * center_glow);
+	float ao_mask = 1.0 - clamp(ao_accum * 0.75, 0.0, 0.65);
+
+	cloth *= clamp(nap_tone, 0.90, 1.10);
+	cloth += cloth_sheen * (fuzz + aniso_sheen) * ao_mask * (1.0 - mark * 0.75);
 
 	ALBEDO = clamp(cloth, vec3(0.0), vec3(1.0));
 	NORMAL_MAP = cloth_n_sample;
 	NORMAL_MAP_DEPTH = cloth_normal_depth;
 	AO = 1.0 - clamp(ao_accum * 0.85, 0.0, 0.65);
-	ROUGHNESS = clamp(0.89 - 0.05 * center_glow + (fine_weave - 0.5) * 0.04, 0.80, 0.96);
-	SPECULAR = 0.12;
+	ROUGHNESS = clamp(
+		0.89 - 0.05 * center_glow - 0.032 * nap_align * nap_strength * grazing + (fine_weave - 0.5) * 0.04,
+		0.78,
+		0.96
+	);
+	SPECULAR = clamp(0.12 + 0.055 * grazing * nap_strength * (0.5 + 0.5 * nap_align), 0.08, 0.22);
 	METALLIC = 0.0;
 }
