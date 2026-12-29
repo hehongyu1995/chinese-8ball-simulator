@@ -37,11 +37,19 @@ signal frame_ready_state_changed(completed_frame_index: int, local_ready: bool, 
 signal frame_next_received(payload: Dictionary)
 signal stale_packet_rejected(msg_type: String, reason: String)
 signal peer_disconnected(reason: String)
-signal rtt_updated(rtt_ms: int)
+signal rtt_updated(rtt_ms: int, quality: String)
+signal quick_chat_received(sender_name: String, preset_id: String, text: String, tone: String)
 signal error_occurred(message: String)
 
 const AIM_SYNC_MIN_INTERVAL_SEC := 0.066
 const REJECT_LINGER_SEC := 0.15
+const QUICK_CHAT_COOLDOWN_SEC := 1.8
+const RTT_PING_INTERVAL_SEC := 2.5
+const RTT_EMA_ALPHA := 0.35
+const MAX_PENDING_RTT_PINGS := 32
+const JITTER_PROBE_TRIGGER_RATIO := 0.65
+const JITTER_GRACE_WINDOW_SEC := 4.5
+const JITTER_PROBE_RETRY_SEC := 1.0
 
 var state: int = State.IDLE
 var role: int = Role.NONE
@@ -65,7 +73,8 @@ var last_shot_equipment: Dictionary = {
 }
 var physics_revision: String = LanProtocol.PHYSICS_REVISION
 var rules_schema_version: int = LanProtocol.RULES_SCHEMA_VERSION
-var required_capabilities: Array[String] = ["aim_mode_str_v2", "equipment_v1", "race_to_v1"]
+var required_capabilities: Array[String] = LanProtocol.REQUIRED_CAPABILITIES.duplicate()
+var peer_capabilities: Array[String] = []
 var profile_hash: String = ""
 var peer_rules_confirmed: bool = false
 var peer_confirmed_hash: String = ""
@@ -86,6 +95,9 @@ var peer_rematch_ready: bool = false
 var heartbeat_interval_sec: float = 1.5
 var heartbeat_timeout_sec: float = 8.0
 var connect_timeout_sec: float = 6.0
+var rtt_ping_interval_sec: float = RTT_PING_INTERVAL_SEC
+var quick_chat_cooldown_sec: float = QUICK_CHAT_COOLDOWN_SEC
+var jitter_grace_window_sec: float = JITTER_GRACE_WINDOW_SEC
 
 var _server: TCPServer = null
 var _peer: StreamPeerTCP = null
@@ -103,7 +115,18 @@ var _clock_sec: float = 0.0
 var _connect_elapsed: float = 0.0
 var _last_rx_sec: float = 0.0
 var _last_ping_sent_sec: float = 0.0
+var _last_rtt_ping_sent_sec: float = 0.0
 var _last_aim_sent_sec: float = -10.0
+var _last_quick_chat_sent_sec: float = -100.0
+var _rtt_ema_ms: float = -1.0
+var _rtt_sample_count: int = 0
+var _rtt_ping_seq: int = 0
+var _pending_rtt_pings: Dictionary = {}
+var _jitter_probe_active: bool = false
+var _jitter_probe_started_sec: float = 0.0
+var _last_jitter_probe_sent_sec: float = -100.0
+var _jitter_probe_count: int = 0
+var _jitter_recoveries: int = 0
 
 
 func _init() -> void:
@@ -153,6 +176,43 @@ func get_peer_display_badge(fallback_name: String = "对手") -> String:
 
 func set_discovery_extra_targets(targets: Array[String]) -> void:
 	_discovery_extra_targets = targets.duplicate()
+
+
+func get_rtt_ms() -> int:
+	return maxi(0, rtt_ms)
+
+
+func get_connection_quality() -> String:
+	return LanProtocol.classify_connection_quality(get_rtt_ms())
+
+
+func get_rtt_sample_count() -> int:
+	return _rtt_sample_count
+
+
+func get_quick_chat_cooldown_remaining() -> float:
+	var elapsed := _clock_sec - _last_quick_chat_sent_sec
+	return maxf(0.0, quick_chat_cooldown_sec - elapsed)
+
+
+func peer_supports_capability(cap: String) -> bool:
+	return peer_capabilities.has(cap)
+
+
+func peer_supports_quick_chat() -> bool:
+	return peer_supports_capability(LanProtocol.CAP_QUICK_CHAT_V1)
+
+
+func peer_supports_rtt_ping() -> bool:
+	return peer_supports_capability(LanProtocol.CAP_PING_RTT_V1)
+
+
+func is_jitter_probing() -> bool:
+	return _jitter_probe_active
+
+
+func get_jitter_recoveries() -> int:
+	return _jitter_recoveries
 
 
 # ---------------------------------------------------------------------------
@@ -223,7 +283,8 @@ func host_room(
 	}
 	physics_revision = LanProtocol.PHYSICS_REVISION
 	rules_schema_version = LanProtocol.RULES_SCHEMA_VERSION
-	required_capabilities = LanProtocol.SUPPORTED_CAPABILITIES.duplicate()
+	required_capabilities = LanProtocol.REQUIRED_CAPABILITIES.duplicate()
+	peer_capabilities = []
 	_recompute_profile_hash()
 	peer_rules_confirmed = false
 	peer_confirmed_hash = ""
@@ -257,7 +318,8 @@ func host_room(
 	host_ip = LanProtocol.get_primary_lan_ip()
 	peer_name = ""
 	remote_player_title = ""
-	rtt_ms = 0
+	peer_capabilities = []
+	_reset_rtt_and_social_state()
 	local_rematch_ready = false
 	peer_rematch_ready = false
 	peer_rules_confirmed = false
@@ -312,7 +374,8 @@ func join_room(ip: String, port: int, p_guest_name: String) -> bool:
 	remote_player_title = ""
 	room_name = ""
 	room_id = ""
-	rtt_ms = 0
+	peer_capabilities = []
+	_reset_rtt_and_social_state()
 	local_rematch_ready = false
 	peer_rematch_ready = false
 	peer_rules_confirmed = false
@@ -324,6 +387,7 @@ func join_room(ip: String, port: int, p_guest_name: String) -> bool:
 	_connect_elapsed = 0.0
 	_last_rx_sec = _clock_sec
 	_last_ping_sent_sec = _clock_sec
+	_last_rtt_ping_sent_sec = _clock_sec
 
 	_set_state(State.CONNECTING)
 	return true
@@ -359,14 +423,15 @@ func leave_room(send_bye: bool = true) -> void:
 	}
 	physics_revision = LanProtocol.PHYSICS_REVISION
 	rules_schema_version = LanProtocol.RULES_SCHEMA_VERSION
-	required_capabilities = LanProtocol.SUPPORTED_CAPABILITIES.duplicate()
+	required_capabilities = LanProtocol.REQUIRED_CAPABILITIES.duplicate()
+	peer_capabilities = []
 	_recompute_profile_hash()
 	peer_rules_confirmed = false
 	peer_confirmed_hash = ""
 	_reset_match_runtime_identity(true)
 	host_ip = ""
 	host_port = 0
-	rtt_ms = 0
+	_reset_rtt_and_social_state()
 	local_rematch_ready = false
 	peer_rematch_ready = false
 	_peer_handshake_done = false
@@ -677,6 +742,39 @@ func reset_rematch_votes() -> void:
 		rematch_state_changed.emit(false, false)
 
 
+func send_quick_chat(preset_id: String) -> bool:
+	if not is_connected_to_peer():
+		return false
+	if not LanProtocol.is_valid_quick_chat_id(preset_id):
+		return false
+	if (_clock_sec - _last_quick_chat_sent_sec) < quick_chat_cooldown_sec:
+		return false
+	var payload := LanProtocol.make_quick_chat_payload(preset_id)
+	if payload.is_empty():
+		return false
+	if not _send_frame("quick_chat", payload):
+		return false
+	_last_quick_chat_sent_sec = _clock_sec
+	return true
+
+
+func send_rtt_ping() -> int:
+	if not is_connected_to_peer() or _peer == null:
+		return 0
+	_rtt_ping_seq += 1
+	var seq := _rtt_ping_seq
+	var now_ms := Time.get_ticks_msec()
+	var payload := LanProtocol.make_rtt_ping_payload(seq, now_ms)
+	if payload.is_empty():
+		return 0
+	if not _send_frame("rtt_ping", payload):
+		return 0
+	_pending_rtt_pings[seq] = now_ms
+	_prune_pending_rtt_pings()
+	_last_rtt_ping_sent_sec = _clock_sec
+	return seq
+
+
 # ---------------------------------------------------------------------------
 # Polling Loop (works in SceneTree & headless tests)
 # ---------------------------------------------------------------------------
@@ -715,6 +813,7 @@ func _poll_host(dt: float) -> void:
 				_connect_elapsed = 0.0
 				_last_rx_sec = _clock_sec
 				_last_ping_sent_sec = _clock_sec
+				_last_rtt_ping_sent_sec = _clock_sec
 
 	if _peer == null:
 		return
@@ -787,13 +886,39 @@ func _poll_guest(dt: float) -> void:
 func _poll_heartbeat() -> void:
 	if not is_connected_to_peer() or _peer == null:
 		return
-	if (_clock_sec - _last_rx_sec) >= heartbeat_timeout_sec:
-		var reason := "对手连接超时" if is_host() else "房主连接超时"
-		_handle_unexpected_disconnect(reason)
+
+	var silence := _clock_sec - _last_rx_sec
+	if silence >= heartbeat_timeout_sec:
+		if not _jitter_probe_active:
+			_jitter_probe_active = true
+			_jitter_probe_started_sec = _clock_sec
+			_last_jitter_probe_sent_sec = _clock_sec
+			_jitter_probe_count = 1
+			_send_jitter_probe()
+			return
+		var grace_elapsed := _clock_sec - _jitter_probe_started_sec
+		if grace_elapsed >= jitter_grace_window_sec:
+			var reason := "对手连接超时" if is_host() else "房主连接超时"
+			_handle_unexpected_disconnect(reason)
+			return
+		if (_clock_sec - _last_jitter_probe_sent_sec) >= JITTER_PROBE_RETRY_SEC:
+			_last_jitter_probe_sent_sec = _clock_sec
+			_jitter_probe_count += 1
+			_send_jitter_probe()
 		return
+
+	# Proactive early probe if link has been unusually quiet (helps Wi-Fi power-save wake).
+	if silence >= heartbeat_timeout_sec * JITTER_PROBE_TRIGGER_RATIO:
+		if (_clock_sec - _last_jitter_probe_sent_sec) >= JITTER_PROBE_RETRY_SEC:
+			_last_jitter_probe_sent_sec = _clock_sec
+			_send_jitter_probe()
+
 	if (_clock_sec - _last_ping_sent_sec) >= heartbeat_interval_sec:
 		_last_ping_sent_sec = _clock_sec
 		_send_frame("ping", {"ts": Time.get_ticks_msec()})
+
+	if peer_supports_rtt_ping() and (_clock_sec - _last_rtt_ping_sent_sec) >= rtt_ping_interval_sec:
+		send_rtt_ping()
 
 
 func _pump_incoming_data() -> void:
@@ -813,6 +938,10 @@ func _pump_incoming_data() -> void:
 		return
 
 	_last_rx_sec = _clock_sec
+	if _jitter_probe_active:
+		_jitter_probe_active = false
+		_jitter_probe_count = 0
+		_jitter_recoveries += 1
 	_recv_buf.append_array(chunk)
 
 	if _recv_buf.size() > LanProtocol.MAX_FRAME_BYTES + 64:
@@ -896,13 +1025,16 @@ func _handle_frame(msg_type: String, p: Dictionary) -> void:
 			_peer_handshake_done = true
 			peer_name = LanProtocol.sanitize_nickname(str(p.get("name", "")), "对手", 12)
 			remote_player_title = LanProtocol.sanitize_player_title(p.get("player_title", ""))
+			peer_capabilities = guest_caps
 			local_rematch_ready = false
 			peer_rematch_ready = false
 			peer_rules_confirmed = false
 			peer_confirmed_hash = ""
+			_reset_rtt_and_social_state()
 			_recompute_profile_hash()
 			_last_rx_sec = _clock_sec
 			_last_ping_sent_sec = _clock_sec
+			_last_rtt_ping_sent_sec = _clock_sec
 			var host_rules := _build_canonical_rules()
 			_send_frame("hello_ack", {
 				"proto": LanProtocol.PROTOCOL_VERSION,
@@ -917,6 +1049,7 @@ func _handle_frame(msg_type: String, p: Dictionary) -> void:
 				"physics_revision": physics_revision,
 				"rules_schema_version": rules_schema_version,
 				"required_capabilities": host_rules["required_capabilities"],
+				"supported_capabilities": LanProtocol.normalize_capabilities(LanProtocol.SUPPORTED_CAPABILITIES),
 				"aim_assist_mode": aim_assist_mode,
 				"aim_assist_level": aim_assist_level,
 				"allow_top_down": allow_top_down,
@@ -949,6 +1082,11 @@ func _handle_frame(msg_type: String, p: Dictionary) -> void:
 				peer_disconnected.emit("规则不兼容")
 				return
 			_apply_validated_rules(rules_check["rules"], str(rules_check["profile_hash"]))
+			var host_caps_var: Variant = p.get("supported_capabilities", null)
+			if host_caps_var is Array:
+				peer_capabilities = LanProtocol.normalize_capabilities(host_caps_var as Array)
+			else:
+				peer_capabilities = required_capabilities.duplicate()
 			_peer_handshake_done = true
 			room_id = str(p.get("room_id", ""))
 			room_name = LanProtocol.sanitize_nickname(str(p.get("room_name", "")), "中式八球房", 24)
@@ -959,8 +1097,10 @@ func _handle_frame(msg_type: String, p: Dictionary) -> void:
 			peer_rematch_ready = false
 			peer_rules_confirmed = true
 			peer_confirmed_hash = profile_hash
+			_reset_rtt_and_social_state()
 			_last_rx_sec = _clock_sec
 			_last_ping_sent_sec = _clock_sec
+			_last_rtt_ping_sent_sec = _clock_sec
 			_send_frame("rules_ack", {
 				"profile_hash": profile_hash,
 				"physics_revision": physics_revision,
@@ -1211,6 +1351,35 @@ func _handle_frame(msg_type: String, p: Dictionary) -> void:
 				peer_rematch_ready = bool(p.get("ready", false))
 				rematch_state_changed.emit(local_rematch_ready, peer_rematch_ready)
 
+		"quick_chat":
+			if is_connected_to_peer():
+				var qc := LanProtocol.validate_quick_chat_payload(p)
+				if bool(qc.get("ok", false)):
+					var sender := peer_name if not peer_name.is_empty() else ("房主" if is_guest() else "对手")
+					quick_chat_received.emit(
+						sender,
+						str(qc["preset_id"]),
+						str(qc["text"]),
+						str(qc["tone"])
+					)
+
+		"rtt_ping":
+			if is_connected_to_peer():
+				var rp := LanProtocol.validate_rtt_ping_payload(p)
+				if bool(rp.get("ok", false)):
+					_send_frame("rtt_pong", LanProtocol.make_rtt_pong_payload(int(rp["seq"]), int(rp["client_ms"])))
+
+		"rtt_pong":
+			if is_connected_to_peer():
+				var rpo := LanProtocol.validate_rtt_pong_payload(p)
+				if bool(rpo.get("ok", false)):
+					var pong_seq := int(rpo["seq"])
+					if _pending_rtt_pings.has(pong_seq):
+						var sent_ms := int(_pending_rtt_pings[pong_seq])
+						_pending_rtt_pings.erase(pong_seq)
+						var sample_ms := maxi(0, Time.get_ticks_msec() - sent_ms)
+						_record_rtt_sample(sample_ms)
+
 		"ping":
 			if is_connected_to_peer():
 				_send_frame("pong", {"ts": int(p.get("ts", 0))})
@@ -1219,8 +1388,8 @@ func _handle_frame(msg_type: String, p: Dictionary) -> void:
 			if is_connected_to_peer():
 				var sent_ts := int(p.get("ts", 0))
 				if sent_ts > 0:
-					rtt_ms = maxi(0, Time.get_ticks_msec() - sent_ts)
-					rtt_updated.emit(rtt_ms)
+					var legacy_sample_ms := maxi(0, Time.get_ticks_msec() - sent_ts)
+					_record_rtt_sample(legacy_sample_ms)
 
 		"leave":
 			var reason := str(p.get("reason", "对方已离开房间"))
@@ -1297,6 +1466,8 @@ func _handle_unexpected_disconnect(reason: String) -> void:
 	_close_peer()
 	_close_server()
 	_stop_discovery()
+	peer_capabilities = []
+	_reset_rtt_and_social_state()
 	local_rematch_ready = false
 	peer_rematch_ready = false
 	peer_rules_confirmed = false
@@ -1314,6 +1485,8 @@ func _abort_corrupt_peer(reason: String) -> void:
 	_close_peer()
 	_close_server()
 	_stop_discovery()
+	peer_capabilities = []
+	_reset_rtt_and_social_state()
 	local_rematch_ready = false
 	peer_rematch_ready = false
 	peer_rules_confirmed = false
@@ -1322,6 +1495,87 @@ func _abort_corrupt_peer(reason: String) -> void:
 	_set_state(State.DISCONNECTED)
 	error_occurred.emit(reason)
 	peer_disconnected.emit(reason)
+
+
+func _reset_rtt_and_social_state() -> void:
+	rtt_ms = 0
+	_rtt_ema_ms = -1.0
+	_rtt_sample_count = 0
+	_rtt_ping_seq = 0
+	_pending_rtt_pings.clear()
+	_last_quick_chat_sent_sec = -100.0
+	_jitter_probe_active = false
+	_jitter_probe_started_sec = 0.0
+	_last_jitter_probe_sent_sec = -100.0
+	_jitter_probe_count = 0
+	_jitter_recoveries = 0
+
+
+func _send_jitter_probe() -> void:
+	if peer_supports_rtt_ping():
+		send_rtt_ping()
+	else:
+		_last_ping_sent_sec = _clock_sec
+		_send_frame("ping", {"ts": Time.get_ticks_msec()})
+
+
+func _prune_pending_rtt_pings() -> void:
+	if _pending_rtt_pings.size() <= MAX_PENDING_RTT_PINGS:
+		return
+	var keys := _pending_rtt_pings.keys()
+	keys.sort()
+	var remove_count := _pending_rtt_pings.size() - MAX_PENDING_RTT_PINGS
+	for i in range(remove_count):
+		_pending_rtt_pings.erase(keys[i])
+
+
+func _record_rtt_sample(sample_ms: int) -> void:
+	var clamped := maxi(0, sample_ms)
+	if _rtt_sample_count == 0 or _rtt_ema_ms < 0.0:
+		_rtt_ema_ms = float(clamped)
+	else:
+		_rtt_ema_ms = RTT_EMA_ALPHA * float(clamped) + (1.0 - RTT_EMA_ALPHA) * _rtt_ema_ms
+	_rtt_sample_count += 1
+	rtt_ms = maxi(0, int(round(_rtt_ema_ms)))
+	_emit_rtt_updated(rtt_ms, get_connection_quality())
+
+
+func _emit_rtt_updated(p_rtt_ms: int, p_quality: String) -> void:
+	var conns := get_signal_connection_list("rtt_updated")
+	var has_legacy_listener := false
+	for conn in conns:
+		var cb: Callable = conn.get("callable", Callable())
+		if cb.is_valid() and cb.get_argument_count() < 2:
+			has_legacy_listener = true
+			break
+	if not has_legacy_listener:
+		rtt_updated.emit(p_rtt_ms, p_quality)
+		return
+	# Support legacy 1-arg listeners (e.g. main.gd & smoke_test.gd) alongside new 2-arg listeners.
+	for conn in conns:
+		var cb: Callable = conn.get("callable", Callable())
+		if not cb.is_valid():
+			continue
+		var flags := int(conn.get("flags", 0))
+		if (flags & CONNECT_ONE_SHOT) != 0 and is_connected("rtt_updated", cb):
+			disconnect("rtt_updated", cb)
+		var argc := cb.get_argument_count()
+		var deferred := (flags & CONNECT_DEFERRED) != 0
+		if argc == 1:
+			if deferred:
+				cb.call_deferred(p_rtt_ms)
+			else:
+				cb.call(p_rtt_ms)
+		elif argc == 0:
+			if deferred:
+				cb.call_deferred()
+			else:
+				cb.call()
+		else:
+			if deferred:
+				cb.call_deferred(p_rtt_ms, p_quality)
+			else:
+				cb.call(p_rtt_ms, p_quality)
 
 
 func _reset_match_runtime_identity(clear_stale_counter: bool = false) -> void:
@@ -1384,6 +1638,7 @@ func _build_beacon_info() -> Dictionary:
 		"race_to": race_to,
 		"alternate_break": alternate_break,
 		"profile_hash": profile_hash,
+		"rtt_hint_ms": rtt_ms if _rtt_sample_count > 0 else -1,
 	}
 
 

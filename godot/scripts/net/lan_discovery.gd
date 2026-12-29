@@ -8,6 +8,9 @@ signal rooms_updated(rooms: Array)
 
 const ADVERTISE_INTERVAL_SEC := 0.85
 const ROOM_EXPIRE_SEC := 3.8
+const MAX_BEACON_BYTES := 8192
+const MAX_DISCOVERED_ROOMS := 64
+const MAX_RTT_HINT_MS := 9999
 
 var _adv_udp: PacketPeerUDP = null
 var _advertising: bool = false
@@ -30,6 +33,9 @@ func _process(delta: float) -> void:
 func _exit_tree() -> void:
 	stop_advertising()
 	stop_browsing()
+	_rooms.clear()
+	_adv_room_info.clear()
+	_adv_extra_targets.clear()
 	_release_android_multicast_lock()
 
 
@@ -99,10 +105,10 @@ func _send_beacon() -> void:
 		race_to = LanProtocol.DEFAULT_RACE_TO
 	var alt_break_var: Variant = _adv_room_info.get("alternate_break", true)
 	var alternate_break := bool(alt_break_var) if typeof(alt_break_var) == TYPE_BOOL else true
-	var phys_rev := str(_adv_room_info.get("physics_revision", LanProtocol.PHYSICS_REVISION))
-	var schema_ver := int(_adv_room_info.get("rules_schema_version", LanProtocol.RULES_SCHEMA_VERSION))
-	var raw_caps_var: Variant = _adv_room_info.get("required_capabilities", LanProtocol.SUPPORTED_CAPABILITIES)
-	var req_caps: Array = raw_caps_var if raw_caps_var is Array else LanProtocol.SUPPORTED_CAPABILITIES
+	var phys_rev := _safe_str(_adv_room_info.get("physics_revision", LanProtocol.PHYSICS_REVISION), LanProtocol.PHYSICS_REVISION)
+	var schema_ver := _safe_int(_adv_room_info.get("rules_schema_version", LanProtocol.RULES_SCHEMA_VERSION), LanProtocol.RULES_SCHEMA_VERSION)
+	var raw_caps_var: Variant = _adv_room_info.get("required_capabilities", LanProtocol.REQUIRED_CAPABILITIES)
+	var req_caps: Array = raw_caps_var if raw_caps_var is Array else LanProtocol.REQUIRED_CAPABILITIES
 	var canonical := LanProtocol.build_canonical_rules(
 		aim_mode,
 		allow_td,
@@ -114,23 +120,25 @@ func _send_beacon() -> void:
 		race_to,
 		alternate_break
 	)
-	var profile_hash := str(_adv_room_info.get("profile_hash", ""))
+	var profile_hash := _safe_str(_adv_room_info.get("profile_hash", ""), "")
 	if profile_hash.is_empty():
 		profile_hash = LanProtocol.compute_profile_hash(canonical)
+	var rtt_hint_ms := _sanitize_rtt_hint(_adv_room_info.get("rtt_hint_ms", _adv_room_info.get("rtt_hint", -1)))
 
 	var beacon := {
 		"magic": LanProtocol.DISCOVERY_MAGIC,
 		"proto": LanProtocol.PROTOCOL_VERSION,
 		"protocol_version": LanProtocol.PROTOCOL_VERSION,
-		"room_id": str(_adv_room_info.get("room_id", "")),
-		"room_name": str(_adv_room_info.get("room_name", "中式八球房")),
-		"host_name": str(_adv_room_info.get("host_name", "房主")),
-		"port": int(_adv_room_info.get("port", LanProtocol.DEFAULT_GAME_PORT)),
-		"state": str(_adv_room_info.get("state", "waiting")),
-		"players": int(_adv_room_info.get("players", 1)),
+		"room_id": _safe_str(_adv_room_info.get("room_id", ""), ""),
+		"room_name": _safe_str(_adv_room_info.get("room_name", "中式八球房"), "中式八球房"),
+		"host_name": _safe_str(_adv_room_info.get("host_name", "房主"), "房主"),
+		"port": _safe_int(_adv_room_info.get("port", LanProtocol.DEFAULT_GAME_PORT), LanProtocol.DEFAULT_GAME_PORT),
+		"state": _safe_str(_adv_room_info.get("state", "waiting"), "waiting"),
+		"players": clampi(_safe_int(_adv_room_info.get("players", 1), 1), 0, 2),
 		"physics_revision": canonical["physics_revision"],
 		"rules_schema_version": canonical["rules_schema_version"],
 		"required_capabilities": canonical["required_capabilities"],
+		"supported_capabilities": LanProtocol.normalize_capabilities(LanProtocol.SUPPORTED_CAPABILITIES),
 		"aim_assist_mode": canonical["aim_assist_mode"],
 		"aim_assist_level": LanProtocol.aim_mode_to_level(aim_mode),
 		"allow_top_down": canonical["allow_top_down"],
@@ -139,6 +147,8 @@ func _send_beacon() -> void:
 		"race_to": canonical["race_to"],
 		"alternate_break": canonical["alternate_break"],
 		"profile_hash": profile_hash,
+		"rtt_hint_ms": rtt_hint_ms,
+		"beacon_sent_ms": Time.get_ticks_msec(),
 	}
 	var bytes := JSON.stringify(beacon).to_utf8_buffer()
 
@@ -264,18 +274,20 @@ func poll(delta: float) -> void:
 			guard -= 1
 			var pkt := _browse_udp.get_packet()
 			var sender_ip := LanProtocol.normalize_ipv4(_browse_udp.get_packet_ip())
-			if _browse_udp.get_packet_error() != OK or pkt.is_empty():
+			if _browse_udp.get_packet_error() != OK or pkt.is_empty() or pkt.size() > MAX_BEACON_BYTES:
+				continue
+			if not _is_valid_json_utf8_object(pkt):
 				continue
 
-			var parsed: Variant = JSON.parse_string(pkt.get_string_from_utf8())
-			if not (parsed is Dictionary):
+			var parser := JSON.new()
+			if parser.parse(pkt.get_string_from_utf8()) != OK or not (parser.data is Dictionary):
 				continue
-			var d := parsed as Dictionary
-			if str(d.get("magic", "")) != LanProtocol.DISCOVERY_MAGIC:
+			var d := parser.data as Dictionary
+			if _safe_str(d.get("magic", ""), "") != LanProtocol.DISCOVERY_MAGIC:
 				continue
-			if int(d.get("proto", -1)) != LanProtocol.PROTOCOL_VERSION:
+			if _safe_int(d.get("proto", -1), -1) != LanProtocol.PROTOCOL_VERSION:
 				continue
-			if d.has("protocol_version") and int(d.get("protocol_version", -1)) != LanProtocol.PROTOCOL_VERSION:
+			if d.has("protocol_version") and _safe_int(d.get("protocol_version", -1), -1) != LanProtocol.PROTOCOL_VERSION:
 				continue
 			var rules_check := LanProtocol.validate_rules_snapshot(d)
 			if not bool(rules_check["ok"]):
@@ -284,17 +296,19 @@ func poll(delta: float) -> void:
 			var validated_hash := str(rules_check["profile_hash"])
 			var validated_mode := str(canonical_rules["aim_assist_mode"])
 
-			var game_port := int(d.get("port", 0))
+			var game_port := _safe_int(d.get("port", 0), 0)
 			if game_port < 1 or game_port > 65535:
 				continue
 
 			var ip := sender_ip
 			if not LanProtocol.is_valid_ipv4(ip):
-				ip = LanProtocol.normalize_ipv4(str(d.get("ip", "")))
+				ip = LanProtocol.normalize_ipv4(_safe_str(d.get("ip", ""), ""))
 			if not LanProtocol.is_valid_ipv4(ip):
 				continue
 
-			var rid := str(d.get("room_id", "")).strip_edges()
+			var rid := _safe_str(d.get("room_id", ""), "").strip_edges()
+			if rid.length() > 64:
+				rid = rid.substr(0, 64)
 			if rid.is_empty():
 				rid = "%s:%d" % [ip, game_port]
 
@@ -305,19 +319,28 @@ func poll(delta: float) -> void:
 				var prev_ip := str(existing.get("ip", ""))
 				if prev_ip != ip and LanProtocol.is_private_lan_ipv4(prev_ip) and not LanProtocol.is_private_lan_ipv4(ip):
 					ip = prev_ip
+			elif _rooms.size() >= MAX_DISCOVERED_ROOMS:
+				_evict_oldest_room()
+
+			var raw_state := _safe_str(d.get("state", "waiting"), "waiting")
+			if raw_state != "waiting" and raw_state != "ready" and raw_state != "playing":
+				raw_state = "waiting"
+			var rtt_hint_ms := _sanitize_rtt_hint(d.get("rtt_hint_ms", d.get("rtt_hint", -1)))
+			var supported_caps := _safe_capabilities(d.get("supported_capabilities", null))
 
 			var room_entry := {
 				"room_id": rid,
-				"room_name": LanProtocol.sanitize_nickname(str(d.get("room_name", "")), "中式八球房", 24),
-				"host_name": LanProtocol.sanitize_nickname(str(d.get("host_name", "")), "房主", 12),
+				"room_name": LanProtocol.sanitize_nickname(_safe_str(d.get("room_name", ""), ""), "中式八球房", 24),
+				"host_name": LanProtocol.sanitize_nickname(_safe_str(d.get("host_name", ""), ""), "房主", 12),
 				"ip": ip,
 				"port": game_port,
-				"state": str(d.get("state", "waiting")),
-				"players": clampi(int(d.get("players", 1)), 0, 2),
+				"state": raw_state,
+				"players": clampi(_safe_int(d.get("players", 1), 1), 0, 2),
 				"protocol_version": LanProtocol.PROTOCOL_VERSION,
 				"physics_revision": str(canonical_rules["physics_revision"]),
 				"rules_schema_version": int(canonical_rules["rules_schema_version"]),
 				"required_capabilities": canonical_rules["required_capabilities"],
+				"supported_capabilities": supported_caps,
 				"aim_assist_mode": validated_mode,
 				"aim_assist_level": LanProtocol.aim_mode_to_level(validated_mode),
 				"allow_top_down": bool(canonical_rules["allow_top_down"]),
@@ -326,6 +349,7 @@ func poll(delta: float) -> void:
 				"race_to": int(canonical_rules["race_to"]),
 				"alternate_break": bool(canonical_rules["alternate_break"]),
 				"profile_hash": validated_hash,
+				"rtt_hint_ms": rtt_hint_ms,
 				"last_seen_ms": now_ms,
 			}
 
@@ -370,4 +394,104 @@ static func _room_fields_changed(a: Dictionary, b: Dictionary) -> bool:
 		or bool(a.get("allow_custom_cue", true)) != bool(b.get("allow_custom_cue", true))
 		or int(a.get("race_to", LanProtocol.DEFAULT_RACE_TO)) != int(b.get("race_to", LanProtocol.DEFAULT_RACE_TO))
 		or bool(a.get("alternate_break", true)) != bool(b.get("alternate_break", true))
+		or int(a.get("rtt_hint_ms", -1)) != int(b.get("rtt_hint_ms", -1))
 	)
+
+
+func _evict_oldest_room() -> void:
+	var oldest_key := ""
+	var oldest_ms := 0x7FFFFFFFFFFFFFFF
+	for k_var in _rooms.keys():
+		var k := str(k_var)
+		var entry := _rooms[k] as Dictionary
+		var seen := int(entry.get("last_seen_ms", 0))
+		if seen < oldest_ms:
+			oldest_ms = seen
+			oldest_key = k
+	if not oldest_key.is_empty():
+		_rooms.erase(oldest_key)
+
+
+static func _safe_int(raw: Variant, fallback: int) -> int:
+	var t := typeof(raw)
+	if t == TYPE_INT:
+		return int(raw)
+	if t == TYPE_FLOAT:
+		var vf := float(raw)
+		if not is_finite(vf):
+			return fallback
+		var vi := int(vf)
+		if not is_equal_approx(vf, float(vi)):
+			return fallback
+		return vi
+	return fallback
+
+
+static func _safe_str(raw: Variant, fallback: String) -> String:
+	if raw is String:
+		return raw as String
+	return fallback
+
+
+static func _sanitize_rtt_hint(raw: Variant) -> int:
+	var v := _safe_int(raw, -1)
+	if v < 0:
+		return -1
+	return mini(v, MAX_RTT_HINT_MS)
+
+
+static func _safe_capabilities(raw: Variant) -> Array[String]:
+	if not (raw is Array):
+		return []
+	var capped: Array = []
+	for item in (raw as Array):
+		if item is String:
+			capped.append(item)
+			if capped.size() >= 16:
+				break
+	return LanProtocol.normalize_capabilities(capped)
+
+
+static func _is_valid_json_utf8_object(pkt: PackedByteArray) -> bool:
+	var n := pkt.size()
+	if n < 2:
+		return false
+	var first_non_ws := -1
+	var last_non_ws := -1
+	var i := 0
+	while i < n:
+		var b := pkt[i]
+		if b == 0x00:
+			return false
+		if first_non_ws == -1 and b != 0x20 and b != 0x09 and b != 0x0A and b != 0x0D:
+			first_non_ws = b
+		if b != 0x20 and b != 0x09 and b != 0x0A and b != 0x0D:
+			last_non_ws = b
+		if b < 0x80:
+			i += 1
+		elif (b & 0xE0) == 0xC0:
+			if i + 1 >= n or (pkt[i + 1] & 0xC0) != 0x80:
+				return false
+			# Reject overlong 2-byte UTF-8.
+			if b < 0xC2:
+				return false
+			i += 2
+		elif (b & 0xF0) == 0xE0:
+			if i + 2 >= n or (pkt[i + 1] & 0xC0) != 0x80 or (pkt[i + 2] & 0xC0) != 0x80:
+				return false
+			if b == 0xE0 and pkt[i + 1] < 0xA0:
+				return false
+			if b == 0xED and pkt[i + 1] >= 0xA0: # UTF-16 surrogates
+				return false
+			i += 3
+		elif (b & 0xF8) == 0xF0:
+			if i + 3 >= n or (pkt[i + 1] & 0xC0) != 0x80 or (pkt[i + 2] & 0xC0) != 0x80 or (pkt[i + 3] & 0xC0) != 0x80:
+				return false
+			if b == 0xF0 and pkt[i + 1] < 0x90:
+				return false
+			if b > 0xF4 or (b == 0xF4 and pkt[i + 1] >= 0x90):
+				return false
+			i += 4
+		else:
+			return false
+	return first_non_ws == 0x7B and last_non_ws == 0x7D
