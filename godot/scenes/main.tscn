@@ -1,4 +1,4 @@
-[gd_scene load_steps=29 format=3 uid="uid://c8b_main_scene"]
+[gd_scene load_steps=30 format=3 uid="uid://c8b_main_scene"]
 
 [ext_resource type="Script" path="res://scripts/presentation/main.gd" id="1_main"]
 [ext_resource type="Script" path="res://scripts/presentation/table_builder.gd" id="2_table"]
@@ -25,6 +25,7 @@
 [ext_resource type="Script" path="res://scripts/presentation/lan_lobby_modal.gd" id="23_lan_lobby"]
 [ext_resource type="Script" path="res://scripts/net/lan_discovery.gd" id="24_lan_discovery"]
 [ext_resource type="Script" path="res://scripts/net/lan_session.gd" id="25_lan_session"]
+[ext_resource type="Script" path="res://scripts/presentation/opponent_portrait_widget.gd" id="26_opp_portrait"]
 
 [sub_resource type="ProceduralSkyMaterial" id="SkyMat_room"]
 sky_top_color = Color(0.04, 0.06, 0.09, 1)
@@ -113,6 +114,10 @@ script = ExtResource("7_hud")
 [node name="MobileControls" type="CanvasLayer" parent="."]
 layer = 6
 script = ExtResource("15_mobile")
+
+[node name="OpponentPortraitWidget" type="CanvasLayer" parent="."]
+layer = 7
+script = ExtResource("26_opp_portrait")
 
 [node name="ShotCalloutHud" type="CanvasLayer" parent="."]
 layer = 8

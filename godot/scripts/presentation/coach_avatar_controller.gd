@@ -89,6 +89,7 @@ const MAX_HEAD_PITCH_UP := 0.22    # ~12.5 deg up toward camera
 const EYE_HEIGHT := 1.60
 
 var _enabled: bool = true
+var _mode_hidden: bool = false
 var _shadow_quality: int = 3
 var _is_mobile: bool = false
 
@@ -248,6 +249,23 @@ func set_avatar_enabled(enabled: bool) -> void:
 
 func is_avatar_enabled() -> bool:
 	return _enabled
+
+
+func set_mode_hidden(hidden: bool) -> void:
+	if _mode_hidden == hidden:
+		return
+	_mode_hidden = hidden
+	if _mode_hidden:
+		cancel_pve_action(true)
+	_apply_visibility_and_lighting()
+
+
+func is_mode_hidden() -> bool:
+	return _mode_hidden
+
+
+func is_effectively_enabled() -> bool:
+	return _enabled and (not _mode_hidden)
 
 
 func set_quality_profile(shadow_quality: int, is_mobile: bool) -> void:
@@ -454,7 +472,7 @@ func notify_voice_speaking(speaking: bool) -> void:
 	if _voice_speaking == speaking:
 		return
 	_voice_speaking = speaking
-	if not _enabled or _anim_player == null or _pve_action != PveAction.NONE:
+	if not is_effectively_enabled() or _anim_player == null or _pve_action != PveAction.NONE:
 		return
 	if _context_mode == "briefing" and not _reaction_active:
 		_play_anim(ANIM_TALK if speaking else ANIM_IDLE_LOUNGE, CROSSFADE_SEC)
@@ -507,7 +525,7 @@ func update_tracking(
 	_camera_world = camera_pos
 	_focus_world = focus_pos
 
-	if not _enabled or _avatar_pivot == null:
+	if not is_effectively_enabled() or _avatar_pivot == null:
 		return
 
 	# During active PVE AI shot choreography, keep near-camera veil tighter and skip VIP spot shuffling.
@@ -537,7 +555,7 @@ func update_tracking(
 
 
 func _process(delta: float) -> void:
-	if not _enabled or _avatar_pivot == null:
+	if not is_effectively_enabled() or _avatar_pivot == null:
 		return
 
 	var dt := clampf(delta, 0.0001, 0.1)
@@ -1216,7 +1234,8 @@ func _apply_shadow_policy() -> void:
 
 
 func _apply_visibility_and_lighting() -> void:
-	var show_now := _enabled and (not _camera_hidden)
+	var active_proc := is_effectively_enabled()
+	var show_now := active_proc and (not _camera_hidden)
 	if _avatar_pivot != null:
 		_avatar_pivot.visible = show_now
 	if _key_light != null:
@@ -1224,9 +1243,9 @@ func _apply_visibility_and_lighting() -> void:
 	if _rim_light != null:
 		_rim_light.visible = show_now
 	if _anim_player != null:
-		if _enabled:
+		if active_proc:
 			if not _anim_player.is_playing():
 				_play_anim(_current_anim if not _current_anim.is_empty() else ANIM_IDLE_LOUNGE, 0.0)
 		else:
 			_anim_player.pause()
-	set_process(_enabled)
+	set_process(active_proc)

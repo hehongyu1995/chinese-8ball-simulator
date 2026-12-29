@@ -1238,16 +1238,29 @@ func update_match_hud(snapshot: Dictionary, ai_status_text: String = "", extra_b
 	if _match_player_balls != null:
 		_match_player_balls.set_balls(p_rem, player_active)
 
+	var st_id_hud := str(snapshot.get("tour_station_id", "")).strip_edges()
+	var short_opp_name := "小妹"
+	var opp_title_name := ""
+	if not st_id_hud.is_empty():
+		var opp_meta := OpponentCatalog.get_opponent_for_station(st_id_hud)
+		if not opp_meta.is_empty():
+			opp_title_name = str(opp_meta.get("display_name", opp_meta.get("short_name", ""))).strip_edges()
+			var sn := str(opp_meta.get("short_name", "")).strip_edges()
+			if not sn.is_empty():
+				short_opp_name = sn
+		var st_meta := TourCatalog.get_station(st_id_hud)
+		var persona := str(st_meta.get("ai_persona_name", "")).strip_edges()
+		if opp_title_name.is_empty():
+			opp_title_name = persona
+		if short_opp_name == "小妹" and not persona.is_empty():
+			short_opp_name = persona
+	if opp_title_name.is_empty():
+		opp_title_name = str(snapshot.get("ai_persona_name", "")).strip_edges()
+	if opp_title_name.is_empty():
+		opp_title_name = "小妹"
+
 	if _match_ai_title_lbl != null:
-		var opp_name := str(snapshot.get("ai_persona_name", "")).strip_edges()
-		if opp_name.is_empty():
-			var st_id := str(snapshot.get("tour_station_id", "")).strip_edges()
-			if not st_id.is_empty():
-				var st_meta := TourCatalog.get_station(st_id)
-				opp_name = str(st_meta.get("ai_persona_name", "")).strip_edges()
-		if opp_name.is_empty():
-			opp_name = "小妹"
-		_match_ai_title_lbl.text = "%s · %s" % [opp_name, _short_group_label(a_grp)]
+		_match_ai_title_lbl.text = "%s · %s" % [opp_title_name, _short_group_label(a_grp)]
 		_match_ai_title_lbl.add_theme_color_override("font_color", Color(1.0, 0.84, 0.34) if ai_active else Color(0.76, 0.84, 0.90))
 	if _match_ai_style != null:
 		_match_ai_style.bg_color = Color(0.14, 0.10, 0.04, 0.92) if ai_active else Color(0.045, 0.068, 0.095, 0.72)
@@ -1295,7 +1308,7 @@ func update_match_hud(snapshot: Dictionary, ai_status_text: String = "", extra_b
 				status_txt = "你的回合"
 				status_col = Color(0.38, 0.96, 0.72)
 		else:
-			status_txt = ai_status_text if not ai_status_text.is_empty() else "小妹思考中…"
+			status_txt = ai_status_text if not ai_status_text.is_empty() else ("%s思考中…" % short_opp_name)
 			status_col = Color(1.0, 0.82, 0.32)
 		_match_status_lbl.text = status_txt
 		_match_status_lbl.add_theme_font_size_override("font_size", 12 if is_series else 14)

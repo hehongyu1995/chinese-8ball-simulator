@@ -6,6 +6,9 @@ extends Node
 ## anti-repetition contextual line selection, smooth fade-out interruptions, and
 ## headless-safe event routing tracking.
 
+signal opponent_line_started(opponent_id: String, clip_id: String, line_info: Dictionary)
+signal voice_playback_ended()
+
 const VOICE_BUS := "BilliardsVoice"
 const VOICE_DIR := "res://assets/audio/voice/"
 
@@ -148,6 +151,10 @@ var _voice_volume: float = 1.0
 var _voice_space: String = "hall"
 
 var _clips: Dictionary = {} # clip_id (no extension) -> AudioStream
+var _opponent_clips: Dictionary = {} # "<opponent_id>:<clip_id>" -> AudioStream
+var _opponent_expected_counts: Dictionary = {} # opponent_id -> int
+var _opponent_loaded_counts: Dictionary = {} # opponent_id -> int
+var _opponent_missing_samples: Dictionary = {} # opponent_id -> Array[String]
 var _missing_samples: Array[String] = []
 var _last_pool_clip: Dictionary = {} # pool_key -> clip_id
 
@@ -159,6 +166,8 @@ var _fade_start_db: float = 0.0
 var _pending_clip_id: String = ""
 var _voice_queue: Array[String] = []
 var _queue_gap_timer: float = 0.0
+var _was_speaking_frame: bool = false
+var _smoothed_peak_level: float = 0.0
 
 
 func _ready() -> void:
@@ -181,6 +190,7 @@ func _ready() -> void:
 
 func _process(delta: float) -> void:
 	if not _audio_available or _player == null:
+		_smoothed_peak_level = 0.0
 		return
 
 	if _fading_out:
@@ -196,13 +206,15 @@ func _process(delta: float) -> void:
 			_pending_clip_id = ""
 			if not next_id.is_empty() and _voice_enabled and _voice_volume > 0.001:
 				_start_player(next_id)
+		_update_peak_and_speaking_state(delta)
 		return
 
 	# Sequential FIFO voice queue: announcer shot callout finishes cleanly (+0.16s pause),
-	# then the next queued callout or coach celebration plays automatically without overlap!
+	# then the next queued callout or coach/opponent reaction plays automatically without overlap!
 	if not _voice_queue.is_empty() and not _player.playing and _pending_clip_id.is_empty():
 		if _queue_gap_timer > 0.0:
 			_queue_gap_timer = maxf(0.0, _queue_gap_timer - delta)
+			_update_peak_and_speaking_state(delta)
 			return
 		if _voice_enabled and _voice_volume > 0.001:
 			var next_q: String = _voice_queue.pop_front()
@@ -215,6 +227,55 @@ func _process(delta: float) -> void:
 			_queue_gap_timer = 0.0
 	elif _player.playing and not _voice_queue.is_empty():
 		_queue_gap_timer = QUEUE_GAP_SEC
+
+	_update_peak_and_speaking_state(delta)
+
+
+func _update_peak_and_speaking_state(delta: float) -> void:
+	if _player != null and _player.playing and not _fading_out:
+		var bus_idx := AudioServer.get_bus_index(VOICE_BUS)
+		if bus_idx >= 0:
+			var peak_db := AudioServer.get_bus_peak_volume_left_db(bus_idx, 0)
+			var norm := clampf((peak_db + 48.0) / 44.0, 0.0, 1.0)
+			var rate := 22.0 if norm > _smoothed_peak_level else 11.0
+			_smoothed_peak_level = lerpf(_smoothed_peak_level, norm, 1.0 - exp(-rate * delta))
+		else:
+			_smoothed_peak_level = move_toward(_smoothed_peak_level, 0.0, 12.0 * delta)
+	else:
+		_smoothed_peak_level = move_toward(_smoothed_peak_level, 0.0, 14.0 * delta)
+
+	var speaking_now := is_speaking()
+	if _was_speaking_frame and not speaking_now:
+		_smoothed_peak_level = 0.0
+		voice_playback_ended.emit()
+	_was_speaking_frame = speaking_now
+
+
+func get_voice_peak_level() -> float:
+	if not _audio_available or _player == null or not is_speaking():
+		return 0.0
+	return clampf(_smoothed_peak_level, 0.0, 1.0)
+
+
+func get_opponent_loaded_count(opponent_id: String) -> int:
+	return int(_opponent_loaded_counts.get(opponent_id, 0))
+
+
+func get_opponent_expected_count(opponent_id: String) -> int:
+	return int(_opponent_expected_counts.get(opponent_id, 0))
+
+
+func get_opponent_missing_samples(opponent_id: String) -> Array[String]:
+	var arr: Array[String] = []
+	var raw: Variant = _opponent_missing_samples.get(opponent_id, [])
+	if raw is Array:
+		for item in (raw as Array):
+			arr.append(str(item))
+	return arr
+
+
+func reload_opponent_clips() -> void:
+	_load_opponent_clips()
 
 
 func get_loaded_sample_count() -> int:
@@ -277,6 +338,10 @@ func stop_voice(fade_sec: float = 0.14) -> void:
 		_fading_out = false
 		_player.stop()
 		_player.volume_db = 0.0
+		_smoothed_peak_level = 0.0
+		if _was_speaking_frame:
+			_was_speaking_frame = false
+			voice_playback_ended.emit()
 		return
 	_fading_out = true
 	_fade_elapsed = 0.0
@@ -424,6 +489,70 @@ func play_pvp_result(local_won: bool) -> bool:
 	return _play_clip_id("pvp_win" if local_won else "pvp_lose")
 
 
+func play_opponent_event(
+	opponent_id: String,
+	event_name: String,
+	queue_mode: bool = false
+) -> Dictionary:
+	var lines := OpponentCatalog.get_voice_lines_for_event(opponent_id, event_name)
+	if lines.is_empty():
+		return {}
+
+	var pool_key := "opp:%s:%s" % [opponent_id, event_name]
+	var loaded_lines: Array[Dictionary] = []
+	for ln in lines:
+		var cid := str(ln.get("id", ""))
+		var key := "%s:%s" % [opponent_id, cid]
+		if _opponent_clips.has(key):
+			loaded_lines.append(ln)
+
+	var pool: Array[Dictionary] = loaded_lines if not loaded_lines.is_empty() else lines
+	var chosen_line := _pick_opponent_line(pool_key, opponent_id, pool)
+	if chosen_line.is_empty():
+		return {}
+
+	var chosen_id := str(chosen_line.get("id", ""))
+	var opp_key := "%s:%s" % [opponent_id, chosen_id]
+	var info := chosen_line.duplicate(true)
+	info["opponent_id"] = opponent_id
+	info["played"] = false
+	_last_pool_clip[pool_key] = chosen_id
+
+	if not _voice_enabled or _voice_volume <= 0.001:
+		return info
+
+	if not _opponent_clips.has(opp_key):
+		return info
+
+	var ok := _enqueue_clip_id(opp_key) if queue_mode else _play_clip_id(opp_key)
+	info["played"] = ok
+	if ok and (not _audio_available or _player == null):
+		opponent_line_started.emit(opponent_id, chosen_id, info)
+	return info
+
+
+func _pick_opponent_line(pool_key: String, opponent_id: String, pool: Array[Dictionary]) -> Dictionary:
+	if pool.is_empty():
+		return {}
+	if pool.size() == 1:
+		return pool[0]
+
+	var last_for_pool := str(_last_pool_clip.get(pool_key, ""))
+	var candidates: Array[Dictionary] = []
+	for ln in pool:
+		var cid := str(ln.get("id", ""))
+		var opp_key := "%s:%s" % [opponent_id, cid]
+		if cid != last_for_pool and opp_key != last_played_id:
+			candidates.append(ln)
+	if candidates.is_empty():
+		for ln in pool:
+			if str(ln.get("id", "")) != last_for_pool:
+				candidates.append(ln)
+	if candidates.is_empty():
+		candidates = pool
+	return candidates[randi() % candidates.size()]
+
+
 func _play_from_pool(pool_key: String, pool: Array[String]) -> bool:
 	if not _voice_enabled or _voice_volume <= 0.001:
 		return false
@@ -448,10 +577,22 @@ func _queue_from_pool(pool_key: String, pool: Array[String]) -> bool:
 	return ok
 
 
+func _has_stream(clip_key: String) -> bool:
+	return _clips.has(clip_key) or _opponent_clips.has(clip_key)
+
+
+func _resolve_stream(clip_key: String) -> AudioStream:
+	if _clips.has(clip_key):
+		return _clips[clip_key] as AudioStream
+	if _opponent_clips.has(clip_key):
+		return _opponent_clips[clip_key] as AudioStream
+	return null
+
+
 func _enqueue_clip_id(clip_id: String) -> bool:
 	if not _voice_enabled or _voice_volume <= 0.001:
 		return false
-	if not _clips.has(clip_id):
+	if not _has_stream(clip_id):
 		return false
 	# Avoid back-to-back duplicate queueing of the same announcer callout.
 	if not _voice_queue.is_empty() and _voice_queue[_voice_queue.size() - 1] == clip_id:
@@ -482,7 +623,7 @@ func _enqueue_clip_id(clip_id: String) -> bool:
 func _play_clip_id(clip_id: String) -> bool:
 	if not _voice_enabled or _voice_volume <= 0.001:
 		return false
-	if not _clips.has(clip_id):
+	if not _has_stream(clip_id):
 		return false
 
 	_voice_queue.clear()
@@ -515,15 +656,27 @@ func _play_clip_id(clip_id: String) -> bool:
 
 
 func _start_player(clip_id: String) -> void:
-	if _player == null or not _clips.has(clip_id):
+	if _player == null or not _has_stream(clip_id):
 		return
-	var stream: AudioStream = _clips[clip_id]
+	var stream := _resolve_stream(clip_id)
+	if stream == null:
+		return
 	_player.stream = stream
 	_player.volume_db = 0.0
 	_player.pitch_scale = 1.0
 	CrashDiag.mark("VOICE_START", clip_id)
 	_player.play()
+	_was_speaking_frame = true
 	CrashDiag.mark("VOICE_STARTED", clip_id)
+	var sep_idx := clip_id.find(":")
+	if sep_idx > 0:
+		var opp_id := clip_id.substr(0, sep_idx)
+		var raw_cid := clip_id.substr(sep_idx + 1)
+		var info := OpponentCatalog.get_voice_line_info(opp_id, raw_cid)
+		if info.is_empty():
+			info = {"id": raw_cid, "opponent_id": opp_id}
+		info["played"] = true
+		opponent_line_started.emit(opp_id, raw_cid, info)
 
 
 func _pick_clip_id(pool_key: String, pool: Array[String]) -> String:
@@ -569,6 +722,48 @@ func _load_all_clips() -> void:
 		else:
 			_missing_samples.append(filename)
 			push_warning("Voice asset is not AudioStream: " + path)
+
+	_load_opponent_clips()
+
+
+func _load_opponent_clips() -> void:
+	_opponent_clips.clear()
+	_opponent_expected_counts.clear()
+	_opponent_loaded_counts.clear()
+	_opponent_missing_samples.clear()
+
+	for opp in OpponentCatalog.get_all_opponents():
+		var opp_id := str(opp.get("id", ""))
+		var vdir := str(opp.get("voice_dir", ""))
+		if opp_id.is_empty() or vdir.is_empty():
+			continue
+		if not vdir.ends_with("/"):
+			vdir += "/"
+		var lines: Array = opp.get("voice_lines", [])
+		var expected_cnt := 0
+		var loaded_cnt := 0
+		var missing_list: Array[String] = []
+		for line_var in lines:
+			if not (line_var is Dictionary):
+				continue
+			var cid := str((line_var as Dictionary).get("id", ""))
+			if cid.is_empty():
+				continue
+			expected_cnt += 1
+			var fname := cid + ".ogg"
+			var path := vdir + fname
+			if not ResourceLoader.exists(path):
+				missing_list.append(fname)
+				continue
+			var res: Resource = load(path)
+			if res is AudioStream:
+				_opponent_clips["%s:%s" % [opp_id, cid]] = res as AudioStream
+				loaded_cnt += 1
+			else:
+				missing_list.append(fname)
+		_opponent_expected_counts[opp_id] = expected_cnt
+		_opponent_loaded_counts[opp_id] = loaded_cnt
+		_opponent_missing_samples[opp_id] = missing_list
 
 
 func _ensure_voice_bus() -> void:

@@ -39,6 +39,12 @@ var _title_lbl: Label = null
 var _subtitle_lbl: Label = null
 var _table_preview_holder: Control = null
 var _table_preview_frame: PanelContainer = null
+var _opp_card_panel: PanelContainer = null
+var _opp_avatar_frame: PanelContainer = null
+var _opp_avatar_holder: Control = null
+var _opp_name_lbl: Label = null
+var _opp_title_lbl: Label = null
+var _opp_stats_grid: GridContainer = null
 var _lock_pill: PanelContainer = null
 var _diff_lbl: Label = null
 var _rule_lbl: Label = null
@@ -230,8 +236,18 @@ static func get_all_static_ui_strings() -> Array[String]:
 		"弹性",
 		"打点半径",
 		"· 物理参数真实生效，零隐藏辅助",
+		"守擂对手",
+		"准度",
+		"进攻",
+		"走位",
+		"防守",
+		"准",
+		"攻",
+		"走",
+		"防",
 	]
 	strings.append_array(EquipmentCatalog.get_all_ui_strings())
+	strings.append_array(OpponentCatalog.get_all_ui_strings())
 	return strings
 
 
@@ -358,6 +374,63 @@ func _build_ui() -> void:
 	_table_preview_holder.custom_minimum_size = Vector2(216, 108)
 	_table_preview_holder.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_table_preview_frame.add_child(_table_preview_holder)
+
+	# Optional Tour Opponent Briefing Card (96x96 square avatar + name/title + 4-stat summary pills)
+	_opp_card_panel = _make_panel(
+		Color(0.042, 0.068, 0.104, 0.94),
+		Color(0.32, 0.56, 0.72, 0.58),
+		10,
+		10,
+		8
+	)
+	_opp_card_panel.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	_opp_card_panel.visible = false
+	brief_top.add_child(_opp_card_panel)
+
+	var opp_row := HBoxContainer.new()
+	opp_row.add_theme_constant_override("separation", 10)
+	opp_row.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_opp_card_panel.add_child(opp_row)
+
+	_opp_avatar_frame = PanelContainer.new()
+	_opp_avatar_frame.custom_minimum_size = Vector2(100, 100)
+	_opp_avatar_frame.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	var oa_st := StyleBoxFlat.new()
+	oa_st.bg_color = Color(0.042, 0.064, 0.098, 0.98)
+	oa_st.border_color = GOLD_ACCENT
+	oa_st.set_border_width_all(2)
+	oa_st.set_corner_radius_all(8)
+	oa_st.set_content_margin_all(2)
+	_opp_avatar_frame.add_theme_stylebox_override("panel", oa_st)
+	opp_row.add_child(_opp_avatar_frame)
+
+	_opp_avatar_holder = Control.new()
+	_opp_avatar_holder.custom_minimum_size = Vector2(96, 96)
+	_opp_avatar_holder.clip_contents = true
+	_opp_avatar_holder.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_opp_avatar_frame.add_child(_opp_avatar_holder)
+
+	var opp_meta := VBoxContainer.new()
+	opp_meta.custom_minimum_size = Vector2(142, 0)
+	opp_meta.alignment = BoxContainer.ALIGNMENT_CENTER
+	opp_meta.add_theme_constant_override("separation", 4)
+	opp_meta.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	opp_row.add_child(opp_meta)
+
+	_opp_name_lbl = _make_label("", 15, GOLD_ACCENT)
+	_opp_name_lbl.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
+	opp_meta.add_child(_opp_name_lbl)
+
+	_opp_title_lbl = _make_label("", 11, Color(0.80, 0.90, 0.98))
+	_opp_title_lbl.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
+	opp_meta.add_child(_opp_title_lbl)
+
+	_opp_stats_grid = GridContainer.new()
+	_opp_stats_grid.columns = 2
+	_opp_stats_grid.add_theme_constant_override("h_separation", 5)
+	_opp_stats_grid.add_theme_constant_override("v_separation", 4)
+	_opp_stats_grid.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	opp_meta.add_child(_opp_stats_grid)
 
 	_lock_pill = _make_status_pill("◆ 本站锁定球台", Color(0.30, 0.20, 0.05, 0.94), AMBER_WARN)
 	_lock_pill.visible = false
@@ -507,6 +580,7 @@ func _refresh_all() -> void:
 	_subtitle_lbl.text = str(_context.get("subtitle", ""))
 
 	_rebuild_table_preview()
+	_rebuild_opponent_briefing()
 
 	var table_data := EquipmentCatalog.get_table(_table_id)
 	var diff_txt := str(_context.get("diff_summary", "")).strip_edges()
@@ -589,6 +663,103 @@ func _rebuild_table_preview() -> void:
 		nap_b.offset_right = -4
 		nap_b.offset_bottom = 22
 		_table_preview_holder.add_child(nap_b)
+
+
+func _rebuild_opponent_briefing() -> void:
+	if _opp_card_panel == null:
+		return
+	var sid := str(_context.get("station_id", "")).strip_edges()
+	var opp := OpponentCatalog.get_opponent_for_station(sid) if not sid.is_empty() else {}
+	if opp.is_empty():
+		_opp_card_panel.visible = false
+		return
+
+	_opp_card_panel.visible = true
+	var opp_id := str(opp.get("id", ""))
+	var opp_display := str(opp.get("display_name", "守擂对手"))
+	var opp_short := str(opp.get("short_name", opp_display))
+	var opp_title := str(opp.get("title", ""))
+	var raw_accent: Variant = opp.get("accent_color", GOLD_ACCENT)
+	var accent: Color = (raw_accent as Color) if (raw_accent is Color) else GOLD_ACCENT
+	var stats: Dictionary = opp.get("stats", {})
+
+	var card_st := _opp_card_panel.get_theme_stylebox("panel") as StyleBoxFlat
+	if card_st != null:
+		card_st.border_color = Color(accent.r, accent.g, accent.b, 0.64)
+	var av_st := _opp_avatar_frame.get_theme_stylebox("panel") as StyleBoxFlat
+	if av_st != null:
+		av_st.border_color = accent
+
+	for ch in _opp_avatar_holder.get_children():
+		_opp_avatar_holder.remove_child(ch)
+		ch.queue_free()
+
+	var fb_bg := ColorRect.new()
+	fb_bg.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	fb_bg.color = Color(
+		lerpf(0.06, accent.r, 0.16),
+		lerpf(0.09, accent.g, 0.16),
+		lerpf(0.14, accent.b, 0.16),
+		1.0
+	)
+	fb_bg.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_opp_avatar_holder.add_child(fb_bg)
+
+	var initial_char := opp_short.substr(0, 1) if not opp_short.is_empty() else opp_display.substr(0, 1)
+	var initial_lbl := _make_label(initial_char, 32, accent.lightened(0.18))
+	initial_lbl.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	initial_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	initial_lbl.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+	_opp_avatar_holder.add_child(initial_lbl)
+
+	var p_tex := _load_texture(OpponentCatalog.get_expression_texture_path(opp_id, "idle"))
+	if p_tex != null:
+		initial_lbl.visible = false
+		var tr := TextureRect.new()
+		tr.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+		tr.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+		tr.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_COVERED
+		tr.texture = p_tex
+		tr.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		_opp_avatar_holder.add_child(tr)
+
+	_opp_name_lbl.text = opp_display
+	_opp_name_lbl.add_theme_color_override("font_color", accent.lightened(0.12))
+	_opp_title_lbl.text = opp_title if not opp_title.is_empty() else "守擂对手"
+
+	for ch in _opp_stats_grid.get_children():
+		_opp_stats_grid.remove_child(ch)
+		ch.queue_free()
+
+	var stat_items := [
+		["准", int(stats.get("accuracy", 75))],
+		["攻", int(stats.get("offense", 75))],
+		["走", int(stats.get("position", 75))],
+		["防", int(stats.get("defense", 75))],
+	]
+	for item in stat_items:
+		var k_txt: String = str(item[0])
+		var val: int = clampi(int(item[1]), 0, 100)
+		var tier_col := Color(0.62, 0.72, 0.82)
+		if val >= 90:
+			tier_col = GOLD_ACCENT
+		elif val >= 85:
+			tier_col = CYAN_ACCENT
+		elif val >= 60:
+			tier_col = OK_ACCENT.lerp(CYAN_ACCENT, 0.25)
+		var pill := _make_panel(
+			Color(0.024, 0.040, 0.064, 0.92),
+			Color(tier_col.r, tier_col.g, tier_col.b, 0.45),
+			6,
+			6,
+			2
+		)
+		pill.custom_minimum_size = Vector2(66, 0)
+		pill.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		var l := _make_label("%s %d" % [k_txt, val], 11, tier_col.lightened(0.10))
+		l.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+		pill.add_child(l)
+		_opp_stats_grid.add_child(pill)
 
 
 func _refresh_phys_details() -> void:

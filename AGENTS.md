@@ -17,7 +17,7 @@
   - **物理内核**：独立零依赖 **C++20 事件驱动连续碰撞物理引擎**（`core/`，详见 [docs/PHYSICS_SPEC.md](docs/PHYSICS_SPEC.md)）
   - **跨语言桥接**：原生 **GDExtension C ABI**（`gdext/`，不依赖臃肿第三方绑定，编译生成 `.dylib` 与 Android `.so`）
 - **当前版本与 Git 状态**：
-  - Git `main` 分支里程碑 Tag：`v1.0-pc-complete`（`b2ff348`）→ `v1.1.3-mobile-pve-vr`（`0605079`）→ `v1.2.1-lan-pvp` → `v1.3.0-feel-equipment`（`2ff8cc4`）→ `v1.3.1-tour-ghost-lan4`（`ff1aa93`）→ `v1.3.2-feel-dramatic`（`d6dee3d`）→ **`v1.3.3-playtest-polish`**（当前最新）：
+  - Git `main` 分支里程碑 Tag：`v1.0-pc-complete`（`b2ff348`）→ `v1.1.3-mobile-pve-vr`（`0605079`）→ `v1.2.1-lan-pvp` → `v1.3.0-feel-equipment`（`2ff8cc4`）→ `v1.3.1-tour-ghost-lan4`（`ff1aa93`）→ `v1.3.2-feel-dramatic`（`d6dee3d`）→ `v1.3.3-playtest-polish`（`192a068`）→ **`v1.3.5-tour-opponents`**（当前最新）：
     - `v1.0.1 ~ v1.0.2`：Android arm64 移植、触控中间层 `InputRouter` + `MobileControls`、崩溃诊断 `CrashDiag` + 原生信号崩溃记录器（`gdext/src/android_crash_logger.hpp`）+ 修复 Godot 4.7 WAV `loop_end` 越界 SIGSEGV。
     - `v1.0.3 ~ v1.0.4`：初始爵士 BGM + 移动端 GPU/CPU 60 FPS 深度优化（全 `CPUParticles3D`、阴影裁剪、打包 16 球接触 AO、2K 屏分辨率归一化、碰撞音效限流）。
     - `v1.0.5 ~ v1.0.6`：3D 陪练助教（`CoachAvatarController`，42K 三角面、`23` 骨骼、视线自动避让、ETC2/BPTC 贴图压缩）+ 修复 `TableReflectionProbe` 绿光溢出问题。
@@ -39,9 +39,14 @@
       - **校准版拟真直拉出杆与连续抓合衰减滑杆（`v1.3d`）**：C++20 `PhysicsConfig.enable_miscue`（默认关零回归）+ `C^1` 连续抓合衰减曲线（`grip_factor ∈ [0.28, 1.0]`，零 55% 断崖）、`ShotSummary` 透出 `miscued / grip_factor`、程序化干木滑杆音效与双脉冲触感、`StrikePad` 珊瑚琥珀警示外环与 `◆ 越界易滑杆`；`StrokeCalibrator`（局部触点原点 + 3 次自然拇指弧线学习/左右手镜像 + 抬指孤立跳点剔除 + 取消区清历史 + 仅 `yaw_error` 校准公式硬上限 `0.32°`）、`SettingsMenu` 独立第 5 页签「手感与操控」（绝不污染画质 `preset`）及第 7 枚独立荣誉「拟真出杆大师」（不卡 L1–L6 主段位）；
       - **非剧透戏剧慢镜与三时钟安全回放（`v1.3e`）**：`DramaticCameraDirector` 仅基于当下可观察危险度触发（黑八/决胜球进与擦角弹出同触发、绝不剧透结果），实战轻缓 `0.55x` / 大片 `0.45x` / 回放 `0.22x` / LAN `0.70x`；`ReplayController` 严格分离 `physics_time / playback_time / match_logic_time` 三时钟，支持 `skip_to_end(true)` 静默跳过剩余瞬时事件与严格单次结算保证；`CameraRig` 非侵入式后置平滑聚焦与 `100%` FOV/位置还原。
     - `v1.3.3`（小米 15 Pro 真机体验精修）：`CueVisual` 高抬杆（`>10.5°`）幽灵半透明（`alpha 0.22`）+ `CameraRig` 越过杆尾视线抬升；根除 AI 回合/沙盒/换杆导致的 `user_elevation_deg` 卡死泄漏（转开障碍立即回落 `3°`）；无塞自动避让高抬（`<=38°`）保留目标方向短箭头，真正扎杆隐藏时展示原因轻提示；幽灵清台直白规则提示与单杆练习沙盒 3/3 掌握结业返回弹窗。
+    - `v1.3.5`（全 5 站踢馆个性对手阵容、2.5D 伪 3D 动态立绘与 AI 实测校准）：
+      - **AI 准度实测标定**：`AiPlayer` 补齐直攻切球碰撞抛角（CIT）袋口微调并按真实 C++20 物理标定三档误差（`easy 0.18° / medium 0.10° / hard 0.045°`），第一关 91mm 休闲台可打球进球率由 ~25% 提至 `67.9%`（短/中袋 80–95%，大角度薄切保留 ~70% 失误）；
+      - **踢馆全站隐藏 3D 助教**：`CoachAvatarController` 新增独立 `set_mode_hidden`（不受设置菜单覆盖），5 站踢馆全隐藏 3D 台球小妹并屏蔽其 PVE/待机/进球语音，教学/自由练习/LAN PVP/自由约战/主菜单自动恢复；
+      - **全 5 位踢馆对手 2.5D 动态立绘 + 95 条专属玩梗语音**：`OpponentCatalog` 完整接入 5 位鲜明人设（第 1 站「黄毛阿强」、第 2 站「苏晚晴」、第 3 站「林子轩」、第 4 站「周爷」、第 5 站「陆霆」），每人 6 张像素级对齐（MAE `< 0.7%`）ETC2 压缩表情 + 1 张平滑无损 2.5D 深度图 + 19 条 Seed Audio 专属语音（`台呢/快呢/绒呢` 严格 `台尼/快尼/绒尼` 二声 `ní` 发音无误读）；`live_portrait_25d.gdshader` + `OpponentPortraitWidget` 实现深度视差、弹簧脉冲+径向微融丝滑换脸、眨眼、声浪点头、矢量漫画角标与打字机气泡；
+      - **踢馆名册 & 战前简报升级**：`TourSelectModal` 与 `PreMatchModal` 展示 5 位对手头像框、风格标签、个性台词与真实四维属性条（准度/进攻/走位/防守）。
     - `1.0.0-vr`（实验性 Meta Quest 2 VR OpenXR 端口，当前搁置保留）：严格隔离于 `godot/scripts/vr/` 与 `godot/openxr_action_map.tres`，实机验证 Quest 2 90 Hz。
-  - **最新已签名导出的安卓包**（**119 项 C++ 单测 + 37 项 Godot 冒烟测试全部 `0 failure(s)`**）：
-    - 手机端 `[preset.0]` `"Android"`：`dist/Chinese8Ball-arm64-1.3.3.apk`（`com.chinese8ball.simulator`，`versionCode=22`，`versionName="1.3.3"`，非 Gradle 快速导出，5 项权限齐全：`INTERNET` / `ACCESS_NETWORK_STATE` / `ACCESS_WIFI_STATE` / `CHANGE_WIFI_MULTICAST_STATE` / `VIBRATE`）。
+  - **最新已签名导出的安卓包**（**119 项 C++ 单测 + 38 项 Godot 冒烟测试全部 `0 failure(s)`**）：
+    - 手机端 `[preset.0]` `"Android"`：`dist/Chinese8Ball-arm64-1.3.5.apk`（`com.chinese8ball.simulator`，`versionCode=24`，`versionName="1.3.5"`，`89.5 MiB`，非 Gradle 快速导出，5 项权限齐全：`INTERNET` / `ACCESS_NETWORK_STATE` / `ACCESS_WIFI_STATE` / `CHANGE_WIFI_MULTICAST_STATE` / `VIBRATE`）。
     - 实验 VR 端 `[preset.1]` `"Android Quest VR"`：`dist/Chinese8Ball-QuestVR-arm64.apk`（`109.6 MiB`，`com.chinese8ball.simulator.vr`，`versionCode=1`，`versionName="1.0.0-vr"`，`custom_features="quest_vr"`，Gradle 构建 + `GodotVR/godot_openxr_vendors` `5.2.1-stable`）。
 
 ---
@@ -99,7 +104,7 @@ godot/scripts/training/      #     教学辅助（AimAssist、SandTableOverlay�
    - **严禁在任何 `.gd` 界面文本中使用 Emoji**（如 `🔥⚡🎯🏆` 等），只允许使用已验证的 `NotoSansSC` 原生矢量符号：`★ ☆ ● ◉ ◎ ◆ ▶ ✓ × · — … ° ≥`。
    - 每次新增文案必须通过 `UiFont.find_missing_chars` 全库扫描确认 **`0` 缺失字形**。
 5. **语音与动态音乐协同规范**：
-   - `VoiceManager`（**89 条 OGG**：40 条原版陪练 + 14 条情境进球 + 13 条播报员 + 12 条 PVE 对战 + **10 条 LAN PVP 联机提示**）维持严格 FIFO 顺序队列：**进球播报员先完整播完（间隔 `0.16s`）→ 陪练小妹后接话**，绝不截断重叠；播音期间 `MusicManager` 自动闪避 `-7.5 dB`。
+   - `VoiceManager`（**89 条基础 OGG** + **95 条 5 位踢馆对手专属 OGG** = **184 条语音**）维持严格 FIFO 顺序队列：**进球播报员先完整播完（间隔 `0.16s`）→ 陪练小妹或踢馆对手后接话**，绝不截断重叠；播音期间 `MusicManager` 自动闪避 `-7.5 dB`，并向 `OpponentPortraitWidget` 实时提供语音包络电平。
    - `MusicManager` 维持统一 D 小调 7 曲原创配乐（4 首酒廊 `loop=false` 轮播 `-16.8 LUFS`；3 首热曲 `loop=true` 分别 `-16.0 / -15.6 / -15.0 LUFS`）+ `ProceduralAudio` 4 组预烘焙点火/熄灭 Stinger；设置项 `dynamic_hot_music`、`haptics_strength`、`haptics_roll_enabled` 变更均不得污染画质 `preset`。
 6. **VR 隔离红线（`quest_vr`）**：
    - 所有 OpenXR 逻辑必须隔离在 `godot/scripts/vr/` 与 `godot/openxr_action_map.tres`，仅在 `openxr/enabled.quest_vr=true` 时启用，严禁污染 PC 桌面端或 Android 手机端构建；`godot/android/` 与 `godot/addons/godotopenxrvendors/` 保持在 `.gitignore` 中以控制仓库体积。
@@ -120,14 +125,14 @@ make android-arm64
 # 2. 新增任何 class_name 脚本、音频或贴图后，务必先导入刷新缓存！
 godot --headless --path godot --import --quit
 
-# 3. 完整 37 项自动化冒烟测试（交付硬门禁：必须 0 failure(s)）
+# 3. 完整 38 项自动化冒烟测试（交付硬门禁：必须 0 failure(s)）
 godot --headless --path godot --script res://tests/smoke_test.gd
 
 # 4. 移动端渲染器本地桌面预览（1600x720 模拟小米 15 Pro 横屏比例）
 godot --path godot --rendering-method mobile --windowed --resolution 1600x720 -- --mobile-preview
 ```
 
-> **测试扩展习惯**：每新增一个核心系统，都应在 `godot/tests/smoke_test.gd` 末尾追加新的测试 Section（目前已到 **Section 37**：Section 26–28 `v1.3a` 纯几何瞄准/因果复盘/沙盒/LAN v2、Section 29 `v1.3c` 48 组合器材与 13 张贴图、Section 30–31 `v1.3b-1` 踢馆/抢局/规则锁/6 阶段位/7 独立荣誉、Section 32–33 `v1.3b-2` 幽灵三级几何/双轨每日/弱点专练/最佳神球回放、Section 34 `v1.3b-3` LAN v4 抢局联机与异速屏障、Section 35 `v1.3d` 拟真直拉出杆/拇指校准/连续抓合滑杆与荣誉、Section 36 `v1.3e` 非剧透戏剧慢镜与三时钟回放、**Section 37 `v1.3.3` 高抬杆半透明避让、杆角防卡死、瞄准短箭头与幽灵沙盒结业回归**），并在 `GraphicsSettings` 新增非画质开关时务必验证它不破坏 `preset == "ultra"`。
+> **测试扩展习惯**：每新增一个核心系统，都应在 `godot/tests/smoke_test.gd` 末尾追加新的测试 Section（目前已到 **Section 38**：Section 26–28 `v1.3a` 纯几何瞄准/因果复盘/沙盒/LAN v2、Section 29 `v1.3c` 48 组合器材与 13 张贴图、Section 30–31 `v1.3b-1` 踢馆/抢局/规则锁/6 阶段位/7 独立荣誉、Section 32–33 `v1.3b-2` 幽灵三级几何/双轨每日/弱点专练/最佳神球回放、Section 34 `v1.3b-3` LAN v4 抢局联机与异速屏障、Section 35 `v1.3d` 拟真直拉出杆/拇指校准/连续抓合滑杆与荣誉、Section 36 `v1.3e` 非剧透戏剧慢镜与三时钟回放、Section 37 `v1.3.3` 高抬杆半透明避让与幽灵沙盒结业、**Section 38 `v1.3.5` 全 5 位踢馆对手 30 表情+5 深度图+95 语音、AI 进球率校准、踢馆名册头像/属性条与 3D 小妹全站隐藏回归**），并在 `GraphicsSettings` 新增非画质开关时务必验证它不破坏 `preset == "ultra"`。
 
 ---
 
@@ -136,6 +141,8 @@ godot --path godot --rendering-method mobile --windowed --resolution 1600x720 --
 | 脚本 | 用途 | 模型与接口要点 | 费用参考 |
 | :--- | :--- | :--- | :--- |
 | [tools/generate_voices.py](tools/generate_voices.py) | 陪练助教 / 情境进球 / PVE / LAN PVP 中文语音 | 火山方舟 `ARK_API_KEY`，`doubao-seed-audio-1-5-261128`，`reference_audio` 锚点克隆声纹，干声单声道 OGG | ~¥0.05/条 |
+| [tools/generate_opponent_voices.py](tools/generate_opponent_voices.py) | 5 位踢馆对手（95 条）专属玩梗中文语音 | 同上 `doubao-seed-audio-1-5-261128`，5 组独立声纹锚点 + `台呢/快呢/绒呢→尼(ní)` 发音防错映射，`-16 LUFS` 干声单声道 OGG | ~¥0.11/条 |
+| [tools/bake_portrait_assets.py](tools/bake_portrait_assets.py) | 5 位踢馆对手 30 张表情缩放对齐 + 5 张 2.5D 深度图烘焙 | `uv run tools/bake_portrait_assets.py`（Pillow/NumPy 通用人像前景分割 + 平滑头肩深度场，MAE `< 0.7%`） | 免费本地 |
 | [tools/generate_callout_voices.py](tools/generate_callout_voices.py) | 13 条赛事播报员中文语音 | 火山方舟 `ARK_API_KEY`，`doubao-seed-audio-1-5-261128`，使用 `reference_audio` 锚点保证声纹一致，`ffmpeg` 去静音 + `-15.5 LUFS` 单声道 OGG | ~¥0.05/条 |
 | [tools/generate_dynamic_bgm.py](tools/generate_dynamic_bgm.py) | 3 首火热进阶配乐（`112/120/130 BPM`） | Google `GEMINI_API_KEY`，`lyria-4` 走 `POST .../v1beta/interactions`（`Api-Revision: 2026-05-20`，直出无损 48kHz WAV），`ffmpeg` 按实测 BPM 整小节无缝循环折叠 + `-16.0/-15.6/-15.0 LUFS` 44.1kHz 立体声 OGG | $0.10/首 |
 | [tools/generate_lounge_bgm.py](tools/generate_lounge_bgm.py) | 4 首慢拍酒廊配乐（`82–98 BPM`） | 同上 `lyria-4` 无损 WAV，`-16.8 LUFS`，末尾 `2.2s` 自然淡出供双卡座轮播交叉淡化 | $0.10/首 |
@@ -149,7 +156,7 @@ godot --path godot --rendering-method mobile --windowed --resolution 1600x720 --
 ## 6. Android 打包与 APK 分发传输规范
 
 ### 6.1 签名 APK 导出与核验
-1. **手机端 `[preset.0]` `"Android"`**：递增 `godot/export_presets.cfg` 中的 `version/code`（当前 `22` → 下次 `23`）和 `version/name`（当前 `"1.3.3"`）；非 Gradle 快速导出，已开启 5 项权限：`permissions/internet=true`、`permissions/access_network_state=true`、`permissions/access_wifi_state=true`、`permissions/change_wifi_multicast_state=true`、`permissions/vibrate=true`。
+1. **手机端 `[preset.0]` `"Android"`**：递增 `godot/export_presets.cfg` 中的 `version/code`（当前 `24` → 下次 `25`）和 `version/name`（当前 `"1.3.5"`）；非 Gradle 快速导出，已开启 5 项权限：`permissions/internet=true`、`permissions/access_network_state=true`、`permissions/access_wifi_state=true`、`permissions/change_wifi_multicast_state=true`、`permissions/vibrate=true`。
    - **切勿修改** `package/unique_name="com.chinese8ball.simulator"` 与 debug/release keystore，否则手机无法覆盖安装。
 2. 导出命令：
    ```bash

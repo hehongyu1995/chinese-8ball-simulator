@@ -7921,6 +7921,446 @@ func _process(_delta: float) -> bool:
 			]
 		)
 
+		# 38. Complete 5-Opponent Career Tour Roster Integration (5 Opponents, 30 Expressions + 5 Depth Maps,
+		#     95 Opponent Voice Clips, TourSelectModal/PreMatchModal Roster UI, Coach Hiding Across All 5 Stations).
+		var orig_store38: ProgressStore = _pending_root.progress_store
+		var s38_store := ProgressStore.new("user://test_progress_s38_tour_opp.json")
+		s38_store.clear_all(true)
+		_pending_root.progress_store = s38_store
+		var saved_v_cfg38: Dictionary = _pending_root.voice.get_voice_settings()
+		_pending_root.voice.set_voice_settings(true, 1.0, "hall")
+
+		var expected_roster38: Array[Dictionary] = [
+			{"station": "tour_1_casual", "id": "tour_1_huangmao", "prefix": "t1_", "name": "黄毛阿强"},
+			{"station": "tour_2_xingpai", "id": "tour_2_wanqing", "prefix": "t2_", "name": "苏晚晴"},
+			{"station": "tour_3_joy_fast", "id": "tour_3_zixuan", "prefix": "t3_", "name": "林子轩"},
+			{"station": "tour_4_vintage_nap", "id": "tour_4_laozhou", "prefix": "t4_", "name": "周爷"},
+			{"station": "tour_5_masters_final", "id": "tour_5_luting", "prefix": "t5_", "name": "陆霆"},
+		]
+
+		# 38a. OpponentCatalog 5-opponent schema, Zero-Tofu / Zero-Emoji audit, and 30 expression + 5 depth .import checks.
+		var all_opps38: Array[Dictionary] = OpponentCatalog.get_all_opponents()
+		var opp_map38: Dictionary = {}
+		for o_item in all_opps38:
+			opp_map38[str(o_item.get("id", ""))] = o_item
+		var roster_schema_ok := (all_opps38.size() == 5)
+		var total_lines38 := 0
+		var expr_vram_ok_cnt := 0
+		var depth_lossless_ok_cnt := 0
+		var schema_fail_notes: Array[String] = []
+		for r_entry in expected_roster38:
+			var oid: String = str(r_entry["id"])
+			var st_id: String = str(r_entry["station"])
+			if not opp_map38.has(oid):
+				roster_schema_ok = false
+				schema_fail_notes.append("missing:" + oid)
+				continue
+			var o_prof: Dictionary = opp_map38[oid]
+			var o_by_st: Dictionary = OpponentCatalog.get_opponent_for_station(st_id)
+			if str(o_by_st.get("id", "")) != oid:
+				roster_schema_ok = false
+				schema_fail_notes.append("st_mismatch:" + st_id)
+			var o_exprs: Array = o_prof.get("expressions", [])
+			var o_lines: Array = o_prof.get("voice_lines", [])
+			total_lines38 += o_lines.size()
+			var o_quote := str(o_prof.get("quote", "")).strip_edges()
+			var o_tags: Array = o_prof.get("archetype_tags", [])
+			var tags_valid := (not o_tags.is_empty())
+			for tv38 in o_tags:
+				if str(tv38).strip_edges().is_empty():
+					tags_valid = false
+			var o_stats: Dictionary = o_prof.get("stats", {})
+			var stats_valid := true
+			for sk38 in ["accuracy", "offense", "position", "defense"]:
+				if not o_stats.has(sk38):
+					stats_valid = false
+				else:
+					var sv38 := int(o_stats[sk38])
+					if sv38 < 1 or sv38 > 100:
+						stats_valid = false
+			if o_exprs.size() != 6 or o_lines.size() != 19 or o_quote.is_empty() or not tags_valid or not stats_valid:
+				roster_schema_ok = false
+				schema_fail_notes.append("%s(e=%d,l=%d,q=%s,t=%s,s=%s)" % [
+					oid, o_exprs.size(), o_lines.size(), str(not o_quote.is_empty()), str(tags_valid), str(stats_valid)
+				])
+			for expr_name38 in ["idle", "focus", "taunt", "smug", "tilted", "rage"]:
+				var imp_txt := FileAccess.get_file_as_string("res://assets/textures/portraits/%s/%s.png.import" % [oid, expr_name38])
+				if imp_txt.contains("compress/mode=2") and imp_txt.contains("mipmaps/generate=true"):
+					expr_vram_ok_cnt += 1
+				else:
+					schema_fail_notes.append("vram:%s/%s" % [oid, expr_name38])
+			var depth_imp_txt := FileAccess.get_file_as_string("res://assets/textures/portraits/%s/depth.png.import" % oid)
+			if depth_imp_txt.contains("compress/mode=0"):
+				depth_lossless_ok_cnt += 1
+			else:
+				schema_fail_notes.append("depth:%s" % oid)
+
+		var s38_missing := 0
+		var s38_emojis := 0
+		var s38_samples: Array[String] = []
+		var s38_ui_batches: Array = [
+			OpponentCatalog.get_all_ui_strings(),
+			TourCatalog.get_all_ui_strings(),
+			TourSelectModal.get_all_static_ui_strings(),
+			PreMatchModal.get_all_static_ui_strings(),
+		]
+		for batch38 in s38_ui_batches:
+			for ui_str38 in (batch38 as Array):
+				var s_txt := str(ui_str38)
+				for mc38 in UiFont.find_missing_chars(s_txt):
+					s38_missing += 1
+					if s38_samples.size() < 8:
+						s38_samples.append(str(mc38))
+				s38_emojis += _count_disallowed_emojis(s_txt)
+		for fp38 in [
+			"res://scripts/rules/opponent_catalog.gd",
+			"res://scripts/rules/tour_catalog.gd",
+			"res://scripts/presentation/opponent_portrait_widget.gd",
+			"res://scripts/presentation/tour_select_modal.gd",
+			"res://scripts/presentation/pre_match_modal.gd",
+		]:
+			var src38 := FileAccess.get_file_as_string(fp38)
+			for mc38f in UiFont.find_missing_chars(src38):
+				s38_missing += 1
+				if s38_samples.size() < 8:
+					s38_samples.append(str(mc38f))
+			s38_emojis += _count_disallowed_emojis(src38)
+		_assert_true(
+			roster_schema_ok
+			and total_lines38 == 95
+			and s38_missing == 0
+			and s38_emojis == 0
+			and expr_vram_ok_cnt == 30
+			and depth_lossless_ok_cnt == 5,
+			"38a 5-opponent roster schema, zero-tofu/emoji & 30+5 portrait .import (opps=%d, lines=%d/95, miss=%d, emj=%d, expr_vram=%d/30, depth=%d/5, notes=%s, samp=%s)" % [
+				all_opps38.size(), total_lines38, s38_missing, s38_emojis,
+				expr_vram_ok_cnt, depth_lossless_ok_cnt, ",".join(schema_fail_notes), ",".join(s38_samples)
+			]
+		)
+
+		# 38b. VoiceManager loads all 95/95 opponent clips (19/19 each) + keeps 89/89 base clips intact + routes all 9 events with anti-repeat across all 5 opponents.
+		var base_loaded38: int = _pending_root.voice.get_loaded_sample_count()
+		var base_expected38: int = _pending_root.voice.get_expected_sample_count()
+		var total_opp_loaded38 := 0
+		var total_opp_missing38 := 0
+		var per_opp_19_ok := true
+		var all_9_events_ok := true
+		var anti_repeat_ok := true
+		var voice_fail_notes: Array[String] = []
+		var s38_events: Array[String] = [
+			"start", "idle_taunt", "ai_turn", "ai_pot", "ai_miss",
+			"player_foul", "player_great", "win_ai", "win_player"
+		]
+		var s38_multi_events: Array[String] = [
+			"start", "idle_taunt", "ai_turn", "ai_pot", "ai_miss", "player_foul", "player_great"
+		]
+		for r_entry in expected_roster38:
+			var oid: String = str(r_entry["id"])
+			var pfx: String = str(r_entry["prefix"])
+			var ld_cnt: int = _pending_root.voice.get_opponent_loaded_count(oid)
+			var miss_arr: Array[String] = _pending_root.voice.get_opponent_missing_samples(oid)
+			total_opp_loaded38 += ld_cnt
+			total_opp_missing38 += miss_arr.size()
+			if ld_cnt != 19 or not miss_arr.is_empty():
+				per_opp_19_ok = false
+				voice_fail_notes.append("%s:%d/19(m=%d)" % [oid, ld_cnt, miss_arr.size()])
+			for ev38 in s38_events:
+				var ev_info: Dictionary = _pending_root.voice.play_opponent_event(oid, ev38, false)
+				var ev_cid := str(ev_info.get("id", ""))
+				if ev_info.is_empty() or not bool(ev_info.get("played", false)) or str(ev_info.get("subtitle", "")).is_empty() or not ev_cid.begins_with(pfx):
+					all_9_events_ok = false
+					voice_fail_notes.append("ev:%s/%s" % [oid, ev38])
+			for multi_ev38 in s38_multi_events:
+				var pick_a := str(_pending_root.voice.play_opponent_event(oid, multi_ev38, false).get("id", ""))
+				var pick_b := str(_pending_root.voice.play_opponent_event(oid, multi_ev38, false).get("id", ""))
+				if pick_a.is_empty() or pick_b.is_empty() or pick_a == pick_b:
+					anti_repeat_ok = false
+					voice_fail_notes.append("rep:%s/%s(%s)" % [oid, multi_ev38, pick_a])
+		_assert_true(
+			total_opp_loaded38 == 95 and total_opp_missing38 == 0 and per_opp_19_ok
+			and base_loaded38 == 89 and base_expected38 == 89
+			and all_9_events_ok and anti_repeat_ok,
+			"38b VoiceManager 95/95 opponent clips + 89/89 base + 9-event anti-repeat across all 5 opponents (opp=%d/95, miss=%d, base=%d/%d, ev9=%s, norep=%s, notes=%s)" % [
+				total_opp_loaded38, total_opp_missing38, base_loaded38, base_expected38,
+				str(all_9_events_ok), str(anti_repeat_ok), ",".join(voice_fail_notes)
+			]
+		)
+
+		# 38c. Stage 1 AiPlayer empirical pot rate on club_casual (91mm) across 12 playable open/medium layouts >= 55%.
+		var st1_meta38: Dictionary = TourCatalog.get_station("tour_1_casual")
+		_pending_root.start_tour_station("tour_1_casual")
+		var ai38 := AiPlayer.new()
+		ai38.set_seed(3801)
+		var r38: float = _pending_root.sim_bridge.get_ball_radius()
+		var s38_layouts: Array[Dictionary] = [
+			{"pk": Vector2(1.27, -0.635), "ob_off": Vector2(-0.22, 0.22), "dist": 0.42, "cut_deg": 0.0},
+			{"pk": Vector2(1.27, -0.635), "ob_off": Vector2(-0.26, 0.24), "dist": 0.55, "cut_deg": 12.0},
+			{"pk": Vector2(1.27, 0.635), "ob_off": Vector2(-0.24, -0.22), "dist": 0.48, "cut_deg": -14.0},
+			{"pk": Vector2(1.27, 0.635), "ob_off": Vector2(-0.32, -0.28), "dist": 0.62, "cut_deg": 18.0},
+			{"pk": Vector2(-1.27, -0.635), "ob_off": Vector2(0.22, 0.20), "dist": 0.45, "cut_deg": -10.0},
+			{"pk": Vector2(-1.27, -0.635), "ob_off": Vector2(0.30, 0.26), "dist": 0.65, "cut_deg": 16.0},
+			{"pk": Vector2(-1.27, 0.635), "ob_off": Vector2(0.24, -0.22), "dist": 0.50, "cut_deg": 8.0},
+			{"pk": Vector2(-1.27, 0.635), "ob_off": Vector2(0.28, -0.24), "dist": 0.60, "cut_deg": -20.0},
+			{"pk": Vector2(0.0, -0.635), "ob_off": Vector2(0.04, 0.24), "dist": 0.46, "cut_deg": 10.0},
+			{"pk": Vector2(0.0, -0.635), "ob_off": Vector2(-0.08, 0.28), "dist": 0.52, "cut_deg": -18.0},
+			{"pk": Vector2(0.0, 0.635), "ob_off": Vector2(0.06, -0.25), "dist": 0.48, "cut_deg": -12.0},
+			{"pk": Vector2(0.0, 0.635), "ob_off": Vector2(-0.06, -0.28), "dist": 0.58, "cut_deg": 22.0},
+		]
+		var s38_pots := 0
+		var s38_trials := s38_layouts.size()
+		for lay38 in s38_layouts:
+			var pk2: Vector2 = lay38["pk"]
+			var ob2: Vector2 = pk2 + (lay38["ob_off"] as Vector2)
+			var to_pk := (pk2 - ob2).normalized()
+			var shot_dir := to_pk.rotated(deg_to_rad(float(lay38["cut_deg"])))
+			var cue2 := ob2 - shot_dir * float(lay38["dist"])
+			cue2.x = clampf(cue2.x, -1.12, 1.12)
+			cue2.y = clampf(cue2.y, -0.50, 0.50)
+			var st_lay := _mk_rack_state([2, 3, 4, 5, 6, 7, 9, 10, 11, 12, 13, 14, 15])
+			for bi38 in range((st_lay["balls"] as Array).size()):
+				var bd38: Dictionary = (st_lay["balls"] as Array)[bi38]
+				match int(bd38.get("id", -1)):
+					0:
+						bd38["pos"] = [cue2.x, r38, cue2.y]
+						bd38["state"] = "stationary"
+					1:
+						bd38["pos"] = [ob2.x, r38, ob2.y]
+						bd38["state"] = "stationary"
+					8:
+						var e_x := -0.85 if ob2.x > 0.0 else 0.85
+						var e_z := 0.42 if ob2.y < 0.0 else -0.42
+						bd38["pos"] = [e_x, r38, e_z]
+						bd38["state"] = "stationary"
+			var snap38 := {
+				"current_turn": MatchMode.Side.AI,
+				"ai_group": MatchMode.Group.SOLIDS,
+				"player_group": MatchMode.Group.STRIPES,
+				"table_open": false,
+				"is_break_shot": false,
+				"ball_in_hand_required": false,
+				"ai_remaining_ids": [1],
+				"player_remaining_ids": [9],
+			}
+			ai38.begin_think(_pending_root.sim_bridge, st_lay, snap38, "easy", st1_meta38.get("ai_style_profile", {}))
+			while not ai38.step_think(64):
+				pass
+			var plan38 := ai38.get_result()
+			var sim38: Dictionary = _pending_root.sim_bridge.simulate_shot(st_lay, plan38.get("shot_input", {}))
+			var potted_1 := false
+			var scratched_0 := false
+			for ev_s38 in sim38.get("events", []):
+				if ev_s38 is Dictionary and str((ev_s38 as Dictionary).get("type", "")) == "ball_pocketed":
+					var b_id38 := int((ev_s38 as Dictionary).get("ball_a", -1))
+					if b_id38 == 1:
+						potted_1 = true
+					elif b_id38 == 0:
+						scratched_0 = true
+			if potted_1 and not scratched_0:
+				s38_pots += 1
+		var s38_pot_rate := float(s38_pots) / float(maxi(1, s38_trials))
+		_assert_true(
+			s38_pot_rate >= 0.55,
+			"38c Stage 1 AiPlayer empirical pot rate on club_casual >= 55%% (potted=%d/%d = %.1f%%)" % [
+				s38_pots, s38_trials, s38_pot_rate * 100.0
+			]
+		)
+
+		# 38d. ALL 5 Tour stations hide 3D Coach (surviving GraphicsManager.apply_all), activate matching OpponentPortraitWidget
+		#      with 7 textures, play matching t<1..5>_start_* (never pve_start_*), show non-empty speech bubble, & set coach pos to ZERO.
+		#      Also verify Stage 1 live reactions (ai_pot, ai_miss, idle_taunt, win_player).
+		var gset38 := GraphicsSettings.new()
+		gset38.show_coach_avatar = true
+		var all5_tour_ok := true
+		var tour5_fail_notes: Array[String] = []
+		var st1_reactions_ok := false
+		for r_entry in expected_roster38:
+			var st_id: String = str(r_entry["station"])
+			var oid: String = str(r_entry["id"])
+			var pfx: String = str(r_entry["prefix"])
+			var disp_name: String = str(r_entry["name"])
+			_pending_root.voice.last_played_id = ""
+			var st_started: bool = _pending_root.start_tour_station(st_id)
+			var coach_hid: bool = (
+				_pending_root.coach_avatar.is_mode_hidden()
+				and not _pending_root.coach_avatar.is_effectively_enabled()
+			)
+			_pending_root.graphics_mgr.apply_all(gset38)
+			var coach_hid_after_gfx: bool = (
+				_pending_root.coach_avatar.is_mode_hidden()
+				and not _pending_root.coach_avatar.is_effectively_enabled()
+			)
+			var p_dbg38: Dictionary = _pending_root.opponent_portrait.get_debug_state()
+			var port_ok: bool = (
+				_pending_root.opponent_portrait.is_portrait_visible()
+				and str(p_dbg38.get("opponent_id", "")) == oid
+				and int(p_dbg38.get("loaded_textures", 0)) == 7
+				and not str(p_dbg38.get("speech_text", "")).is_empty()
+			)
+			var start_v_ok: bool = (
+				_pending_root.voice.last_played_id.begins_with("%s:%sstart_" % [oid, pfx])
+				and not _pending_root.voice.last_played_id.begins_with("pve_start_")
+			)
+			var pos_zero_ok: bool = (_pending_root._get_coach_world_pos() == Vector3.ZERO)
+			var hud_title_ok: bool = (
+				_pending_root.hud._match_ai_title_lbl != null
+				and _pending_root.hud._match_ai_title_lbl.text.contains(disp_name)
+				and not _pending_root.hud._match_ai_title_lbl.text.contains("小妹")
+			)
+			if not (st_started and coach_hid and coach_hid_after_gfx and port_ok and start_v_ok and pos_zero_ok and hud_title_ok):
+				all5_tour_ok = false
+				tour5_fail_notes.append("%s(s=%s,c=%s/%s,p=%s[%s:%d],v=%s[%s],z=%s,h=%s)" % [
+					st_id, str(st_started), str(coach_hid), str(coach_hid_after_gfx),
+					str(port_ok), str(p_dbg38.get("opponent_id", "")), int(p_dbg38.get("loaded_textures", 0)),
+					str(start_v_ok), _pending_root.voice.last_played_id, str(pos_zero_ok), str(hud_title_ok)
+				])
+			if st_id == "tour_1_casual":
+				var ev_pot_ok: bool = _pending_root._play_tour_opponent_event("ai_pot", true, "smug", 4.2)
+				var expr_pot_ok: bool = (
+					_pending_root.opponent_portrait.get_current_expression() == "smug"
+					and _pending_root.voice.last_played_id.begins_with("tour_1_huangmao:t1_pot_")
+				)
+				var ev_miss_ok: bool = _pending_root._play_tour_opponent_event("ai_miss", false, "rage", 4.6)
+				var expr_miss_ok: bool = (
+					_pending_root.opponent_portrait.get_current_expression() in ["rage", "tilted"]
+					and _pending_root.voice.last_played_id.begins_with("tour_1_huangmao:t1_miss_")
+				)
+				var ev_taunt_ok: bool = _pending_root._play_tour_opponent_event("idle_taunt", false, "taunt", 4.5)
+				var expr_taunt_ok: bool = (
+					_pending_root.opponent_portrait.get_current_expression() == "taunt"
+					and _pending_root.voice.last_played_id.begins_with("tour_1_huangmao:t1_taunt_")
+				)
+				var ev_winp_ok: bool = _pending_root._play_tour_opponent_event("win_player", false, "rage", 5.0)
+				var expr_winp_ok: bool = (
+					_pending_root.opponent_portrait.get_current_expression() == "rage"
+					and _pending_root.voice.last_played_id == "tour_1_huangmao:t1_lose"
+				)
+				st1_reactions_ok = (
+					ev_pot_ok and expr_pot_ok and ev_miss_ok and expr_miss_ok
+					and ev_taunt_ok and expr_taunt_ok and ev_winp_ok and expr_winp_ok
+				)
+		_assert_true(
+			all5_tour_ok and st1_reactions_ok,
+			"38d All 5 Tour stations hide Coach, activate 7-tex live portrait & t1..t5 voices + Stage 1 reactions (all5=%s, st1_rx=%s, notes=%s)" % [
+				str(all5_tour_ok), str(st1_reactions_ok), ",".join(tour5_fail_notes)
+			]
+		)
+
+		# 38e. TourSelectModal renders 5 station cards with opponent portrait TextureRects & 4-stat bars;
+		#      PreMatchModal shows opponent avatar panel for Tour stations and hides it for Custom PVE & Ghost.
+		_pending_root.open_tour_select_modal(0)
+		var ts_open38: bool = _pending_root.tour_select_modal.is_open()
+		var ts_cards38: Array = _pending_root.tour_select_modal._tour_list.get_children()
+		var ts_5_cards_ok: bool = (ts_cards38.size() == 5)
+		var ts_portraits_ok_cnt := 0
+		var ts_stats_ok_cnt := 0
+		for card_n38 in ts_cards38:
+			var has_portrait_tr := false
+			var found_stat_labels: Dictionary = {}
+			var c_stack: Array[Node] = [card_n38]
+			while not c_stack.is_empty():
+				var cn: Node = c_stack.pop_back()
+				if cn is TextureRect and (cn as TextureRect).texture != null:
+					has_portrait_tr = true
+				elif cn is Label:
+					var lt := (cn as Label).text
+					if lt in ["准度", "进攻", "走位", "防守"]:
+						found_stat_labels[lt] = true
+				for c_ch in cn.get_children():
+					c_stack.append(c_ch)
+			if has_portrait_tr:
+				ts_portraits_ok_cnt += 1
+			if found_stat_labels.size() == 4:
+				ts_stats_ok_cnt += 1
+		_pending_root.tour_select_modal.close_modal()
+
+		var pm_tour_opened: bool = _pending_root.open_pre_match_for_tour("tour_2_xingpai")
+		var pm_tour_panel_vis: bool = (
+			_pending_root.pre_match_modal.is_open()
+			and _pending_root.pre_match_modal._opp_card_panel.visible
+			and _pending_root.pre_match_modal._opp_name_lbl.text == "苏晚晴"
+			and _pending_root.pre_match_modal._opp_stats_grid.get_child_count() == 4
+		)
+		var pm_tour_has_avatar_tex := false
+		for av_ch in _pending_root.pre_match_modal._opp_avatar_holder.get_children():
+			if av_ch is TextureRect and (av_ch as TextureRect).texture != null:
+				pm_tour_has_avatar_tex = true
+
+		var pm_pve_opened: bool = _pending_root.open_pre_match_for_custom_pve({
+			"table_id": "xingpai_pro",
+			"difficulty": "medium",
+			"race_to": 2,
+			"allow_top_down": true,
+		})
+		var pm_pve_panel_hidden: bool = (
+			_pending_root.pre_match_modal.is_open()
+			and not _pending_root.pre_match_modal._opp_card_panel.visible
+		)
+
+		_pending_root.pre_match_modal.open_for_ghost({
+			"sub_mode": GhostChallengeMode.GhostSubMode.CERTIFIED,
+			"table_id": "xingpai_pro",
+			"ball_count": 5,
+			"race_to": 3,
+		})
+		var pm_ghost_panel_hidden: bool = (
+			_pending_root.pre_match_modal.is_open()
+			and not _pending_root.pre_match_modal._opp_card_panel.visible
+		)
+		_pending_root.pre_match_modal.close_modal()
+
+		_assert_true(
+			ts_open38 and ts_5_cards_ok and ts_portraits_ok_cnt == 5 and ts_stats_ok_cnt == 5
+			and pm_tour_opened and pm_tour_panel_vis and pm_tour_has_avatar_tex
+			and pm_pve_opened and pm_pve_panel_hidden and pm_ghost_panel_hidden,
+			"38e TourSelectModal 5 portraits+4-stat bars & PreMatchModal Tour/PVE/Ghost avatar toggle (ts=%s/%d/p=%d/s=%d, pm_tour=%s/%s/tex=%s, pm_pve_hid=%s, pm_ghost_hid=%s)" % [
+				str(ts_open38), ts_cards38.size(), ts_portraits_ok_cnt, ts_stats_ok_cnt,
+				str(pm_tour_opened), str(pm_tour_panel_vis), str(pm_tour_has_avatar_tex),
+				str(pm_pve_panel_hidden), str(pm_ghost_panel_hidden)
+			]
+		)
+
+		# 38f. Returning to Free Play, Tutorial Challenge, Custom PVE, LAN PVP, and Main Menu restores 3D Coach & hides portrait.
+		_pending_root.enter_free_play()
+		var fp_ok38: bool = (not _pending_root.coach_avatar.is_mode_hidden() and not _pending_root.opponent_portrait.is_portrait_visible())
+
+		_pending_root.start_challenge_stage(0, false)
+		var ch_ok38: bool = (not _pending_root.coach_avatar.is_mode_hidden() and not _pending_root.opponent_portrait.is_portrait_visible())
+
+		_pending_root.voice.last_played_id = ""
+		_pending_root.enter_pve_match("medium")
+		var custom_pve_ok38: bool = (
+			not _pending_root.coach_avatar.is_mode_hidden()
+			and not _pending_root.opponent_portrait.is_portrait_visible()
+			and _pending_root.voice.last_played_id == "pve_start_medium"
+		)
+
+		_pending_root.enter_lan_pvp_match({
+			"host_name": "Host38",
+			"guest_name": "Guest38",
+			"starter_side": MatchMode.SIDE_HOST,
+			"race_to": 1,
+		})
+		var lan_ok38: bool = (not _pending_root.coach_avatar.is_mode_hidden() and not _pending_root.opponent_portrait.is_portrait_visible())
+
+		_pending_root.enter_main_menu()
+		var menu_ok38: bool = (not _pending_root.coach_avatar.is_mode_hidden() and not _pending_root.opponent_portrait.is_portrait_visible())
+
+		_pending_root.voice.set_voice_settings(
+			bool(saved_v_cfg38.get("enabled", true)),
+			float(saved_v_cfg38.get("volume", 1.0)),
+			str(saved_v_cfg38.get("space", "hall"))
+		)
+		_pending_root.graphics_mgr.apply_all(_pending_root.graphics_settings)
+		_pending_root.progress_store = orig_store38
+		s38_store.clear_all(true)
+
+		_assert_true(
+			fp_ok38 and ch_ok38 and custom_pve_ok38 and lan_ok38 and menu_ok38,
+			"38f Non-tour modes restore 3D Coach & hide opponent portrait (fp=%s, ch=%s, pve=%s, lan=%s, menu=%s)" % [
+				str(fp_ok38), str(ch_ok38), str(custom_pve_ok38), str(lan_ok38), str(menu_ok38)
+			]
+		)
+
 		# Clean up isolated test settings file.
 		if _test_gset != null:
 			_test_gset.delete_file()

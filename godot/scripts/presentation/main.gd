@@ -73,6 +73,7 @@ var dramatic_cam: DramaticCameraDirector = DramaticCameraDirector.new()
 @onready var camera_rig: CameraRig = $CameraRig
 @onready var hud: HudController = $HudController
 @onready var mobile_ctrl: MobileControls = $MobileControls
+@onready var opponent_portrait: OpponentPortraitWidget = $OpponentPortraitWidget
 @onready var shot_callout_hud: ShotCalloutHud = $ShotCalloutHud
 @onready var input_router: InputRouter = $InputRouter
 @onready var menu_ctrl: MenuController = $MenuController
@@ -496,6 +497,8 @@ func set_mobile_mode(enabled: bool) -> void:
 			mobile_ctrl.apply_capabilities(_build_effective_hud_capabilities())
 	if hud != null:
 		hud.set_mobile_compact(enabled)
+	if opponent_portrait != null:
+		opponent_portrait.set_mobile_compact(enabled)
 	_hud_dirty = true
 	_sync_mobile_and_input_state()
 
@@ -536,6 +539,9 @@ func _cleanup_pve_state() -> void:
 		mobile_ctrl.set_bih_cancel_allowed(true)
 	if coach_avatar != null:
 		coach_avatar.cancel_pve_action(true)
+		coach_avatar.set_mode_hidden(false)
+	if opponent_portrait != null:
+		opponent_portrait.hide_portrait()
 	_hide_ball_in_hand_visuals()
 	_bih_mandatory = false
 	_ai_think_elapsed = 0.0
@@ -1165,9 +1171,95 @@ func _format_pvp_rtt() -> String:
 
 
 func _get_coach_world_pos() -> Vector3:
-	if coach_avatar != null:
+	if coach_avatar != null and coach_avatar.is_effectively_enabled():
 		return coach_avatar.get_avatar_world_pos()
 	return Vector3.ZERO
+
+
+func _is_tour_match() -> bool:
+	return app_mode == AppMode.PVE_MATCH and match_mode != null and not match_mode.tour_station_id.is_empty()
+
+
+func _get_active_tour_opponent() -> Dictionary:
+	if not _is_tour_match():
+		return {}
+	return OpponentCatalog.get_opponent_for_station(match_mode.tour_station_id)
+
+
+func _get_pve_opponent_short_name() -> String:
+	if _is_tour_match():
+		var opp := _get_active_tour_opponent()
+		var sn := str(opp.get("short_name", "")).strip_edges()
+		if not sn.is_empty():
+			return sn
+		var st := TourCatalog.get_station(match_mode.tour_station_id)
+		var pn := str(st.get("ai_persona_name", "")).strip_edges()
+		if not pn.is_empty():
+			return pn
+		return "对手"
+	return "小妹"
+
+
+func _sync_tour_coach_and_portrait() -> void:
+	var hide_coach := _is_tour_match()
+	if coach_avatar != null:
+		coach_avatar.set_mode_hidden(hide_coach)
+	if opponent_portrait != null:
+		if hide_coach:
+			var opp := _get_active_tour_opponent()
+			if not opp.is_empty() and bool(opp.get("has_live_portrait", false)):
+				opponent_portrait.set_suppressed_for_overlay(false)
+				opponent_portrait.show_opponent(opp)
+				opponent_portrait.set_mobile_compact(is_mobile_mode)
+			else:
+				opponent_portrait.hide_portrait()
+		else:
+			opponent_portrait.hide_portrait()
+
+
+func _play_tour_opponent_event(
+	event_name: String,
+	queue_mode: bool = false,
+	fallback_expr: String = "",
+	hold_sec: float = 0.0
+) -> bool:
+	var opp := _get_active_tour_opponent()
+	if opp.is_empty():
+		return false
+	var info := voice.play_opponent_event(str(opp.get("id", "")), event_name, queue_mode)
+	if not info.is_empty():
+		if opponent_portrait != null and bool(opp.get("has_live_portrait", false)):
+			var expr := str(info.get("expression", fallback_expr))
+			var sub := str(info.get("subtitle", ""))
+			if not sub.is_empty():
+				opponent_portrait.show_speech(sub, expr, maxf(3.8, hold_sec))
+			elif not expr.is_empty():
+				opponent_portrait.set_expression(expr, hold_sec)
+		return true
+	return false
+
+
+func _update_opponent_portrait_frame() -> void:
+	if opponent_portrait == null:
+		return
+	if not _is_tour_match():
+		return
+	var suppress_p := (
+		_is_any_modal_open()
+		or _best_shot_replay_active
+		or shot_sandbox.active
+		or is_vr_mode
+		or (app_mode == AppMode.MENU)
+		or (phase == PlayPhase.RESULT)
+		or (is_mobile_mode and _error_review_active)
+	)
+	opponent_portrait.set_suppressed_for_overlay(suppress_p)
+	if opponent_portrait.is_portrait_visible():
+		if voice != null:
+			opponent_portrait.set_voice_state(voice.is_speaking(), voice.get_voice_peak_level())
+		var look_x := clampf(sin(aim_yaw) * 0.55, -0.75, 0.75)
+		var look_y := 0.14 if (phase == PlayPhase.SIMULATING or phase == PlayPhase.SETTLING) else 0.0
+		opponent_portrait.set_look_hint(look_x, look_y)
 
 
 func _close_progression_modals() -> void:
@@ -1523,6 +1615,7 @@ func _start_warmup_free_play(table_id: String, aim_mode: String, allow_top_down:
 	app_mode = AppMode.FREE_PLAY
 	active_mode = free_play_mode
 	game_mode = free_play_mode
+	_sync_tour_coach_and_portrait()
 	_apply_rule_policy(warmup_policy, def_aim)
 
 	sand_table.clear_all()
@@ -1571,6 +1664,7 @@ func enter_main_menu(keep_lan: bool = false) -> void:
 	active_mode = free_play_mode
 	game_mode = free_play_mode
 	phase = PlayPhase.AIMING
+	_sync_tour_coach_and_portrait()
 	_sync_stroke_and_miscue_runtime()
 	sand_table.clear_all()
 	aim_assist.clear()
@@ -1623,6 +1717,7 @@ func enter_free_play() -> void:
 	app_mode = AppMode.FREE_PLAY
 	active_mode = free_play_mode
 	game_mode = free_play_mode
+	_sync_tour_coach_and_portrait()
 	_sync_stroke_and_miscue_runtime()
 	sand_table.clear_all()
 	menu_ctrl.hide_all()
@@ -1818,6 +1913,8 @@ func _start_pve_match_internal(
 		tour_station,
 		policy
 	)
+	_sync_tour_coach_and_portrait()
+	_reset_aim_idle_timer()
 	_apply_rule_policy(match_mode.rule_policy)
 	match_mode.record_stroke_mode_used(_effective_realistic_stroke)
 	ball_manager.clear_drop_animations()
@@ -1851,11 +1948,16 @@ func _start_pve_match_internal(
 		mobile_ctrl.set_ai_turn_locked(match_mode.current_turn == MatchMode.Side.AI)
 		mobile_ctrl.set_bih_cancel_allowed(true)
 
-	if coach_avatar != null:
-		coach_avatar.cancel_pve_action(true)
-		coach_avatar.set_app_context("aiming")
-		coach_avatar.trigger_reaction("talk")
-	voice.play_pve_start(match_mode.difficulty)
+	if _is_tour_match():
+		if opponent_portrait != null and opponent_portrait.is_portrait_visible():
+			opponent_portrait.set_ai_turn_active(match_mode.current_turn == MatchMode.Side.AI)
+		_play_tour_opponent_event("start", false, "taunt", 4.6)
+	else:
+		if coach_avatar != null and coach_avatar.is_effectively_enabled():
+			coach_avatar.cancel_pve_action(true)
+			coach_avatar.set_app_context("aiming")
+			coach_avatar.trigger_reaction("talk")
+		voice.play_pve_start(match_mode.difficulty)
 
 	var pve_start_txt := ""
 	if not station_name.is_empty():
@@ -1939,7 +2041,12 @@ func advance_match_frame() -> bool:
 		mobile_ctrl.apply_capabilities(caps)
 		mobile_ctrl.set_bih_cancel_allowed(true)
 
-	if coach_avatar != null:
+	if _is_tour_match():
+		_sync_tour_coach_and_portrait()
+		if opponent_portrait != null and opponent_portrait.is_portrait_visible():
+			opponent_portrait.set_ai_turn_active(match_mode.current_turn == MatchMode.Side.AI)
+			opponent_portrait.set_expression("focus" if match_mode.current_turn == MatchMode.Side.AI else "idle", 0.0, false)
+	elif coach_avatar != null:
 		coach_avatar.cancel_pve_action(true)
 		coach_avatar.set_app_context("aiming")
 
@@ -2262,6 +2369,7 @@ func start_ghost_run(cfg: Dictionary) -> bool:
 	app_mode = AppMode.GHOST_CHALLENGE
 	active_mode = ghost_mode
 	game_mode = ghost_mode
+	_sync_tour_coach_and_portrait()
 	shot_history.clear()
 	_pending_shot_summary = {}
 	_saved_state_for_replay = {}
@@ -2375,6 +2483,7 @@ func resume_daily_first_ghost(daily_id: String = "") -> bool:
 	app_mode = AppMode.GHOST_CHALLENGE
 	active_mode = ghost_mode
 	game_mode = ghost_mode
+	_sync_tour_coach_and_portrait()
 	shot_history.clear()
 	_pending_shot_summary = {}
 	_saved_state_for_replay = {}
@@ -3131,6 +3240,7 @@ func stop_best_shot_replay() -> bool:
 
 	_preview_dirty = true
 	_hud_dirty = true
+	_sync_tour_coach_and_portrait()
 	_sync_mobile_and_input_state()
 	return true
 
@@ -3162,6 +3272,7 @@ func open_stage_select() -> void:
 	voice.stop_voice()
 	_reset_aim_idle_timer()
 	app_mode = AppMode.MENU
+	_sync_tour_coach_and_portrait()
 	sand_table.clear_all()
 	aim_assist.clear()
 	hud.set_coach_guide(false)
@@ -3200,6 +3311,7 @@ func start_challenge_stage(stage_idx: int, show_sand_table: bool = true, mastery
 	app_mode = AppMode.CHALLENGE
 	active_mode = challenge_mode
 	game_mode = challenge_mode
+	_sync_tour_coach_and_portrait()
 	challenge_mode.set_mastery_trial(mastery_trial)
 	var acad_policy := SessionRulePolicy.for_academy(mastery_trial)
 	_apply_rule_policy(acad_policy, AimAssist.MODE_GEOMETRIC_PRO if mastery_trial else AimAssist.MODE_PHYSICS_LAB)
@@ -3272,6 +3384,7 @@ func start_coach_guided() -> void:
 	app_mode = AppMode.CHALLENGE
 	active_mode = challenge_mode
 	game_mode = challenge_mode
+	_sync_tour_coach_and_portrait()
 	current_state = challenge_mode.start_stage(stage, false)
 	challenge_mode.set_guided_mode(true)
 	ball_manager.clear_drop_animations()
@@ -3310,6 +3423,7 @@ func start_challenge_solo() -> void:
 	app_mode = AppMode.CHALLENGE
 	active_mode = challenge_mode
 	game_mode = challenge_mode
+	_sync_tour_coach_and_portrait()
 	challenge_mode.set_guided_mode(false)
 	_apply_stage_start_aim(stage)
 	_update_cue_clearance()
@@ -3619,7 +3733,9 @@ func _begin_ai_turn() -> void:
 	if mobile_ctrl != null:
 		mobile_ctrl.set_ai_turn_locked(true)
 	_refresh_post_shot_ui_state()
-	hud.update_match_hud(match_mode.get_match_snapshot(), "小妹思考中…")
+	if opponent_portrait != null and opponent_portrait.is_portrait_visible():
+		opponent_portrait.set_ai_turn_active(true)
+	hud.update_match_hud(match_mode.get_match_snapshot(), "%s思考中…" % _get_pve_opponent_short_name())
 	ai_player.begin_think(
 		sim_bridge,
 		current_state,
@@ -4473,6 +4589,7 @@ func enter_lan_pvp_match(payload: Dictionary) -> void:
 	app_mode = AppMode.LAN_PVP
 	active_mode = match_mode
 	game_mode = match_mode
+	_sync_tour_coach_and_portrait()
 	shot_history.clear()
 	_pending_shot_summary = {}
 	_saved_state_for_replay = {}
@@ -5596,6 +5713,8 @@ func _process(delta: float) -> void:
 	if not sim_bridge.is_ready():
 		return
 
+	_update_opponent_portrait_frame()
+
 	if is_vr_mode:
 		if vr_session != null and vr_session.consume_pending_first_person_align():
 			vr_session.snap_behind_cue_ball(vr_get_cue_ball_pos(), aim_yaw)
@@ -5756,10 +5875,11 @@ func _process(delta: float) -> void:
 				_ai_focus_pos = ball_manager.get_ball_position(tgt_id)
 			else:
 				_ai_focus_pos = cue_pos_now + Vector3(cos(aim_yaw), 0.0, sin(aim_yaw)) * 0.8
-			if coach_avatar != null:
+			if coach_avatar != null and coach_avatar.is_effectively_enabled():
 				coach_avatar.start_pve_approach(cue_pos_now, aim_yaw, _ai_focus_pos)
-			hud.show_banner("小妹：" + str(_ai_plan.get("plan_summary", "准备出杆")), Color(0.98, 0.78, 0.36), 2.2)
-			hud.update_match_hud(match_mode.get_match_snapshot(), "小妹走位中")
+			var opp_short := _get_pve_opponent_short_name()
+			hud.show_banner("%s：%s" % [opp_short, str(_ai_plan.get("plan_summary", "准备出杆"))], Color(0.98, 0.78, 0.36), 2.2)
+			hud.update_match_hud(match_mode.get_match_snapshot(), ("%s瞄准中" % opp_short) if _is_tour_match() else "小妹走位中")
 			_ai_aim_elapsed = 0.0
 			_ai_cue_power_ratio = 0.0
 			phase = PlayPhase.AI_AIMING
@@ -5781,10 +5901,10 @@ func _process(delta: float) -> void:
 		if not is_vr_mode:
 			camera_rig.update_ai_watch(coach_w_a, cue_pos_a, aim_yaw, delta)
 			table_builder.set_canopy_visible(camera_rig.global_position.y < 1.20)
-		var ready_to_aim := (coach_avatar == null or not coach_avatar.is_avatar_enabled() or coach_avatar.is_pve_ready_to_aim())
+		var ready_to_aim := (coach_avatar == null or not coach_avatar.is_effectively_enabled() or coach_avatar.is_pve_ready_to_aim())
 		if ready_to_aim:
 			if _ai_aim_elapsed <= 0.0:
-				hud.update_match_hud(match_mode.get_match_snapshot(), "小妹出杆中")
+				hud.update_match_hud(match_mode.get_match_snapshot(), "%s出杆中" % _get_pve_opponent_short_name())
 			_ai_aim_elapsed += delta
 			if _ai_aim_elapsed <= 0.95:
 				_ai_cue_power_ratio = 0.14 + 0.10 * sin(_ai_aim_elapsed * TAU / 0.55)
@@ -5794,7 +5914,7 @@ func _process(delta: float) -> void:
 				var base_ratio := 0.14 + 0.10 * sin(0.95 * TAU / 0.55)
 				_ai_cue_power_ratio = lerpf(base_ratio, target_ratio, pull_t * pull_t * (3.0 - 2.0 * pull_t))
 			cue_visual.update_transform(true, cue_pos_a, aim_yaw, _ai_elevation_deg, tip_x, tip_y, _ai_cue_power_ratio, delta)
-			if coach_avatar != null:
+			if coach_avatar != null and coach_avatar.is_effectively_enabled():
 				coach_avatar.set_pve_cue_ray(
 					cue_visual.get_tip_world_pos(),
 					cue_visual.get_shaft_back_dir(),
@@ -5805,13 +5925,13 @@ func _process(delta: float) -> void:
 			if _ai_aim_elapsed >= 1.45:
 				phase = PlayPhase.AI_STRIKING
 				_ai_strike_elapsed = 0.0
-				if coach_avatar != null:
+				if coach_avatar != null and coach_avatar.is_effectively_enabled():
 					coach_avatar.trigger_pve_shoot()
 				cue_visual.trigger_strike(0.025 + _ai_cue_power_ratio * 0.28)
 				_refresh_hud()
 		else:
 			cue_visual.update_transform(false, cue_pos_a, aim_yaw, _ai_elevation_deg, tip_x, tip_y, 0.0, delta)
-			if coach_avatar != null:
+			if coach_avatar != null and coach_avatar.is_effectively_enabled():
 				coach_avatar.update_tracking(_get_active_viewer_pos(), cue_pos_a, aim_yaw, _ai_focus_pos, false)
 		if _hud_dirty:
 			_refresh_hud()
@@ -5832,7 +5952,7 @@ func _process(delta: float) -> void:
 			camera_rig.update_ai_watch(coach_w_s, cue_pos_s, aim_yaw, delta)
 			table_builder.set_canopy_visible(camera_rig.global_position.y < 1.20)
 		cue_visual.update_transform(true, cue_pos_s, aim_yaw, _ai_elevation_deg, tip_x, tip_y, _ai_cue_power_ratio, delta)
-		if coach_avatar != null:
+		if coach_avatar != null and coach_avatar.is_effectively_enabled():
 			coach_avatar.set_pve_cue_ray(
 				cue_visual.get_tip_world_pos(),
 				cue_visual.get_shaft_back_dir(),
@@ -5924,8 +6044,12 @@ func _process(delta: float) -> void:
 	if player_can_idle and phase == PlayPhase.AIMING and not _demo_active and not modal_open:
 		_aim_idle_timer += delta
 		if _idle_nudge_count < 3 and _aim_idle_timer >= _idle_next_threshold and not voice.is_speaking():
-			if voice.play_idle_nudge():
-				if coach_avatar != null:
+			if _is_tour_match():
+				if _play_tour_opponent_event("idle_taunt", false, "taunt", 4.5):
+					_idle_nudge_count += 1
+					_idle_next_threshold = _aim_idle_timer + (24.0 if _idle_nudge_count == 1 else 28.0)
+			elif voice.play_idle_nudge():
+				if coach_avatar != null and coach_avatar.is_effectively_enabled():
 					coach_avatar.trigger_reaction("nudge")
 				_idle_nudge_count += 1
 				_idle_next_threshold = _aim_idle_timer + (28.0 if _idle_nudge_count == 1 else 32.0)
@@ -6648,13 +6772,13 @@ func _on_playback_finished(was_replay: bool) -> void:
 			_pending_sandbox_mastered = true
 			progress_store.record_sandbox_mastered()
 			hud.show_banner("★ 此杆已掌握！可点「返回原局」继续", Color(1.0, 0.86, 0.28), 3.6)
-			if coach_avatar != null:
+			if coach_avatar != null and coach_avatar.is_effectively_enabled():
 				coach_avatar.trigger_reaction("celebrate")
 		else:
 			var sb_ok := bool(sb_eval.get("success", false))
 			var sb_col := Color(0.36, 0.96, 0.68) if sb_ok else (Color(1.0, 0.42, 0.36) if bool(sb_eval.get("scratched", false)) else Color(0.98, 0.82, 0.38))
 			hud.show_banner(str(sb_eval.get("message", "")), sb_col, 2.4)
-			if coach_avatar != null:
+			if coach_avatar != null and coach_avatar.is_effectively_enabled():
 				coach_avatar.trigger_reaction("cheer" if sb_ok else "talk")
 		_sync_sandbox_hud_ui()
 		phase = PlayPhase.SETTLING
@@ -6744,19 +6868,30 @@ func _on_playback_finished(was_replay: bool) -> void:
 
 			if match_mode.stage == SeriesState.MatchStage.FRAME_RESULT:
 				var frame_player_won := (frame_win_side == MatchMode.Side.PLAYER)
-				if coach_avatar != null:
-					coach_avatar.end_pve_shot()
-					coach_avatar.trigger_reaction("cheer" if frame_player_won else "celebrate")
-				voice.play_pve_result(frame_player_won)
+				if _is_tour_match():
+					if opponent_portrait != null:
+						opponent_portrait.set_ai_turn_active(false)
+					_play_tour_opponent_event(
+						"win_player" if frame_player_won else "win_ai",
+						false,
+						"rage" if frame_player_won else "smug",
+						5.0
+					)
+				else:
+					if coach_avatar != null and coach_avatar.is_effectively_enabled():
+						coach_avatar.end_pve_shot()
+						coach_avatar.trigger_reaction("cheer" if frame_player_won else "celebrate")
+					voice.play_pve_result(frame_player_won)
 
 				var next_f := match_mode.frame_index + 1
 				var next_breaker := match_mode.series.compute_breaker_for_frame(next_f)
-				var opp_name := "小妹"
+				var opp_name := _get_pve_opponent_short_name()
+				var opp_full_name := opp_name
 				if not match_mode.tour_station_id.is_empty():
 					var st_info := TourCatalog.get_station(match_mode.tour_station_id)
 					var persona := str(st_info.get("ai_persona_name", "")).strip_edges()
 					if not persona.is_empty():
-						opp_name = persona
+						opp_full_name = persona
 				var clear_badge := ""
 				if frame_player_won:
 					if is_bnr:
@@ -6775,7 +6910,7 @@ func _on_playback_finished(was_replay: bool) -> void:
 					"next_frame": next_f,
 					"next_breaker_side": next_breaker,
 					"next_breaker_name": "你" if next_breaker == MatchMode.Side.PLAYER else opp_name,
-					"opponent_name": opp_name,
+					"opponent_name": opp_full_name,
 					"is_break_and_run": is_bnr and frame_player_won,
 					"is_run_out": is_ro and frame_player_won,
 					"clear_badge": clear_badge,
@@ -6784,7 +6919,7 @@ func _on_playback_finished(was_replay: bool) -> void:
 				_pending_frame_over = true
 				_pending_match_over = false
 				phase = PlayPhase.SETTLING
-				_settle_timer = 1.05
+				_settle_timer = 1.65 if (_is_tour_match() and not _get_active_tour_opponent().is_empty()) else 1.05
 				_settle_token = shot_sandbox.make_token()
 				_refresh_hud()
 				return
@@ -6811,14 +6946,24 @@ func _on_playback_finished(was_replay: bool) -> void:
 			else:
 				_pending_rank_up_text = ""
 
-			if coach_avatar != null:
-				coach_avatar.end_pve_shot()
-				coach_avatar.trigger_reaction("celebrate" if not player_won else "cheer")
-			voice.play_pve_result(player_won)
+			if _is_tour_match():
+				if opponent_portrait != null:
+					opponent_portrait.set_ai_turn_active(false)
+				_play_tour_opponent_event(
+					"win_player" if player_won else "win_ai",
+					false,
+					"rage" if player_won else "smug",
+					5.0
+				)
+			else:
+				if coach_avatar != null and coach_avatar.is_effectively_enabled():
+					coach_avatar.end_pve_shot()
+					coach_avatar.trigger_reaction("celebrate" if not player_won else "cheer")
+				voice.play_pve_result(player_won)
 			_pending_frame_over = false
 			_pending_match_over = true
 			phase = PlayPhase.SETTLING
-			_settle_timer = 1.25
+			_settle_timer = 1.65 if (_is_tour_match() and not _get_active_tour_opponent().is_empty()) else 1.25
 			_settle_token = shot_sandbox.make_token()
 			_refresh_hud()
 			return
@@ -6827,12 +6972,37 @@ func _on_playback_finished(was_replay: bool) -> void:
 			if mobile_ctrl != null:
 				mobile_ctrl.set_ai_turn_locked(false)
 			if shooter == MatchMode.Side.PLAYER:
-				_queue_coach_pot_reaction(summary, false)
+				if _is_tour_match():
+					var cur_streak := maxi(
+						match_mode.player_streak,
+						shot_callout_hud.get_streak_count() if shot_callout_hud != null else 0
+					)
+					var is_notable_pot := (cur_streak >= 2 or _shot_pots_in_stroke >= 2)
+					if not is_notable_pot:
+						var p_callouts := _resolve_shot_callouts(summary)
+						for co in p_callouts:
+							var kind := str(co.get("kind", ""))
+							var tier := int(co.get("tier", 0))
+							var pts := int(co.get("points", 0))
+							if kind in ["bank", "multi_bank", "combo", "carom", "masse", "break_pot"] or tier >= 3 or pts >= 700:
+								is_notable_pot = true
+								break
+					if is_notable_pot:
+						_play_tour_opponent_event("player_great", true, "tilted", 4.0)
+					elif opponent_portrait != null and opponent_portrait.is_portrait_visible():
+						opponent_portrait.set_expression("tilted", 2.2)
+				else:
+					_queue_coach_pot_reaction(summary, false)
 			else:
-				if coach_avatar != null:
-					coach_avatar.end_pve_shot()
-					coach_avatar.trigger_reaction("tease")
-				voice.play_pve_ai_miss()
+				if _is_tour_match():
+					if opponent_portrait != null:
+						opponent_portrait.set_ai_turn_active(false)
+					_play_tour_opponent_event("ai_miss", false, "rage", 4.6)
+				else:
+					if coach_avatar != null and coach_avatar.is_effectively_enabled():
+						coach_avatar.end_pve_shot()
+						coach_avatar.trigger_reaction("tease")
+					voice.play_pve_ai_miss()
 
 			camera_rig.end_shot()
 			user_elevation_deg = 3.0
@@ -6867,12 +7037,22 @@ func _on_playback_finished(was_replay: bool) -> void:
 			if shooter != MatchMode.Side.PLAYER:
 				_refresh_post_shot_ui_state()
 		else:
-			if shooter == MatchMode.Side.PLAYER and foul:
-				voice.play_pve_player_foul()
-			elif shooter == MatchMode.Side.PLAYER and not foul:
-				voice.play_pve_ai_turn()
+			if _is_tour_match():
+				if opponent_portrait != null:
+					opponent_portrait.set_ai_turn_active(true)
+				if shooter == MatchMode.Side.PLAYER and foul:
+					_play_tour_opponent_event("player_foul", false, "smug", 4.4)
+				elif shooter == MatchMode.Side.PLAYER and not foul:
+					_play_tour_opponent_event("ai_turn", false, "taunt", 3.8)
+				else:
+					_play_tour_opponent_event("ai_pot", true, "smug", 4.2)
 			else:
-				voice.queue_pve_ai_pot()
+				if shooter == MatchMode.Side.PLAYER and foul:
+					voice.play_pve_player_foul()
+				elif shooter == MatchMode.Side.PLAYER and not foul:
+					voice.play_pve_ai_turn()
+				else:
+					voice.queue_pve_ai_pot()
 			camera_rig.end_shot()
 			_begin_ai_turn()
 		return
@@ -7181,7 +7361,8 @@ func _finish_settling() -> void:
 		if is_vr_mode:
 			var snap_over := match_mode.get_match_snapshot()
 			var won := int(snap_over.get("winner_side", -1)) == MatchMode.Side.PLAYER
-			_notify_vr_banner("★ 恭喜获胜！按 B/Y 或从菜单再来一局" if won else "◆ 小妹险胜！按 B/Y 或从菜单再战", Color(0.36, 0.98, 0.68) if won else Color(1.0, 0.66, 0.30), 6.0)
+			var opp_vr_name := _get_pve_opponent_short_name()
+			_notify_vr_banner("★ 恭喜获胜！按 B/Y 或从菜单再来一局" if won else ("◆ %s险胜！按 B/Y 或从菜单再战" % opp_vr_name), Color(0.36, 0.98, 0.68) if won else Color(1.0, 0.66, 0.30), 6.0)
 			if vr_world_ui != null and vr_session != null:
 				vr_world_ui.open_menu(vr_session.get_head_world_transform())
 		else:
@@ -8167,6 +8348,7 @@ func _restore_from_sandbox_snapshot(snap: Dictionary) -> void:
 		camera_rig.enforce_no_top_down()
 	camera_rig.update_camera(_get_cue_pos(), aim_yaw, 0.016, true, effective_elevation_deg)
 	_preview_dirty = true
+	_sync_tour_coach_and_portrait()
 	_refresh_post_shot_ui_state()
 	_refresh_hud()
 	_sync_mobile_and_input_state()
@@ -8311,7 +8493,7 @@ func _on_shot_callout_activated(callout: Dictionary, streak: int, hot_tier: int)
 func _reset_aim_idle_timer() -> void:
 	_aim_idle_timer = 0.0
 	_idle_nudge_count = 0
-	_idle_next_threshold = 20.0
+	_idle_next_threshold = 16.0 if not _get_active_tour_opponent().is_empty() else 20.0
 
 
 func _replay_current_stage_briefing() -> void:
@@ -8332,6 +8514,8 @@ func _resolve_shot_callouts(summary: Dictionary) -> Array[Dictionary]:
 
 
 func _queue_coach_pot_reaction(summary: Dictionary, force_great: bool = false) -> String:
+	if _is_tour_match():
+		return ""
 	var callouts := _resolve_shot_callouts(summary)
 	var cat := ShotCalloutClassifier.select_coach_pot_category(callouts, force_great, _shot_hot_tier_upgraded)
 	if cat.is_empty():
@@ -8514,11 +8698,11 @@ func _refresh_hud() -> void:
 	elif phase == PlayPhase.COACH_DEMO_WAIT:
 		activity = "状态：教练示范衔接下一杆…"
 	elif phase == PlayPhase.AI_THINKING:
-		activity = "状态：陪练小妹思考中…"
+		activity = "状态：%s思考中…" % (_get_pve_opponent_short_name() if _is_tour_match() else "陪练小妹")
 	elif phase == PlayPhase.AI_AIMING:
-		activity = "状态：陪练小妹走位瞄准中…"
+		activity = "状态：%s瞄准中…" % _get_pve_opponent_short_name() if _is_tour_match() else "状态：陪练小妹走位瞄准中…"
 	elif phase == PlayPhase.AI_STRIKING:
-		activity = "状态：陪练小妹出杆中…"
+		activity = "状态：%s出杆中…" % (_get_pve_opponent_short_name() if _is_tour_match() else "陪练小妹")
 	elif phase == PlayPhase.REMOTE_WAIT:
 		activity = "状态：%s" % (_remote_hud_status if not _remote_hud_status.is_empty() else "等待对手操作…")
 	elif phase == PlayPhase.SIMULATING:
@@ -8616,6 +8800,8 @@ func _enforce_vr_2d_hidden() -> void:
 		glossary_modal.visible = false
 	if shot_callout_hud != null:
 		shot_callout_hud.visible = false
+	if opponent_portrait != null:
+		opponent_portrait.hide_portrait()
 	if crash_modal != null:
 		crash_modal.visible = false
 	if camera_rig != null:
@@ -8648,10 +8834,11 @@ func _sync_vr_world_ui(delta: float) -> void:
 	if app_mode == AppMode.PVE_MATCH and match_mode != null:
 		mode_cn = "AI 实战对局"
 		var snap := match_mode.get_match_snapshot()
-		var turn_cn := "我方回合" if int(snap.get("current_turn", 0)) == MatchMode.Side.PLAYER else "小妹回合"
+		var opp_vr_lbl := _get_pve_opponent_short_name()
+		var turn_cn := "我方回合" if int(snap.get("current_turn", 0)) == MatchMode.Side.PLAYER else ("%s回合" % opp_vr_lbl)
 		var p_rem: int = (snap.get("player_remaining", []) as Array).size()
 		var ai_rem: int = (snap.get("ai_remaining", []) as Array).size()
-		match_line = "◆ %s  ·  我方剩 %d 球  |  小妹剩 %d 球" % [turn_cn, p_rem, ai_rem]
+		match_line = "◆ %s  ·  我方剩 %d 球  |  %s剩 %d 球" % [turn_cn, p_rem, opp_vr_lbl, ai_rem]
 	elif app_mode == AppMode.CHALLENGE:
 		mode_cn = "单球学院挑战"
 		if _current_stage_idx >= 0 and _current_stage_idx < _stages.size():

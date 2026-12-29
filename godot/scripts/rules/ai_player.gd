@@ -8,21 +8,21 @@ extends RefCounted
 
 const DIFFICULTY_PROFILES: Dictionary = {
 	"easy": {
-		"yaw_sigma_deg": 1.45,
-		"speed_rel_sigma": 0.17,
-		"tip_sigma": 0.14,
+		"yaw_sigma_deg": 0.18,
+		"speed_rel_sigma": 0.075,
+		"tip_sigma": 0.016,
 		"lookahead": 0,
 		"allow_bank": false,
 		"allow_combo": false,
 		"allow_safety": false,
-		"max_candidates": 16,
-		"min_think_sec": 0.65,
-		"bih_pos_jitter": 0.05,
+		"max_candidates": 24,
+		"min_think_sec": 0.55,
+		"bih_pos_jitter": 0.025,
 	},
 	"medium": {
-		"yaw_sigma_deg": 0.58,
-		"speed_rel_sigma": 0.075,
-		"tip_sigma": 0.08,
+		"yaw_sigma_deg": 0.10,
+		"speed_rel_sigma": 0.045,
+		"tip_sigma": 0.010,
 		"lookahead": 1,
 		"allow_bank": true,
 		"allow_combo": true,
@@ -32,9 +32,9 @@ const DIFFICULTY_PROFILES: Dictionary = {
 		"bih_pos_jitter": 0.02,
 	},
 	"hard": {
-		"yaw_sigma_deg": 0.16,
-		"speed_rel_sigma": 0.025,
-		"tip_sigma": 0.03,
+		"yaw_sigma_deg": 0.045,
+		"speed_rel_sigma": 0.022,
+		"tip_sigma": 0.006,
 		"lookahead": 2,
 		"allow_bank": true,
 		"allow_combo": true,
@@ -610,7 +610,7 @@ func _build_direct_candidates(cue_pos: Vector2, active_balls: Dictionary) -> Arr
 	)
 
 	var out: Array[Dictionary] = []
-	var top_limit := 10 if _difficulty == "easy" else (12 if _difficulty == "medium" else 14)
+	var top_limit := 12 if _difficulty == "easy" else (12 if _difficulty == "medium" else 14)
 	for idx in range(mini(opps.size(), top_limit)):
 		var opp := opps[idx]
 		var tid := int(opp["tid"])
@@ -629,6 +629,8 @@ func _build_direct_candidates(cue_pos: Vector2, active_balls: Dictionary) -> Arr
 		var variants: Array[Dictionary] = []
 		if _difficulty == "easy":
 			variants.append({"spd": base_spd, "tx": 0.0, "ty": 0.0})
+			if idx < 6:
+				variants.append({"spd": clampf(base_spd * 0.85, 1.2, 4.8), "tx": 0.0, "ty": 0.0})
 		elif _difficulty == "medium":
 			variants.append({"spd": base_spd, "tx": 0.0, "ty": 0.0})
 			if idx < 6:
@@ -1039,7 +1041,8 @@ func _enqueue_top_refinements() -> void:
 		var ty := float(shot.get("tip_y", 0.0))
 		var tip_mag := sqrt(tx * tx + ty * ty)
 		var is_large_tip := tip_mag >= 0.25 or absf(tx) >= 0.20
-		if not is_tight_pocket and not is_large_tip:
+		var needs_cit_center := (not bool(cand.get("expected_pot", false))) or float(cand.get("cut_angle", 0.0)) >= deg_to_rad(8.0)
+		if not is_tight_pocket and not is_large_tip and not needs_cit_center:
 			continue
 		var base_yaw := float(shot.get("aim_yaw", 0.0))
 		var spd := float(shot.get("cue_speed_mps", shot.get("speed", 2.5)))
