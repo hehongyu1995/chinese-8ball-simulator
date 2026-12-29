@@ -7,18 +7,16 @@
 # ]
 # ///
 """
-Scheme B (Neon Street / Techwear Billiards) Mobile UI Icon & Texture Baker.
+Scheme B (Neon Street · Street-Tech / ZZZ × Streetball Art) mobile UI asset baker.
 
 Generates:
-  - 32 crisp ZZZ x street-ball tactical UI icons (96x96 RGBA, pure white RGB + AA alpha)
-    drawn at 384x384 (4x supersampled) and downsampled via LANCZOS on the alpha channel
-    only to guarantee zero dark-fringing under any Godot modulate tint.
-    Output: godot/assets/textures/ui/icons/ic_<name>.png
-  - 2 seamless industrial street UI textures (pure white RGB + AA alpha):
-    - godot/assets/textures/ui/street_halftone.png (128x128 seamless)
-    - godot/assets/textures/ui/street_hazard_strip.png (256x32 seamless)
-  - 1 high-res visual QA contact sheet:
-    - /tmp/ui_audit_2026/icons_contact_sheet.png
+  - 32 pure-white RGBA 96x96 icons (4x supersampled from 384x384 LANCZOS):
+      godot/assets/textures/ui/icons/ic_<name>.png
+  - 2 seamless tiling pure-white RGBA street-tech textures:
+      godot/assets/textures/ui/street_halftone.png      (128x128)
+      godot/assets/textures/ui/street_hazard_strip.png  (256x32)
+  - Visual QA contact sheet:
+      /tmp/ui_audit_2026/icons_contact_sheet_neon.png
 
 Run via:
     uv run tools/bake_mobile_ui_icons.py
@@ -26,1209 +24,1330 @@ Run via:
 
 from __future__ import annotations
 
+import argparse
 import math
 from pathlib import Path
-from typing import Callable, Iterable, Sequence
+from typing import Callable, Dict, List, Sequence, Tuple
 
 import numpy as np
 from PIL import Image, ImageDraw, ImageFont
 
-REPO_ROOT = Path(__file__).resolve().parent.parent
-ICONS_DIR = REPO_ROOT / "godot" / "assets" / "textures" / "ui" / "icons"
-UI_TEX_DIR = REPO_ROOT / "godot" / "assets" / "textures" / "ui"
-CONTACT_SHEET_PATH = Path("/tmp/ui_audit_2026/icons_contact_sheet.png")
-FONT_PATH = REPO_ROOT / "godot" / "assets" / "fonts" / "NotoSansSC-Medium.otf"
+# ---------------------------------------------------------------------------
+# Constants & Style Tokens (384x384 4x supersampling -> 96x96 RGBA)
+# ---------------------------------------------------------------------------
+SUPERSAMPLE_SIZE = 384
+TARGET_SIZE = 96
+CENTER = 192.0
+SW = 26.0  # Primary stroke width on 384 canvas (~6.5px at 96px)
 
-S = 384          # 4x supersampled canvas size
-OUT = 96         # final icon output size
-WHITE = 255
-BLACK = 0
+ICON_NAMES: Tuple[str, ...] = (
+    "trophy",
+    "ghost",
+    "lan",
+    "academy",
+    "sandbox",
+    "cue",
+    "table",
+    "tip",
+    "gear",
+    "book",
+    "user",
+    "menu",
+    "replay",
+    "cam_top",
+    "cam_pro",
+    "eye_crouch",
+    "play",
+    "close",
+    "check",
+    "lock",
+    "star_fill",
+    "star_empty",
+    "flame",
+    "bolt",
+    "volume",
+    "haptic",
+    "reset",
+    "info",
+    "chevron_right",
+    "calendar",
+    "medal",
+    "target",
+)
 
-Point = tuple[float, float]
+Point = Tuple[float, float]
 
 
 # ---------------------------------------------------------------------------
-# Pure alpha canvas & crisp geometric drawing helpers (at 384x384)
+# Vector / Geometry Primitives on 384x384 Grayscale Alpha Mask
 # ---------------------------------------------------------------------------
-
-def new_mask() -> Image.Image:
-    return Image.new("L", (S, S), 0)
-
-
-def mask_to_white_rgba(mask_hi: Image.Image, out_size: int = OUT) -> Image.Image:
-    """Downsample single-channel alpha mask with LANCZOS and pair with pure white RGB."""
-    alpha = mask_hi.resize((out_size, out_size), Image.Resampling.LANCZOS)
-    w = Image.new("L", (out_size, out_size), 255)
-    return Image.merge("RGBA", (w, w, w, alpha))
+def new_canvas() -> Tuple[Image.Image, ImageDraw.ImageDraw]:
+    img = Image.new("L", (SUPERSAMPLE_SIZE, SUPERSAMPLE_SIZE), 0)
+    return img, ImageDraw.Draw(img)
 
 
-def composite_alpha(dst: Image.Image, src: Image.Image, subtract: bool = False) -> Image.Image:
-    da = np.asarray(dst, dtype=np.float32) / 255.0
-    sa = np.asarray(src, dtype=np.float32) / 255.0
-    if subtract:
-        out = da * (1.0 - sa)
+def mask_to_pure_white_rgba(mask_hi: Image.Image, target_wh: Tuple[int, int]) -> Image.Image:
+    alpha = mask_hi.resize(target_wh, Image.Resampling.LANCZOS)
+    white = Image.new("L", target_wh, 255)
+    return Image.merge("RGBA", (white, white, white, alpha))
+
+
+def rot_pt(pt: Point, cx: float, cy: float, deg: float) -> Point:
+    rad = math.radians(deg)
+    ca, sa = math.cos(rad), math.sin(rad)
+    dx, dy = pt[0] - cx, pt[1] - cy
+    return (cx + dx * ca - dy * sa, cy + dx * sa + dy * ca)
+
+
+def rot_pts(pts: Sequence[Point], cx: float, cy: float, deg: float) -> List[Point]:
+    return [rot_pt(p, cx, cy, deg) for p in pts]
+
+
+def chamfer_rect_pts(
+    x0: float,
+    y0: float,
+    x1: float,
+    y1: float,
+    c: float | Tuple[float, float, float, float] = 18.0,
+) -> List[Point]:
+    if isinstance(c, (int, float)):
+        ctl = ctr = cbr = cbl = float(c)
     else:
-        out = np.clip(da + sa * (1.0 - da), 0.0, 1.0)
-    return Image.fromarray(np.round(out * 255.0).astype(np.uint8), mode="L")
+        ctl, ctr, cbr, cbl = [float(v) for v in c]
+    pts: List[Point] = []
+    # Top-left
+    if ctl > 0:
+        pts.extend([(x0, y0 + ctl), (x0 + ctl, y0)])
+    else:
+        pts.append((x0, y0))
+    # Top-right
+    if ctr > 0:
+        pts.extend([(x1 - ctr, y0), (x1, y0 + ctr)])
+    else:
+        pts.append((x1, y0))
+    # Bottom-right
+    if cbr > 0:
+        pts.extend([(x1, y1 - cbr), (x1 - cbr, y1)])
+    else:
+        pts.append((x1, y1))
+    # Bottom-left
+    if cbl > 0:
+        pts.extend([(x0 + cbl, y1), (x0, y1 - cbl)])
+    else:
+        pts.append((x0, y1))
+    return pts
 
 
-def chamfer_poly(pts: Sequence[Point], bevel: float | Sequence[float]) -> list[Point]:
-    """Chamfer every vertex of a closed polygon by a distance `bevel`."""
+def chamfer_poly(pts: Sequence[Point], chamfer: float) -> List[Point]:
+    """Cut every vertex of a closed polygon by `chamfer` px along adjacent edges."""
     n = len(pts)
-    out: list[Point] = []
+    out: List[Point] = []
     for i in range(n):
-        b = bevel[i] if isinstance(bevel, (list, tuple)) else bevel
-        if b <= 0.0:
-            out.append(pts[i])
-            continue
         p_prev = pts[(i - 1) % n]
         p_curr = pts[i]
         p_next = pts[(i + 1) % n]
-        v1 = (p_prev[0] - p_curr[0], p_prev[1] - p_curr[1])
-        v2 = (p_next[0] - p_curr[0], p_next[1] - p_curr[1])
-        l1 = math.hypot(*v1)
-        l2 = math.hypot(*v2)
-        if l1 < 1e-5 or l2 < 1e-5:
+        v1x, v1y = p_prev[0] - p_curr[0], p_prev[1] - p_curr[1]
+        v2x, v2y = p_next[0] - p_curr[0], p_next[1] - p_curr[1]
+        l1 = math.hypot(v1x, v1y)
+        l2 = math.hypot(v2x, v2y)
+        if l1 < 1e-4 or l2 < 1e-4:
             out.append(p_curr)
             continue
-        d1 = min(b, l1 * 0.48)
-        d2 = min(b, l2 * 0.48)
-        out.append((p_curr[0] + v1[0] / l1 * d1, p_curr[1] + v1[1] / l1 * d1))
-        out.append((p_curr[0] + v2[0] / l2 * d2, p_curr[1] + v2[1] / l2 * d2))
+        d1 = min(chamfer, l1 * 0.45)
+        d2 = min(chamfer, l2 * 0.45)
+        out.append((p_curr[0] + v1x / l1 * d1, p_curr[1] + v1y / l1 * d1))
+        out.append((p_curr[0] + v2x / l2 * d2, p_curr[1] + v2y / l2 * d2))
     return out
 
 
-def chamfer_rect(x0: float, y0: float, x1: float, y1: float, b: float | Sequence[float]) -> list[Point]:
-    return chamfer_poly([(x0, y0), (x1, y0), (x1, y1), (x0, y1)], b)
+def draw_poly(draw: ImageDraw.ImageDraw, pts: Sequence[Point], fill: int = 255) -> None:
+    draw.polygon([(round(x, 2), round(y, 2)) for x, y in pts], fill=fill)
 
 
-def regular_poly(cx: float, cy: float, r: float, sides: int, rot_deg: float = -90.0) -> list[Point]:
-    pts: list[Point] = []
-    for i in range(sides):
-        a = math.radians(rot_deg + i * (360.0 / sides))
-        pts.append((cx + r * math.cos(a), cy + r * math.sin(a)))
-    return pts
-
-
-def star_poly(cx: float, cy: float, r_out: float, r_in: float, points: int = 5, rot_deg: float = -90.0) -> list[Point]:
-    pts: list[Point] = []
-    for i in range(points * 2):
-        r = r_out if i % 2 == 0 else r_in
-        a = math.radians(rot_deg + i * (180.0 / points))
-        pts.append((cx + r * math.cos(a), cy + r * math.sin(a)))
-    return pts
-
-
-def stroke_polyline_poly(p0: Point, p1: Point, width: float) -> list[Point]:
-    """Flat-capped crisp thick segment polygon."""
-    dx = p1[0] - p0[0]
-    dy = p1[1] - p0[1]
-    L = math.hypot(dx, dy)
-    if L < 1e-5:
-        return []
-    nx = -dy / L * (width * 0.5)
-    ny = dx / L * (width * 0.5)
-    return [
-        (p0[0] + nx, p0[1] + ny),
-        (p1[0] + nx, p1[1] + ny),
-        (p1[0] - nx, p1[1] - ny),
-        (p0[0] - nx, p0[1] - ny),
-    ]
-
-
-def draw_thick_arc(
+def draw_circle(
     draw: ImageDraw.ImageDraw,
     cx: float,
     cy: float,
-    r_mid: float,
-    thickness: float,
-    start_deg: float,
-    end_deg: float,
-    fill: int = WHITE,
-    steps: int = 96,
-    round_caps: bool = False,
+    r: float,
+    fill: int = 255,
+    steps: int = 72,
 ) -> None:
-    """Crisp ring-sector arc polygon with exact flat radial ends (or round caps)."""
-    r_in = r_mid - thickness * 0.5
-    r_out = r_mid + thickness * 0.5
-    if end_deg < start_deg:
-        start_deg, end_deg = end_deg, start_deg
-    span = end_deg - start_deg
-    n = max(8, int(steps * max(span, 10.0) / 360.0))
-    outer: list[Point] = []
-    inner: list[Point] = []
-    for i in range(n + 1):
-        a = math.radians(start_deg + span * (i / n))
-        ca, sa = math.cos(a), math.sin(a)
+    pts = [
+        (cx + r * math.cos(2.0 * math.pi * i / steps), cy + r * math.sin(2.0 * math.pi * i / steps))
+        for i in range(steps)
+    ]
+    draw_poly(draw, pts, fill=fill)
+
+
+def draw_ring(
+    draw: ImageDraw.ImageDraw,
+    cx: float,
+    cy: float,
+    r_out: float,
+    r_in: float,
+    fill: int = 255,
+    steps: int = 96,
+) -> None:
+    draw_circle(draw, cx, cy, r_out, fill=fill, steps=steps)
+    if r_in > 0:
+        draw_circle(draw, cx, cy, r_in, fill=0, steps=steps)
+
+
+def draw_arc_band(
+    draw: ImageDraw.ImageDraw,
+    cx: float,
+    cy: float,
+    r_out: float,
+    r_in: float,
+    deg_start: float,
+    deg_end: float,
+    fill: int = 255,
+    steps: int = 72,
+) -> None:
+    """Analytical annular arc polygon (angles in degrees, 0=right, 90=down)."""
+    outer: List[Point] = []
+    inner: List[Point] = []
+    for i in range(steps + 1):
+        t = i / steps
+        ang = math.radians(deg_start + (deg_end - deg_start) * t)
+        ca, sa = math.cos(ang), math.sin(ang)
         outer.append((cx + r_out * ca, cy + r_out * sa))
         inner.append((cx + r_in * ca, cy + r_in * sa))
-    poly = outer + list(reversed(inner))
-    draw.polygon(poly, fill=fill)
-    if round_caps:
-        hr = thickness * 0.5
-        for deg in (start_deg, end_deg):
-            a = math.radians(deg)
-            px = cx + r_mid * math.cos(a)
-            py = cy + r_mid * math.sin(a)
-            draw.ellipse([px - hr, py - hr, px + hr, py + hr], fill=fill)
+    draw_poly(draw, outer + list(reversed(inner)), fill=fill)
 
 
-def draw_ring(draw: ImageDraw.ImageDraw, cx: float, cy: float, r_out: float, r_in: float, fill: int = WHITE) -> None:
-    draw.ellipse([cx - r_out, cy - r_out, cx + r_out, cy + r_out], fill=fill)
-    if r_in > 0:
-        draw.ellipse([cx - r_in, cy - r_in, cx + r_in, cy + r_in], fill=BLACK)
+def draw_seg(
+    draw: ImageDraw.ImageDraw,
+    p0: Point,
+    p1: Point,
+    width: float,
+    fill: int = 255,
+    cap: str = "butt",
+) -> None:
+    """Draw an exact analytical stroked line segment."""
+    dx, dy = p1[0] - p0[0], p1[1] - p0[1]
+    length = math.hypot(dx, dy)
+    if length < 1e-5:
+        if cap == "round":
+            draw_circle(draw, p0[0], p0[1], width * 0.5, fill=fill)
+        return
+    ux, uy = dx / length, dy / length
+    nx, ny = -uy * (width * 0.5), ux * (width * 0.5)
+    ext = width * 0.5 if cap == "square" else 0.0
+    a = (p0[0] - ux * ext, p0[1] - uy * ext)
+    b = (p1[0] + ux * ext, p1[1] + uy * ext)
+    if cap == "chamfer":
+        c = width * 0.30
+        pts = [
+            (p0[0] + ux * c + nx, p0[1] + uy * c + ny),
+            (p1[0] - ux * c + nx, p1[1] - uy * c + ny),
+            (p1[0] + nx * 0.55, p1[1] + ny * 0.55),
+            (p1[0] - nx * 0.55, p1[1] - ny * 0.55),
+            (p1[0] - ux * c - nx, p1[1] - uy * c - ny),
+            (p0[0] + ux * c - nx, p0[1] + uy * c - ny),
+            (p0[0] - nx * 0.55, p0[1] - ny * 0.55),
+            (p0[0] + nx * 0.55, p0[1] + ny * 0.55),
+        ]
+        draw_poly(draw, pts, fill=fill)
+        return
+    pts = [
+        (a[0] + nx, a[1] + ny),
+        (b[0] + nx, b[1] + ny),
+        (b[0] - nx, b[1] - ny),
+        (a[0] - nx, a[1] - ny),
+    ]
+    draw_poly(draw, pts, fill=fill)
+    if cap == "round":
+        draw_circle(draw, p0[0], p0[1], width * 0.5, fill=fill, steps=36)
+        draw_circle(draw, p1[0], p1[1], width * 0.5, fill=fill, steps=36)
 
 
-def draw_thick_stroke_path(
+def draw_polyline(
     draw: ImageDraw.ImageDraw,
     pts: Sequence[Point],
     width: float,
     closed: bool = False,
-    fill: int = WHITE,
-    miter_limit: float = 2.6,
+    join: str = "miter",
+    miter_limit: float = 2.4,
+    cap: str = "butt",
+    fill: int = 255,
 ) -> None:
-    """Draw a uniform crisp flat/miter-joined stroke along a polyline."""
-    if len(pts) < 2:
-        return
-    segs = list(pts)
-    n = len(segs)
-    if closed:
-        # Build offset outer and inner polygons using edge normals & miter intersection
-        def edge_normal(a: Point, b: Point) -> Point:
-            dx, dy = b[0] - a[0], b[1] - a[1]
-            L = math.hypot(dx, dy) or 1.0
-            return (-dy / L, dx / L)
-
-        def intersect_lines(p1: Point, d1: Point, p2: Point, d2: Point) -> Point | None:
-            det = d1[0] * d2[1] - d1[1] * d2[0]
-            if abs(det) < 1e-6:
-                return None
-            t = ((p2[0] - p1[0]) * d2[1] - (p2[1] - p1[1]) * d2[0]) / det
-            return (p1[0] + t * d1[0], p1[1] + t * d1[1])
-
-        def offset_poly(sign: float) -> list[Point]:
-            hw = width * 0.5 * sign
-            res: list[Point] = []
-            for i in range(n):
-                p_prev = segs[(i - 1) % n]
-                p_curr = segs[i]
-                p_next = segs[(i + 1) % n]
-                n1 = edge_normal(p_prev, p_curr)
-                n2 = edge_normal(p_curr, p_next)
-                d1 = (p_curr[0] - p_prev[0], p_curr[1] - p_prev[1])
-                d2 = (p_next[0] - p_curr[0], p_next[1] - p_curr[1])
-                o1 = (p_curr[0] + n1[0] * hw, p_curr[1] + n1[1] * hw)
-                o2 = (p_curr[0] + n2[0] * hw, p_curr[1] + n2[1] * hw)
-                ip = intersect_lines(o1, d1, o2, d2)
-                if ip is None or math.hypot(ip[0] - p_curr[0], ip[1] - p_curr[1]) > abs(hw) * miter_limit:
-                    res.append(o1)
-                    res.append(o2)
-                else:
-                    res.append(ip)
-            return res
-
-        # Use SDF-style polygon fill minus inner polygon for guaranteed no self-overlap holes
-        # Determine winding
-        area = sum(segs[i][0] * segs[(i + 1) % n][1] - segs[(i + 1) % n][0] * segs[i][1] for i in range(n))
-        outer_sign = -1.0 if area > 0 else 1.0
-        inner_sign = -outer_sign
-        draw.polygon(offset_poly(outer_sign), fill=fill)
-        draw.polygon(offset_poly(inner_sign), fill=BLACK)
-        return
-
-    # Open polyline: flat caps + clean miter joints via segment quads + corner fills
-    def seg_dir(a: Point, b: Point) -> Point:
-        dx, dy = b[0] - a[0], b[1] - a[1]
-        L = math.hypot(dx, dy) or 1.0
-        return (dx / L, dy / L)
-
-    hw = width * 0.5
-    left_pts: list[Point] = []
-    right_pts: list[Point] = []
-
-    def intersect_lines(p1: Point, d1: Point, p2: Point, d2: Point) -> Point | None:
-        det = d1[0] * d2[1] - d1[1] * d2[0]
-        if abs(det) < 1e-6:
-            return None
-        t = ((p2[0] - p1[0]) * d2[1] - (p2[1] - p1[1]) * d2[0]) / det
-        return (p1[0] + t * d1[0], p1[1] + t * d1[1])
-
-    for i in range(n):
-        if i == 0:
-            d = seg_dir(segs[0], segs[1])
-            nx, ny = -d[1] * hw, d[0] * hw
-            left_pts.append((segs[0][0] + nx, segs[0][1] + ny))
-            right_pts.append((segs[0][0] - nx, segs[0][1] - ny))
-        elif i == n - 1:
-            d = seg_dir(segs[n - 2], segs[n - 1])
-            nx, ny = -d[1] * hw, d[0] * hw
-            left_pts.append((segs[-1][0] + nx, segs[-1][1] + ny))
-            right_pts.append((segs[-1][0] - nx, segs[-1][1] - ny))
-        else:
-            d1 = seg_dir(segs[i - 1], segs[i])
-            d2 = seg_dir(segs[i], segs[i + 1])
-            n1 = (-d1[1] * hw, d1[0] * hw)
-            n2 = (-d2[1] * hw, d2[0] * hw)
-            lp = intersect_lines((segs[i][0] + n1[0], segs[i][1] + n1[1]), d1,
-                                 (segs[i][0] + n2[0], segs[i][1] + n2[1]), d2)
-            rp = intersect_lines((segs[i][0] - n1[0], segs[i][1] - n1[1]), d1,
-                                 (segs[i][0] - n2[0], segs[i][1] - n2[1]), d2)
-            if lp is None or math.hypot(lp[0] - segs[i][0], lp[1] - segs[i][1]) > hw * miter_limit:
-                left_pts.append((segs[i][0] + n1[0], segs[i][1] + n1[1]))
-                left_pts.append((segs[i][0] + n2[0], segs[i][1] + n2[1]))
-            else:
-                left_pts.append(lp)
-            if rp is None or math.hypot(rp[0] - segs[i][0], rp[1] - segs[i][1]) > hw * miter_limit:
-                right_pts.append((segs[i][0] - n1[0], segs[i][1] - n1[1]))
-                right_pts.append((segs[i][0] - n2[0], segs[i][1] - n2[1]))
-            else:
-                right_pts.append(rp)
-    draw.polygon(left_pts + list(reversed(right_pts)), fill=fill)
-
-
-def draw_polyline_sdf(mask: Image.Image, pts: Sequence[Point], width: float, closed: bool = False) -> Image.Image:
-    """Exact rounded-stroke or crisp-chamfer polyline via Pillow fallback."""
-    d = ImageDraw.Draw(mask)
-    draw_thick_stroke_path(d, pts, width, closed=closed, fill=WHITE)
-    return mask
-
-
-def stroke_closed_sdf(size: int, poly: Sequence[Point], width: float, bevel: float = 0.0) -> Image.Image:
-    """Exact uniform-width closed polygon stroke using numpy point-to-segment distance."""
-    pts = list(poly)
-    if bevel > 0.0:
-        pts = chamfer_poly(pts, bevel)
+    """Clean analytical polyline with exact miter/bevel joins."""
     n = len(pts)
-    ys, xs = np.mgrid[0:size, 0:size].astype(np.float32)
-    min_d2 = np.full((size, size), 1e12, dtype=np.float32)
-    for i in range(n):
-        ax, ay = pts[i]
-        bx, by = pts[(i + 1) % n]
-        vx, vy = bx - ax, by - ay
-        l2 = vx * vx + vy * vy
-        if l2 < 1e-6:
-            continue
-        t = np.clip(((xs - ax) * vx + (ys - ay) * vy) / l2, 0.0, 1.0)
-        px = ax + t * vx
-        py = ay + t * vy
-        d2 = (xs - px) ** 2 + (ys - py) ** 2
-        min_d2 = np.minimum(min_d2, d2)
-    dist = np.sqrt(min_d2)
+    if n < 2:
+        return
+    segs = n if closed else n - 1
+    for i in range(segs):
+        draw_seg(draw, pts[i], pts[(i + 1) % n], width, fill=fill, cap="butt")
+
+    # Join vertices
     hw = width * 0.5
-    alpha = np.clip(hw + 0.75 - dist, 0.0, 1.0)
-    return Image.fromarray(np.round(alpha * 255.0).astype(np.uint8), mode="L")
+    v_indices = range(n) if closed else range(1, n - 1)
+    for i in v_indices:
+        p_prev = pts[(i - 1) % n]
+        p_curr = pts[i]
+        p_next = pts[(i + 1) % n]
+        d1x, d1y = p_curr[0] - p_prev[0], p_curr[1] - p_prev[1]
+        d2x, d2y = p_next[0] - p_curr[0], p_next[1] - p_curr[1]
+        l1, l2 = math.hypot(d1x, d1y), math.hypot(d2x, d2y)
+        if l1 < 1e-4 or l2 < 1e-4:
+            continue
+        u1x, u1y = d1x / l1, d1y / l1
+        u2x, u2y = d2x / l2, d2y / l2
+        # Cross product tells which side is the outer turn
+        cross = u1x * u2y - u1y * u2x
+        if abs(cross) < 1e-4:
+            continue
+        sign = 1.0 if cross > 0 else -1.0
+        n1x, n1y = -u1y * sign * hw, u1x * sign * hw
+        n2x, n2y = -u2y * sign * hw, u2x * sign * hw
+        # Actually outer normals point opposite to the turn side
+        n1x, n1y = -n1x, -n1y
+        n2x, n2y = -n2x, -n2y
+        o1 = (p_curr[0] + n1x, p_curr[1] + n1y)
+        o2 = (p_curr[0] + n2x, p_curr[1] + n2y)
+        if join == "round":
+            draw_circle(draw, p_curr[0], p_curr[1], hw, fill=fill, steps=32)
+        elif join == "bevel":
+            draw_poly(draw, [p_curr, o1, o2], fill=fill)
+        else:
+            # Intersect o1 + t*u1 = o2 + s*u2
+            denom = u1x * u2y - u1y * u2x
+            if abs(denom) > 1e-5:
+                t = ((o2[0] - o1[0]) * u2y - (o2[1] - o1[1]) * u2x) / denom
+                miter_pt = (o1[0] + t * u1x, o1[1] + t * u1y)
+                dist = math.hypot(miter_pt[0] - p_curr[0], miter_pt[1] - p_curr[1])
+                if dist <= hw * miter_limit:
+                    draw_poly(draw, [p_curr, o1, miter_pt, o2], fill=fill)
+                else:
+                    draw_poly(draw, [p_curr, o1, o2], fill=fill)
+            else:
+                draw_poly(draw, [p_curr, o1, o2], fill=fill)
+
+    if not closed and cap == "round":
+        draw_circle(draw, pts[0][0], pts[0][1], hw, fill=fill, steps=32)
+        draw_circle(draw, pts[-1][0], pts[-1][1], hw, fill=fill, steps=32)
 
 
-def stroke_closed_sharp_miter(poly: Sequence[Point], width: float) -> Image.Image:
-    """Draw a closed polygon outline with razor-sharp miter corners."""
-    m = new_mask()
-    d = ImageDraw.Draw(m)
-    draw_thick_stroke_path(d, poly, width, closed=True, fill=WHITE, miter_limit=3.6)
-    return m
-
-
-def rotate_pts(pts: Sequence[Point], cx: float, cy: float, deg: float) -> list[Point]:
-    a = math.radians(deg)
-    ca, sa = math.cos(a), math.sin(a)
-    out: list[Point] = []
-    for x, y in pts:
-        rx, ry = x - cx, y - cy
-        out.append((cx + rx * ca - ry * sa, cy + rx * sa + ry * ca))
-    return out
-
-
-# ---------------------------------------------------------------------------
-# 32 Individual ZZZ x Street-Ball Techwear Icons
-# Safe area roughly 44..340 on 384x384 canvas.
-# ---------------------------------------------------------------------------
-
-def ic_trophy() -> Image.Image:
-    m = new_mask()
-    d = ImageDraw.Draw(m)
-    # Handles (bold angular C brackets)
-    left_h = [(108, 92), (56, 92), (52, 166), (112, 198)]
-    right_h = [(276, 92), (328, 92), (332, 166), (272, 198)]
-    draw_thick_stroke_path(d, chamfer_poly(left_h, 14), 24, closed=False, fill=WHITE)
-    draw_thick_stroke_path(d, chamfer_poly(right_h, 14), 24, closed=False, fill=WHITE)
-    # Cup bowl (bold chamfered goblet)
-    bowl = chamfer_poly([
-        (104, 62), (280, 62),
-        (268, 178), (222, 232),
-        (162, 232), (116, 178),
-    ], [8, 8, 22, 20, 20, 22])
-    d.polygon(bowl, fill=WHITE)
-    # Diagonal ZZZ sheen cutout in bowl
-    d.polygon([(142, 92), (168, 92), (154, 174), (132, 152)], fill=BLACK)
-    # Horizontal notch gap separating stem
-    d.rectangle([140, 232, 244, 248], fill=BLACK)
-    # Stem
-    d.polygon([(166, 248), (218, 248), (224, 286), (160, 286)], fill=WHITE)
-    # Stepped base
-    base = chamfer_poly([(106, 294), (278, 294), (294, 330), (90, 330)], [10, 10, 6, 6])
-    d.polygon(base, fill=WHITE)
-    # Center star cut in cup? Tiny crisp diamond notch in base instead
-    d.polygon([(192, 304), (206, 312), (192, 320), (178, 312)], fill=BLACK)
-    return m
-
-
-def draw_tangent_arrowhead(
+def draw_chamfer_frame(
     draw: ImageDraw.ImageDraw,
+    x0: float,
+    y0: float,
+    x1: float,
+    y1: float,
+    c: float,
+    stroke: float = SW,
+    fill: int = 255,
+) -> None:
+    draw_poly(draw, chamfer_rect_pts(x0, y0, x1, y1, c), fill=fill)
+    c_in = max(0.0, c - stroke * 0.42)
+    draw_poly(
+        draw,
+        chamfer_rect_pts(x0 + stroke, y0 + stroke, x1 - stroke, y1 - stroke, c_in),
+        fill=0,
+    )
+
+
+def star_pts(
     cx: float,
     cy: float,
-    r_mid: float,
-    angle_deg: float,
-    clockwise: bool,
-    length: float = 78.0,
-    half_width: float = 52.0,
-    fill: int = WHITE,
-) -> None:
-    """Draw a crisp arrowhead mathematically aligned to the tangent of an arc."""
-    a = math.radians(angle_deg)
-    # Outward radial unit vector
-    rx, ry = math.cos(a), math.sin(a)
-    # Tangent unit vector in screen coords (y-down: increasing angle is clockwise!)
-    if clockwise:
-        tx, ty = -ry, rx
-    else:
-        tx, ty = ry, -rx
-    bx = cx + r_mid * rx
-    by = cy + r_mid * ry
-    # Slight overlap backwards into the arc for a seamless miter join
-    back_x = bx - tx * (length * 0.18)
-    back_y = by - ty * (length * 0.18)
-    tip = (bx + tx * (length * 0.82), by + ty * (length * 0.82))
-    p_out = (back_x + rx * half_width, back_y + ry * half_width)
-    p_in = (back_x - rx * half_width, back_y - ry * half_width)
-    draw.polygon([tip, p_out, p_in], fill=fill)
+    r_out: float,
+    r_in: float,
+    n: int = 5,
+    rot_deg: float = -90.0,
+) -> List[Point]:
+    pts: List[Point] = []
+    for i in range(n * 2):
+        r = r_out if i % 2 == 0 else r_in
+        ang = math.radians(rot_deg + i * 180.0 / n)
+        pts.append((cx + r * math.cos(ang), cy + r * math.sin(ang)))
+    return pts
 
 
-def ic_ghost() -> Image.Image:
-    m = new_mask()
-    d = ImageDraw.Draw(m)
-    # Bold street-ghost silhouette: wide round dome head + crisp 3-tooth jagged hem
-    d.ellipse([70, 44, 314, 268], fill=WHITE)
-    body = [(70, 156), (314, 156), (314, 330), (260, 290), (192, 338), (124, 290), (70, 330)]
-    d.polygon(body, fill=WHITE)
-    # Clean sharp visor mask cutout higher on the dome
-    visor = chamfer_poly([(102, 102), (282, 102), (268, 162), (192, 152), (116, 162)], [14, 14, 18, 10, 18])
-    d.polygon(visor, fill=BLACK)
-    # Menacing slanted glowing eyes inside visor
-    d.polygon([(124, 118), (176, 134), (166, 148), (124, 140)], fill=WHITE)
-    d.polygon([(260, 118), (208, 134), (218, 148), (260, 140)], fill=WHITE)
-    # Crisp figure-"8" carved below visor: draw BOTH black outer lobes first, then BOTH white inner holes!
-    r1_o, r1_i = 23, 8
-    r2_o, r2_i = 27, 10
-    y1, y2 = 200, 244
-    d.ellipse([192 - r1_o, y1 - r1_o, 192 + r1_o, y1 + r1_o], fill=BLACK)
-    d.ellipse([192 - r2_o, y2 - r2_o, 192 + r2_o, y2 + r2_o], fill=BLACK)
-    d.ellipse([192 - r1_i, y1 - r1_i, 192 + r1_i, y1 + r1_i], fill=WHITE)
-    d.ellipse([192 - r2_i, y2 - r2_i, 192 + r2_i, y2 + r2_i], fill=WHITE)
-    return m
-
-
-def ic_lan() -> Image.Image:
-    m = new_mask()
-    d = ImageDraw.Draw(m)
-    # Upper Wi-Fi arcs radiating up from central broadcast hub
-    cx, cy = 192, 218
-    draw_thick_arc(d, cx, cy, 136, 26, 224, 316, fill=WHITE)
-    draw_thick_arc(d, cx, cy, 82, 26, 220, 320, fill=WHITE)
-    # Central core diamond node
-    d.polygon([(cx, cy - 30), (cx + 30, cy), (cx, cy + 30), (cx - 30, cy)], fill=WHITE)
-    # Vertical trunk down to dual-endpoint LAN bus
-    d.rectangle([cx - 12, cy + 28, cx + 12, 286], fill=WHITE)
-    # Horizontal link bar
-    d.rectangle([92, 276, 292, 300], fill=WHITE)
-    # Left & Right chamfered terminal nodes (dual-end LAN)
-    d.polygon(chamfer_rect(48, 254, 112, 322, 10), fill=WHITE)
-    d.polygon(chamfer_rect(272, 254, 336, 322, 10), fill=WHITE)
-    # Cutout inner dots in terminals
-    d.polygon(chamfer_rect(68, 276, 92, 300, 4), fill=BLACK)
-    d.polygon(chamfer_rect(292, 276, 316, 300, 4), fill=BLACK)
-    return m
-
-
-def ic_academy() -> Image.Image:
-    m = new_mask()
-    d = ImageDraw.Draw(m)
-    # Mortarboard diamond top (bold, sharp horizontal span)
-    top = [(192, 62), (344, 146), (192, 224), (40, 146)]
-    d.polygon(top, fill=WHITE)
-    # Lower skull band separated by crisp black groove
-    cap_cut = [(92, 186), (192, 238), (292, 186), (292, 214), (192, 264), (92, 214)]
-    d.polygon(cap_cut, fill=BLACK)
-    cap_base = chamfer_poly([
-        (106, 204), (192, 250), (278, 204),
-        (278, 276), (192, 318), (106, 276),
-    ], [0, 0, 0, 16, 12, 16])
-    d.polygon(cap_base, fill=WHITE)
-    # Tassel string seamlessly anchored to right corner of mortarboard
-    d.rectangle([310, 156, 330, 258], fill=WHITE)
-    d.polygon([(320, 244), (342, 298), (298, 298)], fill=WHITE)
-    return m
-
-
-def ic_sandbox() -> Image.Image:
-    m = new_mask()
-    d = ImageDraw.Draw(m)
-    # Bold chamfered triangle rack
-    tri = chamfer_poly([(192, 50), (340, 316), (44, 316)], 20)
-    m = stroke_closed_sharp_miter(tri, 26)
-    d = ImageDraw.Draw(m)
-    # 6 racked solid billiard balls (1-2-3 pyramid) cleanly aligned inside
-    r_ball = 24
-    # Row 1 (apex)
-    rows = [
-        (192, 150),
-        (160, 208), (224, 208),
-        (128, 266), (192, 266), (256, 266),
+def regular_poly_pts(
+    cx: float,
+    cy: float,
+    r: float,
+    n: int,
+    rot_deg: float = 0.0,
+) -> List[Point]:
+    return [
+        (
+            cx + r * math.cos(math.radians(rot_deg + i * 360.0 / n)),
+            cy + r * math.sin(math.radians(rot_deg + i * 360.0 / n)),
+        )
+        for i in range(n)
     ]
-    for bx, by in rows:
-        d.ellipse([bx - r_ball, by - r_ball, bx + r_ball, by + r_ball], fill=WHITE)
-    return m
 
 
-def ic_cue() -> Image.Image:
-    m = new_mask()
-    d = ImageDraw.Draw(m)
-    # Sleeker tapered billiard cue from bottom-left (butt) to top-right (tip)
-    butt_len_pts = [
-        (44, 306), (76, 338),
-        (338, 70), (318, 50),
+# ---------------------------------------------------------------------------
+# 32 Bespoke Street-Tech Icon Drawers (safe zone 48..336 on 384x384 canvas)
+# ---------------------------------------------------------------------------
+def icon_trophy(draw: ImageDraw.ImageDraw) -> None:
+    # Angular handles (drawn behind / merged cleanly)
+    draw_polyline(
+        draw,
+        [(114, 92), (56, 92), (56, 152), (82, 186), (126, 186)],
+        width=22,
+        join="miter",
+    )
+    draw_polyline(
+        draw,
+        [(270, 92), (328, 92), (328, 152), (302, 186), (258, 186)],
+        width=22,
+        join="miter",
+    )
+    # Main chamfered chalice cup
+    cup = [
+        (106, 62),
+        (278, 62),
+        (268, 178),
+        (228, 224),
+        (156, 224),
+        (116, 178),
     ]
-    d.polygon(butt_len_pts, fill=WHITE)
-
-    def cut_band(t0: float, t1: float) -> None:
-        p0 = (60 + (328 - 60) * t0, 322 + (60 - 322) * t0)
-        p1 = (60 + (328 - 60) * t1, 322 + (60 - 322) * t1)
-        d.polygon(stroke_polyline_poly(p0, p1, 74), fill=BLACK)
-
-    # Authentic butt wrap, joint collar, and tip ferrule cuts
-    cut_band(0.14, 0.175)
-    cut_band(0.45, 0.485)
-    cut_band(0.87, 0.905)
-
-    # Chunky tilted chalk cube tucked clearly in bottom-right corner
-    chalk = chamfer_poly(rotate_pts([(226, 228), (326, 228), (326, 328), (226, 328)], 276, 278, -12), 14)
-    d.polygon(chalk, fill=WHITE)
-    # Recessed circular wear crater on chalk face
-    d.ellipse([248, 250, 304, 306], fill=BLACK)
-    d.ellipse([264, 266, 288, 290], fill=WHITE)
-    return m
+    draw_poly(draw, cup, fill=255)
+    # Recessed tactical chevron/diamond accent on cup chest
+    draw_poly(draw, [(192, 102), (222, 134), (192, 166), (162, 134)], fill=0)
+    draw_poly(draw, [(192, 120), (206, 134), (192, 148), (178, 134)], fill=255)
+    # Stem
+    draw_poly(draw, [(172, 220), (212, 220), (220, 276), (164, 276)], fill=255)
+    # Two-tier chamfered pedestal base
+    draw_poly(draw, chamfer_rect_pts(134, 270, 250, 298, (10, 10, 0, 0)), fill=255)
+    draw_poly(draw, chamfer_rect_pts(104, 298, 280, 330, (12, 12, 0, 0)), fill=255)
+    # Crisp negative-space seam between cup and stem collar
+    draw_poly(draw, [(154, 232), (230, 232), (230, 242), (154, 242)], fill=0)
+    # Reconnect slim center core through collar
+    draw_poly(draw, [(176, 222), (208, 222), (208, 246), (176, 246)], fill=255)
 
 
-def ic_table() -> Image.Image:
-    m = new_mask()
-    d = ImageDraw.Draw(m)
-    # Classic wide pool table rail frame (2:1 proportions, zero ticket resemblance!)
-    outer = chamfer_rect(36, 104, 348, 280, 18)
-    d.polygon(outer, fill=WHITE)
-    # Crisp dark playing cloth interior (wider opening so rails feel sleek & table-like)
-    inner = chamfer_rect(64, 132, 320, 252, 8)
-    d.polygon(inner, fill=BLACK)
-    # 6 clean pocket circular cutouts strictly centered on corners & side midpoints
+def icon_ghost(draw: ImageDraw.ImageDraw) -> None:
+    # Faceted street-art ghost dome + sharp 3-tooth jagged hem
+    dome_pts: List[Point] = []
+    cx, cy = 192.0, 164.0
+    rx, ry = 104.0, 106.0
+    for i in range(49):
+        ang = math.radians(180.0 + 180.0 * i / 48.0)
+        dome_pts.append((cx + rx * math.cos(ang), cy + ry * math.sin(ang)))
+    # Sharp bottom sawtooth skirt (3 bold peaks, 2 deep notches)
+    skirt = [
+        (296, 164),
+        (296, 326),
+        (256, 286),
+        (224, 326),
+        (192, 288),
+        (160, 326),
+        (128, 286),
+        (88, 326),
+        (88, 164),
+    ]
+    draw_poly(draw, dome_pts + skirt, fill=255)
+    # Street-tech brow bevel cutout + fierce angled arcade visor eyes
+    left_eye = [(126, 148), (174, 164), (168, 200), (124, 188)]
+    right_eye = [(258, 148), (210, 164), (216, 200), (260, 188)]
+    draw_poly(draw, left_eye, fill=0)
+    draw_poly(draw, right_eye, fill=0)
+    # Subtle mischievous grin chevron cutout
+    draw_polyline(
+        draw,
+        [(160, 232), (192, 248), (224, 232)],
+        width=16,
+        join="miter",
+        fill=0,
+    )
+
+
+def icon_lan(draw: ImageDraw.ImageDraw) -> None:
+    # Street-tech broadcast / LAN link: chamfered diamond hub + 3 crisp beveled arcs (strictly inside 48..336)
+    cx, cy = 192.0, 286.0
+    # Diamond core node at bottom
+    draw_poly(
+        draw,
+        [(cx, cy - 32), (cx + 32, cy), (cx, cy + 32), (cx - 32, cy)],
+        fill=255,
+    )
+    # 3 concentric thick signal arcs radiating upward
+    for r_mid, spread in ((82.0, 42.0), (134.0, 44.0), (186.0, 45.0)):
+        draw_arc_band(
+            draw,
+            cx,
+            cy,
+            r_mid + SW * 0.5,
+            r_mid - SW * 0.5,
+            -90.0 - spread,
+            -90.0 + spread,
+            fill=255,
+            steps=64,
+        )
+    # Small side link nodes flanking the base for LAN peer clarity
+    draw_poly(draw, chamfer_rect_pts(64, 272, 114, 300, 8), fill=255)
+    draw_poly(draw, chamfer_rect_pts(270, 272, 320, 300, 8), fill=255)
+    draw_seg(draw, (114, 286), (146, 286), 16, fill=255)
+    draw_seg(draw, (238, 286), (270, 286), 16, fill=255)
+
+
+def icon_academy(draw: ImageDraw.ImageDraw) -> None:
+    # Sharp mortarboard cap top diamond
+    top_board = [(192, 68), (336, 144), (192, 220), (48, 144)]
+    draw_poly(draw, top_board, fill=255)
+    # Clean negative-space separator below front V of board
+    draw_polyline(
+        draw,
+        [(84, 174), (192, 232), (300, 174)],
+        width=18,
+        join="miter",
+        fill=0,
+    )
+    # Cap skull base underneath
+    base = [
+        (108, 198),
+        (192, 242),
+        (276, 198),
+        (276, 276),
+        (192, 316),
+        (108, 276),
+    ]
+    draw_poly(draw, base, fill=255)
+    # Tassel cord & chamfered weight on right side
+    draw_seg(draw, (314, 156), (314, 250), 18, fill=255)
+    draw_poly(draw, [(314, 246), (334, 272), (314, 304), (294, 272)], fill=255)
+
+
+def icon_sandbox(draw: ImageDraw.ImageDraw) -> None:
+    # Billiards triangle rack with 3 bold balls inside
+    tri = [(192, 54), (334, 310), (50, 310)]
+    outer = chamfer_poly(tri, 22.0)
+    draw_poly(draw, outer, fill=255)
+    # Inner triangle cutout (inset cleanly by ~25px)
+    tri_in = [(192, 104), (290, 282), (94, 282)]
+    draw_poly(draw, chamfer_poly(tri_in, 10.0), fill=0)
+    # 3 bold billiard balls racked inside (1 top + 2 bottom)
+    draw_circle(draw, 192, 174, 29, fill=255)
+    draw_circle(draw, 152, 240, 29, fill=255)
+    draw_circle(draw, 232, 240, 29, fill=255)
+    # Iconic "8" spot dot on top ball
+    draw_circle(draw, 192, 174, 10, fill=0)
+
+
+def icon_cue(draw: ImageDraw.ImageDraw) -> None:
+    # Diagonal 45-deg tapered billiards cue from bottom-left to top-right (bold mobile mass)
+    def rpoly(pts: Sequence[Point], fill: int = 255) -> None:
+        draw_poly(draw, rot_pts(pts, 192.0, 192.0, -45.0), fill=fill)
+
+    # Butt bumper (leftmost)
+    rpoly(chamfer_rect_pts(18, 168, 44, 216, (7, 0, 0, 7)), fill=255)
+    # Main cue body tapering cleanly from butt (half-w=24) to shaft end (half-w=12.5)
+    rpoly([(52, 168), (294, 179.5), (294, 204.5), (52, 216)], fill=255)
+    # Tactical grip wrap diagonal cutouts near butt
+    for gx in (92, 122):
+        rpoly([(gx, 165), (gx + 12, 165), (gx + 2, 219), (gx - 10, 219)], fill=0)
+    # Ferrule collar (separated by clean 12px seam)
+    rpoly([(306, 179.5), (336, 181), (336, 203), (306, 204.5)], fill=255)
+    # Domed leather tip at far right
+    rpoly([(345, 181.5), (360, 184.5), (366, 192), (360, 199.5), (345, 202.5)], fill=255)
+
+
+def icon_table(draw: ImageDraw.ImageDraw) -> None:
+    # Top-down Chinese 8-Ball table with unbroken outer cabinet rail & 6 inner pocket jaws
+    x0, y0, x1, y1 = 48.0, 92.0, 336.0, 292.0
+    rail = 32.0
+    # Unbroken chamfered outer rail cabinet
+    draw_poly(draw, chamfer_rect_pts(x0, y0, x1, y1, 22), fill=255)
+    # Playing bed cutout
+    ix0, iy0, ix1, iy1 = x0 + rail, y0 + rail, x1 - rail, y1 - rail
+    draw_poly(draw, chamfer_rect_pts(ix0, iy0, ix1, iy1, 8), fill=0)
+    # 6 pocket cutouts biting cleanly into the INNER cushion edge (outer rail stays 100% solid)
     pockets = [
-        (56, 124, 21), (192, 114, 19), (328, 124, 21),
-        (56, 260, 21), (192, 270, 19), (328, 260, 21),
+        (ix0 + 2, iy0 + 2, 21),
+        (ix1 - 2, iy0 + 2, 21),
+        (ix0 + 2, iy1 - 2, 21),
+        (ix1 - 2, iy1 - 2, 21),
+        (192.0, iy0 - 4, 19),
+        (192.0, iy1 + 4, 19),
     ]
     for px, py, pr in pockets:
-        d.ellipse([px - pr, py - pr, px + pr, py + pr], fill=BLACK)
-    # Clean baulk line + cue ball + object ball (unmistakably billiards!)
-    d.rectangle([120, 132, 132, 252], fill=WHITE)
-    d.ellipse([104, 170, 148, 214], fill=BLACK)
-    d.ellipse([110, 176, 142, 208], fill=WHITE)
-    # Foot-side object ball + faint rack triangle apex dot
-    d.ellipse([244, 174, 280, 210], fill=WHITE)
-    d.ellipse([255, 185, 269, 199], fill=BLACK)
-    return m
+        draw_circle(draw, px, py, pr, fill=0)
+    # Baulk line & cue ball + object ball inside playing bed
+    draw_seg(draw, (134, iy0 + 10), (134, iy1 - 10), 12, fill=255)
+    draw_circle(draw, 134, 192, 18, fill=255)
+    draw_circle(draw, 248, 192, 21, fill=255)
+    draw_circle(draw, 248, 192, 7, fill=0)
 
 
-def ic_tip() -> Image.Image:
-    m = new_mask()
-    d = ImageDraw.Draw(m)
-    cx, cy = 192, 192
-    # Bold cue ball outer circle
-    draw_ring(d, cx, cy, 132, 104, fill=WHITE)
-    # Clean inner crosshairs (thicker so visible at 24px!)
-    d.rectangle([cx - 8, 92, cx + 8, 292], fill=WHITE)
-    d.rectangle([92, cy - 8, 292, cy + 8], fill=WHITE)
-    # Short cardinal outer ticks distinguishing it from ic_target
-    tw = 22
-    d.rectangle([cx - tw / 2, 42, cx + tw / 2, 82], fill=WHITE)
-    d.rectangle([cx - tw / 2, 302, cx + tw / 2, 342], fill=WHITE)
-    d.rectangle([42, cy - tw / 2, 82, cy + tw / 2], fill=WHITE)
-    d.rectangle([302, cy - tw / 2, 342, cy + tw / 2], fill=WHITE)
-    # Prominent off-center English strike point (upper-right) with bold dark isolation halo
-    sx, sy = 240, 144
-    d.ellipse([sx - 44, sy - 44, sx + 44, sy + 44], fill=BLACK)
-    d.ellipse([sx - 28, sy - 28, sx + 28, sy + 28], fill=WHITE)
-    return m
+def icon_tip(draw: ImageDraw.ImageDraw) -> None:
+    # Zoomed-in 45-deg macro cue tip (thick shaft + ferrule + domed leather tip + impact arc)
+    def rpoly(pts: Sequence[Point], fill: int = 255) -> None:
+        draw_poly(draw, rot_pts(pts, 192.0, 192.0, -45.0), fill=fill)
+
+    # Thick zoomed-in lower shaft section (bottom-left in rotated view)
+    rpoly(chamfer_rect_pts(44, 144, 140, 240, (12, 0, 0, 12)), fill=255)
+    # Crisp ferrule collar (separated by 16px negative-space seam)
+    rpoly([(156, 148), (218, 151), (218, 233), (156, 236)], fill=255)
+    # Subtle ferrule tech band detail cutout
+    rpoly(chamfer_rect_pts(178, 174, 196, 210, 4), fill=0)
+    # Prominent domed leather tip (separated by 14px seam)
+    dome: List[Point] = [(232, 152), (254, 152)]
+    for i in range(33):
+        ang = math.radians(-90.0 + 180.0 * i / 32.0)
+        dome.append((254.0 + 44.0 * math.cos(ang), 192.0 + 40.0 * math.sin(ang)))
+    dome.append((232, 232))
+    rpoly(dome, fill=255)
+    # Crisp curved cue-ball / chalk contact arc right in front of the leather tip dome
+    arc_pts_out: List[Point] = []
+    arc_pts_in: List[Point] = []
+    for i in range(33):
+        ang = math.radians(130.0 + 100.0 * i / 32.0)  # arc curving around the tip
+        arc_pts_out.append((382.0 + 70.0 * math.cos(ang), 192.0 + 70.0 * math.sin(ang)))
+        arc_pts_in.append((382.0 + 46.0 * math.cos(ang), 192.0 + 46.0 * math.sin(ang)))
+    rpoly(arc_pts_out + list(reversed(arc_pts_in)), fill=255)
 
 
-def ic_gear() -> Image.Image:
-    m = new_mask()
-    d = ImageDraw.Draw(m)
-    cx, cy = 192, 192
-    # 8 deep chunky chamfered industrial gear teeth (deeper valleys pop at 24px!)
+def icon_gear(draw: ImageDraw.ImageDraw) -> None:
+    # Machined 8-tooth street-tech gear with bold clean circular bore
+    cx, cy = 192.0, 192.0
+    r_tip = 142.0
+    r_root = 104.0
     n_teeth = 8
-    r_root = 92
-    r_tip = 152
-    pts: list[Point] = []
+    pts: List[Point] = []
     step = 360.0 / n_teeth
     for i in range(n_teeth):
-        base = i * step - 90.0
-        for off, r in [(-18, r_root), (-11.5, r_tip), (11.5, r_tip), (18, r_root)]:
-            a = math.radians(base + off)
-            pts.append((cx + r * math.cos(a), cy + r * math.sin(a)))
-    d.polygon(pts, fill=WHITE)
-    # Solid root hub ring
-    d.ellipse([cx - r_root - 4, cy - r_root - 4, cx + r_root + 4, cy + r_root + 4], fill=WHITE)
-    # Sharp hexagonal inner cutout + solid hex bore
-    d.polygon(regular_poly(cx, cy, 52, 6, rot_deg=0.0), fill=BLACK)
-    d.polygon(regular_poly(cx, cy, 22, 6, rot_deg=0.0), fill=WHITE)
-    return m
+        base = i * step
+        for ang_off, r in (
+            (-17.0, r_root),
+            (-11.0, r_tip),
+            (11.0, r_tip),
+            (17.0, r_root),
+        ):
+            ang = math.radians(base + ang_off)
+            pts.append((cx + r * math.cos(ang), cy + r * math.sin(ang)))
+    draw_poly(draw, pts, fill=255)
+    # Clean bold circular bore cutout
+    draw_circle(draw, cx, cy, 52.0, fill=0)
 
 
-def ic_book() -> Image.Image:
-    m = new_mask()
-    d = ImageDraw.Draw(m)
-    # Open spread book with crisp angled pages
-    left_page = chamfer_poly([(46, 86), (178, 108), (178, 314), (46, 286)], [10, 6, 6, 10])
-    right_page = chamfer_poly([(338, 86), (206, 108), (206, 314), (338, 286)], [10, 6, 6, 10])
-    d.polygon(left_page, fill=WHITE)
-    d.polygon(right_page, fill=WHITE)
-    # Small spine connector bar at bottom
-    d.polygon([(172, 294), (212, 294), (204, 326), (180, 326)], fill=WHITE)
-    # Crisp page content cutouts (diagonal parallel to top edge)
-    for y_off in (0, 48, 96):
-        d.polygon([(74, 134 + y_off), (154, 148 + y_off), (154, 168 + y_off), (74, 154 + y_off)], fill=BLACK)
-        d.polygon([(230, 148 + y_off), (310, 134 + y_off), (310, 154 + y_off), (230, 168 + y_off)], fill=BLACK)
-    return m
-
-
-def ic_user() -> Image.Image:
-    m = new_mask()
-    d = ImageDraw.Draw(m)
-    cx, cy = 192, 192
-    # Hexagonal badge outer border
-    outer_hex = regular_poly(cx, cy, 148, 6, rot_deg=-90.0)
-    m = stroke_closed_sharp_miter(outer_hex, 26)
-    d = ImageDraw.Draw(m)
-    # Crisp player head inside
-    d.ellipse([cx - 46, 98, cx + 46, 190], fill=WHITE)
-    # Sharp angled tactical shoulders clipped cleanly to hexagon interior
-    shoulders = chamfer_poly([
-        (106, 286), (108, 232), (146, 206),
-        (192, 224), (238, 206), (276, 232), (278, 286),
-    ], [6, 14, 6, 0, 6, 14, 6])
-    sh_mask = new_mask()
-    ImageDraw.Draw(sh_mask).polygon(shoulders, fill=WHITE)
-    inner_clip = new_mask()
-    ImageDraw.Draw(inner_clip).polygon(regular_poly(cx, cy, 128, 6, rot_deg=-90.0), fill=WHITE)
-    clipped = Image.fromarray(
-        np.minimum(np.asarray(sh_mask), np.asarray(inner_clip)), mode="L"
+def icon_book(draw: ImageDraw.ImageDraw) -> None:
+    # Open tactical handbook / glossary with angled spine & clean page lines
+    left_page = [
+        (54, 88),
+        (158, 88),
+        (184, 114),
+        (184, 304),
+        (156, 282),
+        (54, 282),
+    ]
+    right_page = [
+        (330, 88),
+        (226, 88),
+        (200, 114),
+        (200, 304),
+        (228, 282),
+        (330, 282),
+    ]
+    draw_poly(draw, chamfer_poly(left_page, 8.0), fill=255)
+    draw_poly(draw, chamfer_poly(right_page, 8.0), fill=255)
+    # Spine base cradle underneath
+    draw_polyline(
+        draw,
+        [(54, 308), (160, 308), (192, 326), (224, 308), (330, 308)],
+        width=18,
+        join="miter",
+        fill=255,
     )
-    m = composite_alpha(m, clipped)
-    return m
+    # Crisp text-bar cutouts on both pages
+    for ly in (136, 178, 220):
+        draw_poly(draw, [(80, ly), (154, ly), (154, ly + 18), (80, ly + 18)], fill=0)
+    for ry, rx1 in ((136, 304), (178, 304), (220, 274)):
+        draw_poly(draw, [(230, ry), (rx1, ry), (rx1, ry + 18), (230, ry + 18)], fill=0)
 
 
-def ic_menu() -> Image.Image:
-    m = new_mask()
-    d = ImageDraw.Draw(m)
-    # Signature ZZZ 3 slanted unequal parallelogram bars (skewed -16 deg)
-    skew = 22
-    h = 38
-    bars = [
-        (56, 86, 336),     # top: full length
-        (110, 173, 314),   # middle: shorter & pushed right
-        (48, 260, 276),    # bottom: medium-long shifted left
+def icon_user(draw: ImageDraw.ImageDraw) -> None:
+    # Street-tech profile avatar: chamfered head + armored jacket shoulders
+    draw_poly(draw, chamfer_rect_pts(136, 62, 248, 174, 34), fill=255)
+    # Subtle visor detail cut? Keep silhouette ultra clean! Just crisp collar V on shoulders.
+    shoulders = [
+        (68, 326),
+        (68, 248),
+        (114, 204),
+        (158, 204),
+        (192, 238),
+        (226, 204),
+        (270, 204),
+        (316, 248),
+        (316, 326),
     ]
-    for x0, y0, x1 in bars:
-        poly = [(x0 + skew, y0), (x1 + skew, y0), (x1 - skew, y0 + h), (x0 - skew, y0 + h)]
-        d.polygon(poly, fill=WHITE)
-    return m
+    draw_poly(draw, shoulders, fill=255)
+    # Clean bottom chamfer accents
+    draw_poly(draw, [(68, 326), (68, 306), (88, 326)], fill=0)
+    draw_poly(draw, [(316, 326), (316, 306), (296, 326)], fill=0)
 
 
-def ic_replay() -> Image.Image:
-    m = new_mask()
-    d = ImageDraw.Draw(m)
-    cx, cy = 192, 192
-    # Bold clockwise open arc ending cleanly at -62 deg (upper-right)
-    r_mid = 112
-    draw_thick_arc(d, cx, cy, r_mid, 34, -10, 298, fill=WHITE)
-    # Mathematically tangent arrowhead continuing clockwise seamlessly!
-    draw_tangent_arrowhead(d, cx, cy, r_mid, angle_deg=-62, clockwise=True, length=82, half_width=52)
-    # Small crisp inner play triangle
-    play = chamfer_poly([(164, 144), (242, 192), (164, 240)], 8)
-    d.polygon(play, fill=WHITE)
-    return m
+def icon_menu(draw: ImageDraw.ImageDraw) -> None:
+    # Three bold street-tech bars with dynamic slanted right cut on middle bar
+    h = 30.0
+    # Top bar
+    draw_poly(draw, [(58, 92), (326, 92), (312, 92 + h), (58, 92 + h)], fill=255)
+    # Middle bar (slightly shorter with sharp tech slant)
+    draw_poly(draw, [(58, 177), (274, 177), (260, 177 + h), (58, 177 + h)], fill=255)
+    # Small accent square on right of middle bar
+    draw_poly(draw, [(296, 177), (326, 177), (326, 177 + h), (282, 177 + h)], fill=255)
+    # Bottom bar
+    draw_poly(draw, [(58, 262), (326, 262), (312, 262 + h), (58, 262 + h)], fill=255)
 
 
-def ic_cam_top() -> Image.Image:
-    m = new_mask()
-    d = ImageDraw.Draw(m)
-    cx, cy = 192, 198
-    # 4 heavy corner viewfinder brackets
-    arm = 62
-    th = 28
-    x0, y0, x1, y1 = 44, 52, 340, 336
-    corners = [
-        [(x0, y0 + arm), (x0, y0), (x0 + arm, y0)],
-        [(x1 - arm, y0), (x1, y0), (x1, y0 + arm)],
-        [(x1, y1 - arm), (x1, y1), (x1 - arm, y1)],
-        [(x0 + arm, y1), (x0, y1), (x0, y1 - arm)],
+def icon_replay(draw: ImageDraw.ImageDraw) -> None:
+    # Bold counter-clockwise replay ring + center play triangle (distinct from reset)
+    cx, cy = 192.0, 196.0
+    r_mid = 114.0
+    # Arc starts cleanly inside arrowhead base (-108 deg) and sweeps clockwise to +168 deg
+    draw_arc_band(draw, cx, cy, r_mid + 13, r_mid - 13, -108.0, 168.0, fill=255, steps=84)
+    # Sharp arrowhead pointing counter-clockwise at top-left
+    ang_tip = math.radians(-148.0)
+    tip = (cx + r_mid * math.cos(ang_tip), cy + r_mid * math.sin(ang_tip))
+    ang_b = math.radians(-106.0)
+    b_out = (cx + (r_mid + 36) * math.cos(ang_b), cy + (r_mid + 36) * math.sin(ang_b))
+    b_in = (cx + (r_mid - 36) * math.cos(ang_b), cy + (r_mid - 36) * math.sin(ang_b))
+    draw_poly(draw, [tip, b_out, b_in], fill=255)
+    # Solid play triangle centered inside the ring
+    play_tri = [(164, 150), (242, 196), (164, 242)]
+    draw_poly(draw, chamfer_poly(play_tri, 7.0), fill=255)
+
+
+def icon_cam_top(draw: ImageDraw.ImageDraw) -> None:
+    # 4 corner viewfinder brackets framing an unbroken top-down miniature billiards table
+    sw = 24.0
+    arm = 64.0
+    x0, y0, x1, y1 = 54.0, 58.0, 330.0, 326.0
+    draw_polyline(draw, [(x0, y0 + arm), (x0, y0), (x0 + arm, y0)], sw, join="miter")
+    draw_polyline(draw, [(x1 - arm, y0), (x1, y0), (x1, y0 + arm)], sw, join="miter")
+    draw_polyline(draw, [(x1, y1 - arm), (x1, y1), (x1 - arm, y1)], sw, join="miter")
+    draw_polyline(draw, [(x0 + arm, y1), (x0, y1), (x0, y1 - arm)], sw, join="miter")
+    # Unbroken inner top-down pool table frame with subtle inner corner pocket notches
+    draw_chamfer_frame(draw, 104, 124, 280, 260, 14, stroke=22, fill=255)
+    for px, py in ((128, 148), (256, 148), (128, 236), (256, 236)):
+        draw_circle(draw, px, py, 10, fill=0)
+    draw_circle(draw, 192, 192, 20, fill=255)
+
+
+def icon_cam_pro(draw: ImageDraw.ImageDraw) -> None:
+    # Street-tech broadcast / pro camera body + lens hood + top viewfinder
+    # Top handle/viewfinder block
+    draw_poly(draw, chamfer_rect_pts(84, 78, 190, 122, (12, 12, 0, 0)), fill=255)
+    # Main chamfered camera body
+    draw_poly(draw, chamfer_rect_pts(54, 114, 244, 286, 22), fill=255)
+    # Lens hood trapezoid on the right (separated by a crisp 14px gap)
+    lens = [(258, 152), (332, 116), (332, 284), (258, 248)]
+    draw_poly(draw, chamfer_poly(lens, 8.0), fill=255)
+    # Cutout lens aperture / status ring on camera body
+    draw_circle(draw, 148, 200, 44, fill=0)
+    draw_circle(draw, 148, 200, 22, fill=255)
+    # Tiny REC indicator square cutout top-right of body
+    draw_poly(draw, [(204, 138), (222, 138), (222, 156), (204, 156)], fill=0)
+
+
+def icon_eye_crouch(draw: ImageDraw.ImageDraw) -> None:
+    # Sharp geometric faceted eye with precision aim reticle inside
+    # Build smooth pointed almond eye using quadratic curves (approximated cleanly)
+    top_curve: List[Point] = []
+    bot_curve: List[Point] = []
+    steps = 40
+    for i in range(steps + 1):
+        t = i / steps
+        x = 50.0 + (334.0 - 50.0) * t
+        # Arch height peaking at t=0.5
+        arch = math.sin(math.pi * t) ** 0.85 * 96.0
+        top_curve.append((x, 192.0 - arch))
+        bot_curve.append((x, 192.0 + arch))
+    draw_poly(draw, top_curve + list(reversed(bot_curve)), fill=255)
+
+    # Inner hollow almond cutout
+    top_in: List[Point] = []
+    bot_in: List[Point] = []
+    for i in range(steps + 1):
+        t = i / steps
+        x = 84.0 + (300.0 - 84.0) * t
+        arch = math.sin(math.pi * t) ** 0.88 * 68.0
+        top_in.append((x, 192.0 - arch))
+        bot_in.append((x, 192.0 + arch))
+    draw_poly(draw, top_in + list(reversed(bot_in)), fill=0)
+
+    # Center iris ring + crisp pupil dot with generous contrast gap
+    draw_ring(draw, 192.0, 192.0, 52.0, 30.0, fill=255)
+    draw_circle(draw, 192.0, 192.0, 17.0, fill=255)
+    # Subtle horizontal aim-line ticks extending inside the eye
+    draw_seg(draw, (108, 192), (144, 192), 14, fill=255)
+    draw_seg(draw, (240, 192), (276, 192), 14, fill=255)
+
+
+def icon_play(draw: ImageDraw.ImageDraw) -> None:
+    # Bold right-pointing chamfered play triangle (optically centered)
+    tri = [(96, 66), (318, 192), (96, 318)]
+    draw_poly(draw, chamfer_poly(tri, 18.0), fill=255)
+
+
+def icon_close(draw: ImageDraw.ImageDraw) -> None:
+    # Bold crisp X with 45-deg chamfered tips
+    draw_seg(draw, (78, 78), (306, 306), 32, fill=255, cap="chamfer")
+    draw_seg(draw, (306, 78), (78, 306), 32, fill=255, cap="chamfer")
+
+
+def icon_check(draw: ImageDraw.ImageDraw) -> None:
+    # Bold angular street-tech checkmark
+    draw_polyline(
+        draw,
+        [(68, 196), (154, 282), (318, 102)],
+        width=32,
+        join="miter",
+        cap="butt",
+        fill=255,
+    )
+
+
+def icon_lock(draw: ImageDraw.ImageDraw) -> None:
+    # Sturdy chamfered shackle
+    shackle = [
+        (124, 178),
+        (124, 104),
+        (158, 70),
+        (226, 70),
+        (260, 104),
+        (260, 178),
     ]
-    for c in corners:
-        draw_thick_stroke_path(d, c, th, closed=False, fill=WHITE)
-    # Top-down circular lens ring + solid center bullseye
-    draw_ring(d, cx, cy, 74, 46, fill=WHITE)
-    d.ellipse([cx - 24, cy - 24, cx + 24, cy + 24], fill=WHITE)
-    # Crisp overhead camera indicator chevron cleanly spaced above ring
-    d.polygon([(cx, 46), (cx + 26, 78), (cx - 26, 78)], fill=WHITE)
-    return m
-
-
-def ic_cam_pro() -> Image.Image:
-    m = new_mask()
-    d = ImageDraw.Draw(m)
-    # Tactical broadcast/action camera body (left) + angled lens cone (right)
-    body = chamfer_rect(46, 114, 242, 274, 20)
-    d.polygon(body, fill=WHITE)
-    # Top hot-shoe viewfinder tab
-    tab = chamfer_poly([(86, 78), (168, 78), (186, 118), (72, 118)], [10, 10, 0, 0])
-    d.polygon(tab, fill=WHITE)
-    # Lens cone separated by crisp black air gap
-    cone = chamfer_poly([(256, 152), (340, 106), (340, 282), (256, 236)], [0, 10, 10, 0])
-    d.polygon(cone, fill=WHITE)
-    # Lens aperture cutout & REC dot inside body
-    draw_ring(d, 144, 194, 42, 18, fill=BLACK)
-    d.ellipse([70, 138, 94, 162], fill=BLACK)
-    return m
-
-
-def ic_eye_crouch() -> Image.Image:
-    m = new_mask()
-    d = ImageDraw.Draw(m)
-    cx, cy = 192, 166
-    # Sleek faceted cyber-eye silhouette (wider sharp almond)
-    outer_eye = [
-        (36, cy),
-        (114, 96), (270, 96),
-        (348, cy),
-        (270, 236), (114, 236),
-    ]
-    d.polygon(outer_eye, fill=WHITE)
-    # Inner dark eye cavity
-    inner_eye = [
-        (74, cy),
-        (128, 124), (256, 124),
-        (310, cy),
-        (256, 208), (128, 208),
-    ]
-    d.polygon(inner_eye, fill=BLACK)
-    # Bold sharp pupil with clean angled cyber glint
-    d.ellipse([cx - 42, cy - 42, cx + 42, cy + 42], fill=WHITE)
-    d.polygon([(cx + 10, cy - 26), (cx + 28, cy - 10), (cx + 12, cy + 6), (cx - 6, cy - 10)], fill=BLACK)
-    # Crisp table horizon rail line right beneath the eye
-    d.polygon(chamfer_rect(48, 286, 336, 314, 6), fill=WHITE)
-    d.rectangle([48, 266, 72, 290], fill=WHITE)
-    d.rectangle([312, 266, 336, 290], fill=WHITE)
-    return m
-
-
-def ic_play() -> Image.Image:
-    m = new_mask()
-    d = ImageDraw.Draw(m)
-    # Optical-centered bold chamfered right-pointing triangle
-    tri = chamfer_poly([(94, 58), (322, 192), (94, 326)], 18)
-    d.polygon(tri, fill=WHITE)
-    return m
-
-
-def ic_close() -> Image.Image:
-    m = new_mask()
-    d = ImageDraw.Draw(m)
-    # Bold clean X with flat perpendicular caps
-    w = 48
-    d.polygon(stroke_polyline_poly((78, 78), (306, 306), w), fill=WHITE)
-    d.polygon(stroke_polyline_poly((306, 78), (78, 306), w), fill=WHITE)
-    return m
-
-
-def ic_check() -> Image.Image:
-    m = new_mask()
-    d = ImageDraw.Draw(m)
-    # Punchy mitered angular checkmark
-    pts = [(54, 198), (150, 294), (334, 96)]
-    draw_thick_stroke_path(d, pts, 48, closed=False, fill=WHITE, miter_limit=3.0)
-    return m
-
-
-def ic_lock() -> Image.Image:
-    m = new_mask()
-    d = ImageDraw.Draw(m)
-    cx = 192
-    # Heavy rounded-arch shackle
-    draw_thick_arc(d, cx, 134, 66, 34, 180, 360, fill=WHITE)
-    d.rectangle([cx - 83, 134, cx - 49, 182], fill=WHITE)
-    d.rectangle([cx + 49, 134, cx + 83, 182], fill=WHITE)
-    # Sturdy chamfered padlock body
-    body = chamfer_rect(76, 174, 308, 336, 22)
-    d.polygon(body, fill=WHITE)
+    draw_polyline(draw, shackle, width=28, join="miter", fill=255)
+    # Chamfered padlock body
+    draw_poly(draw, chamfer_rect_pts(82, 168, 302, 326, 22), fill=255)
     # Crisp keyhole cutout
-    d.ellipse([cx - 28, 212, cx + 28, 268], fill=BLACK)
-    d.polygon([(cx - 14, 252), (cx + 14, 252), (cx + 22, 300), (cx - 22, 300)], fill=BLACK)
-    return m
+    draw_circle(draw, 192, 228, 22, fill=0)
+    draw_poly(draw, [(180, 238), (204, 238), (210, 286), (174, 286)], fill=0)
 
 
-def ic_star_fill() -> Image.Image:
-    m = new_mask()
-    d = ImageDraw.Draw(m)
-    # Optical center shifted slightly down for crisp visual balance
-    pts = star_poly(192, 200, 146, 62, points=5, rot_deg=-90.0)
-    d.polygon(pts, fill=WHITE)
-    return m
+def icon_star_fill(draw: ImageDraw.ImageDraw) -> None:
+    pts = star_pts(192.0, 202.0, 144.0, 62.0, n=5, rot_deg=-90.0)
+    draw_poly(draw, pts, fill=255)
 
 
-def ic_star_empty() -> Image.Image:
-    # Exact same outer geometry as ic_star_fill, chunky sharp outline
-    pts = star_poly(192, 200, 146, 62, points=5, rot_deg=-90.0)
-    return stroke_closed_sharp_miter(pts, 24)
+def icon_star_empty(draw: ImageDraw.ImageDraw) -> None:
+    # Matches star_fill silhouette 1:1 with beefy uniform hollow stroke (~24px)
+    pts_out = star_pts(192.0, 202.0, 144.0, 62.0, n=5, rot_deg=-90.0)
+    pts_in = star_pts(192.0, 202.0, 82.0, 35.5, n=5, rot_deg=-90.0)
+    draw_poly(draw, pts_out, fill=255)
+    draw_poly(draw, pts_in, fill=0)
 
 
-def ic_flame() -> Image.Image:
-    m = new_mask()
-    d = ImageDraw.Draw(m)
-    # Razor-sharp dynamic asymmetrical cyber-street flame
-    outer = chamfer_poly([
-        (210, 38),    # main tall sharp crest
-        (258, 124),
-        (294, 88),    # crisp right flame spike
-        (318, 186),
-        (296, 274),
-        (232, 336),
-        (146, 336),
-        (78, 270),
-        (68, 184),
-        (106, 108),   # crisp left flame spike
-        (130, 162),
-        (162, 112),
-    ], [2, 10, 2, 20, 34, 24, 24, 34, 24, 2, 8, 10])
-    d.polygon(outer, fill=WHITE)
-    # Sleek sharp inner flame tear cutout
-    inner = chamfer_poly([
-        (198, 174),
-        (240, 242),
-        (220, 296),
-        (164, 296),
-        (146, 246),
-    ], [2, 14, 22, 22, 14])
-    d.polygon(inner, fill=BLACK)
-    return m
+def icon_flame(draw: ImageDraw.ImageDraw) -> None:
+    # Dynamic street-art flame with sculpted S-crest apex + sharp left fire lick
+    outer: List[Point] = [
+        (192, 332),
+        (244, 326),
+        (282, 294),
+        (300, 248),
+        (296, 196),
+        (272, 148),
+        (240, 112),
+        (214, 78),
+        (206, 48),   # razor main crest flicking slightly up-right
+        (182, 86),
+        (164, 126),
+        (146, 162),
+        (124, 118),  # sculpted sharp left flame tongue
+        (104, 158),
+        (88, 204),
+        (90, 254),
+        (112, 296),
+        (148, 324),
+    ]
+    sharp_indices = {8, 12}
+    pts = list(outer)
+    for _ in range(2):
+        nxt: List[Point] = []
+        n = len(pts)
+        for i in range(n):
+            p0 = pts[i]
+            p1 = pts[(i + 1) % n]
+            if i in sharp_indices:
+                nxt.append(p0)
+                nxt.append((p0[0] * 0.68 + p1[0] * 0.32, p0[1] * 0.68 + p1[1] * 0.32))
+            elif (i + 1) % n in sharp_indices:
+                nxt.append((p0[0] * 0.32 + p1[0] * 0.68, p0[1] * 0.32 + p1[1] * 0.68))
+            else:
+                nxt.append((p0[0] * 0.75 + p1[0] * 0.25, p0[1] * 0.75 + p1[1] * 0.25))
+                nxt.append((p0[0] * 0.25 + p1[0] * 0.75, p0[1] * 0.25 + p1[1] * 0.75))
+        pts = nxt
+        sharp_indices = set()
+    draw_poly(draw, pts, fill=255)
+
+    # Inner flame core cutout (sculpted sharp teardrop)
+    inner = [
+        (194, 296),
+        (224, 282),
+        (234, 250),
+        (222, 214),
+        (198, 170),
+        (170, 214),
+        (158, 250),
+        (168, 282),
+    ]
+    draw_poly(draw, chamfer_poly(inner, 8.0), fill=0)
 
 
-def ic_bolt() -> Image.Image:
-    m = new_mask()
-    d = ImageDraw.Draw(m)
-    # Aggressive chunky street-lightning bolt
+def icon_bolt(draw: ImageDraw.ImageDraw) -> None:
+    # Razor-sharp high-voltage lightning bolt
     pts = [
-        (236, 40),
-        (92, 208),
-        (182, 208),
-        (144, 344),
-        (296, 168),
-        (206, 168),
+        (226, 52),
+        (82, 214),
+        (182, 214),
+        (154, 332),
+        (304, 166),
+        (202, 166),
     ]
-    d.polygon(pts, fill=WHITE)
-    return m
+    draw_poly(draw, pts, fill=255)
 
 
-def ic_volume() -> Image.Image:
-    m = new_mask()
-    d = ImageDraw.Draw(m)
-    # Left chamfered speaker cabinet + sharp horn cone
-    horn = chamfer_poly([
-        (42, 142), (100, 142), (180, 76),
-        (180, 308), (100, 242), (42, 242),
-    ], [12, 0, 8, 8, 0, 12])
-    d.polygon(horn, fill=WHITE)
-    d.rectangle([90, 142, 102, 242], fill=BLACK)
-    # Well-spaced twin bold sound wave arcs
-    draw_thick_arc(d, 186, 192, 78, 26, -42, 42, fill=WHITE)
-    draw_thick_arc(d, 186, 192, 138, 26, -46, 46, fill=WHITE)
-    return m
-
-
-def ic_haptic() -> Image.Image:
-    m = new_mask()
-    d = ImageDraw.Draw(m)
-    # Center sturdy smartphone slab (slightly wider for cleaner balance)
-    phone = chamfer_rect(120, 56, 264, 328, 22)
-    d.polygon(phone, fill=WHITE)
-    # Hollow screen cutout
-    d.polygon(chamfer_rect(144, 98, 240, 274, 6), fill=BLACK)
-    # Home bar indicator
-    d.rectangle([170, 292, 214, 308], fill=BLACK)
-    # Left & Right crisp zigzag vibration waves with clean margin
-    left_w = [(84, 108), (48, 150), (84, 192), (48, 234), (84, 276)]
-    right_w = [(300, 108), (336, 150), (300, 192), (336, 234), (300, 276)]
-    draw_thick_stroke_path(d, left_w, 24, closed=False, fill=WHITE, miter_limit=2.8)
-    draw_thick_stroke_path(d, right_w, 24, closed=False, fill=WHITE, miter_limit=2.8)
-    return m
-
-
-def ic_reset() -> Image.Image:
-    m = new_mask()
-    d = ImageDraw.Draw(m)
-    cx, cy = 192, 192
-    # Bold counter-clockwise open arc ending cleanly at -118 deg (upper-left)
-    r_mid = 112
-    draw_thick_arc(d, cx, cy, r_mid, 34, -118, 190, fill=WHITE)
-    # Mathematically tangent arrowhead continuing CCW seamlessly!
-    draw_tangent_arrowhead(d, cx, cy, r_mid, angle_deg=-118, clockwise=False, length=82, half_width=52)
-    return m
-
-
-def ic_info() -> Image.Image:
-    m = new_mask()
-    d = ImageDraw.Draw(m)
-    cx, cy = 192, 192
-    # Solid bold chamfered hexagon badge
-    hex_poly = regular_poly(cx, cy, 146, 6, rot_deg=-90.0)
-    d.polygon(hex_poly, fill=WHITE)
-    # Crisp cutout exclamation mark (!) — bold tactical bar + diamond dot
-    bar = [(168, 92), (216, 92), (208, 224), (176, 224)]
-    d.polygon(bar, fill=BLACK)
-    d.polygon(chamfer_rect(170, 246, 214, 290, 8), fill=BLACK)
-    return m
-
-
-def ic_chevron_right() -> Image.Image:
-    m = new_mask()
-    d = ImageDraw.Draw(m)
-    # Bold sharp `>` chevron, optically centered
-    pts = [(128, 70), (266, 192), (128, 314)]
-    draw_thick_stroke_path(d, pts, 48, closed=False, fill=WHITE, miter_limit=3.0)
-    return m
-
-
-def ic_calendar() -> Image.Image:
-    m = new_mask()
-    d = ImageDraw.Draw(m)
-    # Top twin binding tabs
-    d.polygon(chamfer_rect(108, 46, 144, 110, 6), fill=WHITE)
-    d.polygon(chamfer_rect(240, 46, 276, 110, 6), fill=WHITE)
-    # Outer calendar frame
-    frame = chamfer_rect(54, 82, 330, 330, 22)
-    d.polygon(frame, fill=WHITE)
-    # Hollow body below chunky solid header band
-    d.polygon(chamfer_rect(82, 160, 302, 302, 8), fill=BLACK)
-    # Crisp 2x2 day blocks inside (one star/diamond-ish highlight feel)
-    blocks = [
-        (106, 184, 174, 232),
-        (210, 184, 278, 232),
-        (106, 248, 174, 286),
-        (210, 248, 278, 286),
+def icon_volume(draw: ImageDraw.ImageDraw) -> None:
+    # Bold chamfered speaker cone + 2 concentric sound arcs
+    speaker = [
+        (56, 146),
+        (114, 146),
+        (192, 82),
+        (208, 82),
+        (208, 302),
+        (192, 302),
+        (114, 238),
+        (56, 238),
     ]
-    for i, (x0, y0, x1, y1) in enumerate(blocks):
-        if i == 1:
-            # Chamfered highlight block representing "TODAY"
-            d.polygon(chamfer_rect(x0, y0, x1, y1, 10), fill=WHITE)
-            d.polygon(chamfer_rect(x0 + 18, y0 + 12, x1 - 18, y1 - 12, 4), fill=BLACK)
-        else:
-            d.polygon(chamfer_rect(x0, y0, x1, y1, 6), fill=WHITE)
-    return m
+    draw_poly(draw, chamfer_poly(speaker, 6.0), fill=255)
+    # 2 sound wave arcs radiating right from (198, 192)
+    draw_arc_band(draw, 196.0, 192.0, 82.0, 56.0, -46.0, 46.0, fill=255, steps=48)
+    draw_arc_band(draw, 196.0, 192.0, 134.0, 108.0, -50.0, 50.0, fill=255, steps=56)
 
 
-def ic_medal() -> Image.Image:
-    m = new_mask()
-    d = ImageDraw.Draw(m)
-    # Twin V-ribbons rising to top corners
-    left_r = [(78, 46), (156, 46), (206, 166), (144, 184)]
-    right_r = [(306, 46), (228, 46), (178, 166), (240, 184)]
-    d.polygon(left_r, fill=WHITE)
-    d.polygon(right_r, fill=WHITE)
-    # Clean black gap ring separating ribbon from medallion
-    d.polygon(regular_poly(192, 238, 114, 8, rot_deg=22.5), fill=BLACK)
-    # Bold chamfered octagon medallion
-    d.polygon(regular_poly(192, 238, 98, 8, rot_deg=22.5), fill=WHITE)
-    # Crisp 5-point star cutout inside medallion
-    d.polygon(star_poly(192, 242, 54, 23, points=5, rot_deg=-90.0), fill=BLACK)
-    return m
-
-
-def ic_target() -> Image.Image:
-    m = new_mask()
-    d = ImageDraw.Draw(m)
-    cx, cy = 192, 192
-    # Broken-quadrant precision concentric reticle (clearly distinct from ic_tip!)
-    for start_deg, end_deg in [(16, 74), (106, 164), (196, 254), (286, 344)]:
-        draw_thick_arc(d, cx, cy, 114, 26, start_deg, end_deg, fill=WHITE)
-    # 4 crisp long tactical crosshair ticks sitting cleanly in the open gaps
-    tw = 24
-    d.rectangle([cx - tw / 2, 34, cx + tw / 2, 128], fill=WHITE)
-    d.rectangle([cx - tw / 2, 256, cx + tw / 2, 350], fill=WHITE)
-    d.rectangle([34, cy - tw / 2, 128, cy + tw / 2], fill=WHITE)
-    d.rectangle([256, cy - tw / 2, 350, cy + tw / 2], fill=WHITE)
-    # Solid center bullseye diamond-dot
-    d.ellipse([cx - 32, cy - 32, cx + 32, cy + 32], fill=WHITE)
-    return m
-
-
-# Exact 32 required icon names in order
-ICON_SPECS: list[tuple[str, Callable[[], Image.Image]]] = [
-    ("trophy", ic_trophy),
-    ("ghost", ic_ghost),
-    ("lan", ic_lan),
-    ("academy", ic_academy),
-    ("sandbox", ic_sandbox),
-    ("cue", ic_cue),
-    ("table", ic_table),
-    ("tip", ic_tip),
-    ("gear", ic_gear),
-    ("book", ic_book),
-    ("user", ic_user),
-    ("menu", ic_menu),
-    ("replay", ic_replay),
-    ("cam_top", ic_cam_top),
-    ("cam_pro", ic_cam_pro),
-    ("eye_crouch", ic_eye_crouch),
-    ("play", ic_play),
-    ("close", ic_close),
-    ("check", ic_check),
-    ("lock", ic_lock),
-    ("star_fill", ic_star_fill),
-    ("star_empty", ic_star_empty),
-    ("flame", ic_flame),
-    ("bolt", ic_bolt),
-    ("volume", ic_volume),
-    ("haptic", ic_haptic),
-    ("reset", ic_reset),
-    ("info", ic_info),
-    ("chevron_right", ic_chevron_right),
-    ("calendar", ic_calendar),
-    ("medal", ic_medal),
-    ("target", ic_target),
-]
-
-
-# ---------------------------------------------------------------------------
-# 2 Seamless Industrial Street Textures
-# ---------------------------------------------------------------------------
-
-def bake_street_halftone() -> Image.Image:
-    """128x128 seamless pure-white low-alpha 45° diagonal hatch + subtle halftone dots."""
-    size = 128
-    # Use 4x supersample for smooth diagonal stripes & dots
-    ss = 4
-    n = size * ss
-    ys, xs = np.mgrid[0:n, 0:n].astype(np.float32)
-
-    # 1) Fine 45° diagonal industrial hatch (period divides 128 cleanly: 16px * ss = 64)
-    p_stripe = 16.0 * ss
-    d_stripe = np.abs(((xs + ys) % p_stripe) - p_stripe * 0.5)
-    stripe_a = np.clip((3.5 - d_stripe) * 0.65, 0.0, 1.0) * 0.095  # max ~24/255
-
-    # 2) Subtle staggered halftone dot matrix (period divides 128 cleanly: 16px * ss = 64)
-    p_dot = 16.0 * ss
-    gx = (xs % p_dot) - p_dot * 0.5
-    gy = (ys % p_dot) - p_dot * 0.5
-    r1 = np.hypot(gx, gy)
-    gx2 = ((xs + p_dot * 0.5) % p_dot) - p_dot * 0.5
-    gy2 = ((ys + p_dot * 0.5) % p_dot) - p_dot * 0.5
-    r2 = np.hypot(gx2, gy2)
-    r_dot = np.minimum(r1, r2)
-    # Soft circular dot radius ~ 1.9px @ 1x = 7.6px @ 4x
-    dot_a = np.clip((8.0 - r_dot) * 0.25, 0.0, 1.0) * 0.085  # max ~22/255
-
-    alpha_hi = np.clip(stripe_a + dot_a * (1.0 - stripe_a), 0.0, 1.0)
-    # Average down 4x4 cleanly (periodic-safe box downsample)
-    alpha_lo = alpha_hi.reshape(size, ss, size, ss).mean(axis=(1, 3))
-    alpha_img = Image.fromarray(np.round(alpha_lo * 255.0).astype(np.uint8), mode="L")
-    w = Image.new("L", (size, size), 255)
-    return Image.merge("RGBA", (w, w, w, alpha_img))
-
-
-def bake_street_hazard_strip() -> Image.Image:
-    """256x32 horizontally seamless pure-white crisp 45° industrial hazard slashes."""
-    width, height = 256, 32
-    ss = 4
-    w_hi, h_hi = width * ss, height * ss
-    ys, xs = np.mgrid[0:h_hi, 0:w_hi].astype(np.float32)
-
-    # Period 32px @ 1x divides both 256 (8x) and 32 (1x) seamlessly!
-    period = 32.0 * ss
-    phase = (xs + ys) % period
-    # 50% duty cycle with crisp 1.0px AA edge
-    half = period * 0.5
-    dist_to_edge = np.minimum(
-        np.minimum(phase, np.abs(phase - half)),
-        period - phase,
+def icon_haptic(draw: ImageDraw.ImageDraw) -> None:
+    # Centered chamfered smartphone body + bold single vibration zigzags (ultra crisp at 32px)
+    draw_chamfer_frame(draw, 124, 62, 260, 322, 22, stroke=26, fill=255)
+    # Top speaker slot & bottom home pill inside phone
+    draw_poly(draw, chamfer_rect_pts(172, 104, 212, 118, 4), fill=255)
+    draw_poly(draw, chamfer_rect_pts(166, 270, 218, 288, 4), fill=255)
+    # Left bold vibration zigzag
+    draw_polyline(
+        draw,
+        [(94, 102), (62, 147), (94, 192), (62, 237), (94, 282)],
+        width=24,
+        join="miter",
     )
-    inside = phase < half
-    aa = np.clip(0.5 + np.where(inside, dist_to_edge, -dist_to_edge) * 0.55, 0.0, 1.0)
-    alpha_lo = aa.reshape(height, ss, width, ss).mean(axis=(1, 3))
-    alpha_img = Image.fromarray(np.round(alpha_lo * 255.0).astype(np.uint8), mode="L")
-    w = Image.new("L", (width, height), 255)
-    return Image.merge("RGBA", (w, w, w, alpha_img))
+    # Right bold vibration zigzag (symmetric)
+    draw_polyline(
+        draw,
+        [(290, 102), (322, 147), (290, 192), (322, 237), (290, 282)],
+        width=24,
+        join="miter",
+    )
+
+
+def icon_reset(draw: ImageDraw.ImageDraw) -> None:
+    # Crisp dual-arc refresh loop (clearly distinct from replay; seamless arrowhead join)
+    cx, cy = 192.0, 192.0
+    r_mid = 110.0
+    # Upper-right arc ending seamlessly inside arrowhead 1 base (-44 deg)
+    draw_arc_band(draw, cx, cy, r_mid + 13, r_mid - 13, -162.0, -44.0, fill=255, steps=64)
+    a_tip1 = math.radians(-8.0)
+    a_base1 = math.radians(-46.0)
+    draw_poly(
+        draw,
+        [
+            (cx + r_mid * math.cos(a_tip1), cy + r_mid * math.sin(a_tip1)),
+            (cx + (r_mid + 36) * math.cos(a_base1), cy + (r_mid + 36) * math.sin(a_base1)),
+            (cx + (r_mid - 36) * math.cos(a_base1), cy + (r_mid - 36) * math.sin(a_base1)),
+        ],
+        fill=255,
+    )
+    # Lower-left arc ending seamlessly inside arrowhead 2 base (136 deg)
+    draw_arc_band(draw, cx, cy, r_mid + 13, r_mid - 13, 18.0, 136.0, fill=255, steps=64)
+    a_tip2 = math.radians(172.0)
+    a_base2 = math.radians(134.0)
+    draw_poly(
+        draw,
+        [
+            (cx + r_mid * math.cos(a_tip2), cy + r_mid * math.sin(a_tip2)),
+            (cx + (r_mid + 36) * math.cos(a_base2), cy + (r_mid + 36) * math.sin(a_base2)),
+            (cx + (r_mid - 36) * math.cos(a_base2), cy + (r_mid - 36) * math.sin(a_base2)),
+        ],
+        fill=255,
+    )
+
+
+def icon_info(draw: ImageDraw.ImageDraw) -> None:
+    # Bold chamfered octagon badge frame + crisp geometric "i"
+    draw_chamfer_frame(draw, 58, 58, 326, 326, 62, stroke=26, fill=255)
+    # Top dot (chamfered square)
+    draw_poly(draw, chamfer_rect_pts(176, 114, 208, 146, 6), fill=255)
+    # Vertical stem with subtle top-left flag & bottom tech bar
+    draw_poly(draw, [(176, 168), (208, 168), (208, 272), (176, 272)], fill=255)
+    draw_poly(draw, [(160, 168), (208, 168), (208, 192), (160, 192)], fill=255)
+    draw_poly(draw, [(158, 248), (226, 248), (226, 272), (158, 272)], fill=255)
+
+
+def icon_chevron_right(draw: ImageDraw.ImageDraw) -> None:
+    # Bold street-tech right chevron (optically centered)
+    draw_polyline(
+        draw,
+        [(134, 72), (258, 192), (134, 312)],
+        width=32,
+        join="miter",
+        cap="butt",
+        fill=255,
+    )
+
+
+def icon_calendar(draw: ImageDraw.ImageDraw) -> None:
+    # Bold chamfered calendar frame + twin top rings + solid header + crisp 3x2 day grid
+    draw_chamfer_frame(draw, 60, 94, 324, 324, 20, stroke=24, fill=255)
+    # Solid header band
+    draw_poly(draw, chamfer_rect_pts(60, 94, 324, 158, (20, 20, 0, 0)), fill=255)
+    # Crisp generous cutouts around ring tabs inside header
+    draw_poly(draw, [(100, 94), (158, 94), (158, 134), (100, 134)], fill=0)
+    draw_poly(draw, [(226, 94), (284, 94), (284, 134), (226, 134)], fill=0)
+    # Two bold top binder ring tabs
+    draw_poly(draw, chamfer_rect_pts(112, 56, 146, 122, 8), fill=255)
+    draw_poly(draw, chamfer_rect_pts(238, 56, 272, 122, 8), fill=255)
+    # Clean 3x2 date squares inside body
+    xs = (104, 174, 244)
+    ys = (182, 238)
+    for row_i, y in enumerate(ys):
+        for col_i, x in enumerate(xs):
+            c = 8 if (row_i == 1 and col_i == 2) else 4
+            draw_poly(draw, chamfer_rect_pts(x, y, x + 36, y + 36, c), fill=255)
+
+
+def icon_medal(draw: ImageDraw.ImageDraw) -> None:
+    # Twin V-ribbon straps descending from top
+    left_ribbon = [(92, 56), (152, 56), (192, 154), (142, 154)]
+    right_ribbon = [(292, 56), (232, 56), (192, 154), (242, 154)]
+    draw_poly(draw, left_ribbon, fill=255)
+    draw_poly(draw, right_ribbon, fill=255)
+    # Crisp negative-space seam separating ribbon and medallion
+    draw_circle(draw, 192.0, 234.0, 106.0, fill=0)
+    # Bold chamfered 12-gon / octagon-accented medallion disc
+    draw_poly(draw, regular_poly_pts(192.0, 234.0, 94.0, 12, 15.0), fill=255)
+    # Crisp 5-point star cutout in center of medallion
+    draw_poly(draw, star_pts(192.0, 238.0, 52.0, 22.0, n=5, rot_deg=-90.0), fill=0)
+
+
+def icon_target(draw: ImageDraw.ImageDraw) -> None:
+    # Tactical precision reticle: outer ring + 4 cardinal crosshair ticks + center bullseye
+    cx, cy = 192.0, 192.0
+    draw_ring(draw, cx, cy, 114.0, 88.0, fill=255)
+    # 4 cardinal crosshair ticks extending cleanly outward and slightly inward
+    sw = 24.0
+    draw_seg(draw, (cx, 50), (cx, 124), sw, fill=255)
+    draw_seg(draw, (cx, 260), (cx, 334), sw, fill=255)
+    draw_seg(draw, (50, cy), (124, cy), sw, fill=255)
+    draw_seg(draw, (260, cy), (334, cy), sw, fill=255)
+    # Center bullseye dot
+    draw_circle(draw, cx, cy, 28.0, fill=255)
+
+
+ICON_DRAWERS: Dict[str, Callable[[ImageDraw.ImageDraw], None]] = {
+    "trophy": icon_trophy,
+    "ghost": icon_ghost,
+    "lan": icon_lan,
+    "academy": icon_academy,
+    "sandbox": icon_sandbox,
+    "cue": icon_cue,
+    "table": icon_table,
+    "tip": icon_tip,
+    "gear": icon_gear,
+    "book": icon_book,
+    "user": icon_user,
+    "menu": icon_menu,
+    "replay": icon_replay,
+    "cam_top": icon_cam_top,
+    "cam_pro": icon_cam_pro,
+    "eye_crouch": icon_eye_crouch,
+    "play": icon_play,
+    "close": icon_close,
+    "check": icon_check,
+    "lock": icon_lock,
+    "star_fill": icon_star_fill,
+    "star_empty": icon_star_empty,
+    "flame": icon_flame,
+    "bolt": icon_bolt,
+    "volume": icon_volume,
+    "haptic": icon_haptic,
+    "reset": icon_reset,
+    "info": icon_info,
+    "chevron_right": icon_chevron_right,
+    "calendar": icon_calendar,
+    "medal": icon_medal,
+    "target": icon_target,
+}
 
 
 # ---------------------------------------------------------------------------
-# Visual QA Contact Sheet
+# Seamless Tiling Street-Tech Textures
 # ---------------------------------------------------------------------------
+def bake_street_halftone(out_path: Path) -> Image.Image:
+    """
+    128x128 seamless tiling 45-deg industrial fine diagonal lines + subtle halftone dots.
+    Pure white RGB=(255,255,255) with low, clean anti-aliased alpha.
+    Rendered at 4x (512x512) and LANCZOS downsampled to 128x128.
+    """
+    ss = 4
+    w = h = 128 * ss  # 512x512
+    period = 16 * ss  # 64px in hi-res -> 8 exact diagonal periods per tile (100% seamless)
 
-def render_contact_sheet(
-    icons: list[tuple[str, Image.Image]],
+    yy, xx = np.mgrid[0:h, 0:w].astype(np.float32)
+
+    # 1) Fine 45-deg industrial diagonal stripes along u = (x + y) % period
+    u = np.mod(xx + yy, period)
+    dist_stripe = np.minimum(u, period - u)
+    # Stripe half-width ~ 4.4px in hi-res (~1.1px at 128px), smooth edge
+    stripe_mask = np.clip((4.8 - dist_stripe) / 2.0, 0.0, 1.0)
+    stripe_alpha = stripe_mask * 30.0  # ~11.8% peak alpha
+
+    # 2) Subtle offset halftone dot grid halfway between stripes
+    # Centered at u = period/2 and v = (x - y) % period = 0
+    du = np.mod(xx + yy - period * 0.5 + period * 0.5, period) - period * 0.5
+    dv = np.mod(xx - yy + period * 0.5, period) - period * 0.5
+    # Euclidean distance in rotated coordinates (scale by 1/sqrt(2))
+    dist_dot = np.hypot(du, dv) / math.sqrt(2.0)
+    dot_radius = 6.2  # ~1.55px radius at 128px
+    dot_mask = np.clip((dot_radius - dist_dot) / 2.0, 0.0, 1.0)
+    dot_alpha = dot_mask * 40.0  # ~15.7% peak alpha
+
+    alpha_hi = np.clip(np.maximum(stripe_alpha, dot_alpha), 0.0, 255.0).astype(np.uint8)
+    mask_hi = Image.fromarray(alpha_hi, mode="L")
+    rgba = mask_to_pure_white_rgba(mask_hi, (128, 128))
+    rgba.save(out_path, format="PNG", optimize=True)
+    return rgba
+
+
+def bake_street_hazard_strip(out_path: Path) -> Image.Image:
+    """
+    256x32 horizontal seamless tiling 45-deg hazard diagonal slashes.
+    Pure white RGB=(255,255,255) with crisp anti-aliased alpha.
+    Rendered at 4x (1024x128) and LANCZOS downsampled to 256x32.
+    """
+    ss = 4
+    w, h = 256 * ss, 32 * ss  # 1024x128
+    period = 32 * ss  # 128px in hi-res -> 8 exact slashes across 256px (100% seamless)
+    half_period = period * 0.5  # 50/50 bold caution stripe ratio
+
+    yy, xx = np.mgrid[0:h, 0:w].astype(np.float32)
+    # 45-deg forward slash (bottom-left to top-right): u = (x + y) % period
+    u = np.mod(xx + yy, period)
+    # Signed distance into [0, half_period] band with smooth 2px AA transition in hi-res
+    edge_a = np.clip((u - 1.0) / 2.0, 0.0, 1.0)
+    edge_b = np.clip((half_period - 1.0 - u) / 2.0, 0.0, 1.0)
+    band = np.minimum(edge_a, edge_b)
+    # Wrap-around AA at u near 0 and period
+    alpha_hi = np.clip(band * 255.0, 0.0, 255.0).astype(np.uint8)
+
+    mask_hi = Image.fromarray(alpha_hi, mode="L")
+    rgba = mask_to_pure_white_rgba(mask_hi, (256, 32))
+    rgba.save(out_path, format="PNG", optimize=True)
+    return rgba
+
+
+# ---------------------------------------------------------------------------
+# Visual QA Contact Sheet Generator
+# ---------------------------------------------------------------------------
+def tint_rgba(img: Image.Image, rgb: Tuple[int, int, int]) -> Image.Image:
+    _, _, _, a = img.split()
+    r = Image.new("L", img.size, rgb[0])
+    g = Image.new("L", img.size, rgb[1])
+    b = Image.new("L", img.size, rgb[2])
+    return Image.merge("RGBA", (r, g, b, a))
+
+
+def load_label_font(size: int) -> ImageFont.FreeTypeFont | ImageFont.ImageFont:
+    candidates = [
+        "/System/Library/Fonts/Menlo.ttc",
+        "/System/Library/Fonts/SFNSMono.ttf",
+        "/System/Library/Fonts/Helvetica.ttc",
+    ]
+    for path in candidates:
+        if Path(path).exists():
+            try:
+                return ImageFont.truetype(path, size)
+            except Exception:
+                pass
+    return ImageFont.load_default()
+
+
+def build_contact_sheet(
+    icons: Dict[str, Image.Image],
     halftone: Image.Image,
     hazard: Image.Image,
     out_path: Path,
 ) -> None:
-    out_path.parent.mkdir(parents=True, exist_ok=True)
     cols = 8
     rows = 4
-    cell_w = 196
-    cell_h = 196
+    cell_w = 248
+    cell_h = 162
     pad = 28
-    header_h = 84
-    tex_band_h = 152
+    header_h = 68
+    footer_h = 196
 
-    W = pad * 2 + cols * cell_w
-    H = header_h + pad + rows * cell_h + tex_band_h + pad
+    sheet_w = pad * 2 + cols * cell_w
+    sheet_h = pad * 2 + header_h + rows * cell_h + footer_h
+    bg = Image.new("RGBA", (sheet_w, sheet_h), (16, 18, 24, 255))
+    draw = ImageDraw.Draw(bg)
 
-    bg = (11, 13, 18, 255)
-    card_bg = (22, 26, 36, 255)
-    card_border = (48, 56, 72, 255)
-    lime = (217, 255, 63)    # #D9FF3F
-    orange = (255, 87, 34)   # #FF5722
-    cyan = (28, 232, 255)    # #1CE8FF
-    white = (255, 255, 255)
+    font_title = load_label_font(26)
+    font_label = load_label_font(16)
+    font_sub = load_label_font(14)
 
-    canvas = Image.new("RGBA", (W, H), bg)
-    draw = ImageDraw.Draw(canvas)
+    neon_lime = (217, 255, 63)     # #D9FF3F
+    elec_orange = (255, 87, 34)    # #FF5722
+    tech_cyan = (28, 232, 255)     # #1CE8FF
+    pure_white = (255, 255, 255)
 
-    try:
-        title_font = ImageFont.truetype(str(FONT_PATH), 30)
-        label_font = ImageFont.truetype(str(FONT_PATH), 16)
-        small_font = ImageFont.truetype(str(FONT_PATH), 13)
-    except Exception:
-        title_font = ImageFont.load_default()
-        label_font = ImageFont.load_default()
-        small_font = ImageFont.load_default()
-
-    # Header bar
-    draw.rectangle([0, 0, W, header_h], fill=(16, 19, 27, 255))
-    draw.rectangle([0, header_h - 4, W, header_h], fill=lime + (255,))
     draw.text(
-        (pad, 24),
-        "Scheme B Mobile UI Icons — 32 × (96×96 RGBA) + 2 Seamless Street Textures",
-        font=title_font,
-        fill=white + (255,),
+        (pad, pad),
+        "SCHEME B · STREET-TECH MOBILE UI ICONS (32 x 96px) — WHITE / #D9FF3F / 32px MICRO",
+        fill=neon_lime,
+        font=font_title,
     )
     draw.text(
-        (W - 430, 32),
-        "Left: #D9FF3F (96px)  |  Right: White (48px) / Accent (24px)",
-        font=small_font,
-        fill=(165, 178, 198, 255),
+        (pad, pad + 34),
+        "4x Supersampled (384->96 LANCZOS) · Pure White RGB=(255,255,255) + Crisp AA Alpha",
+        fill=(155, 165, 182),
+        font=font_sub,
     )
 
-    def tint(icon: Image.Image, rgb: tuple[int, int, int], size: int) -> Image.Image:
-        resized = icon.resize((size, size), Image.Resampling.LANCZOS)
-        a = resized.split()[3]
-        return Image.merge("RGBA", (
-            Image.new("L", (size, size), rgb[0]),
-            Image.new("L", (size, size), rgb[1]),
-            Image.new("L", (size, size), rgb[2]),
-            a,
-        ))
+    for idx, name in enumerate(ICON_NAMES):
+        col = idx % cols
+        row = idx // cols
+        x0 = pad + col * cell_w
+        y0 = pad + header_h + row * cell_h
 
-    for idx, (name, img) in enumerate(icons):
-        c = idx % cols
-        r = idx // cols
-        x = pad + c * cell_w
-        y = header_h + pad + r * cell_h
+        # Card backdrop
+        draw.rectangle(
+            [x0 + 6, y0 + 6, x0 + cell_w - 6, y0 + cell_h - 6],
+            fill=(24, 27, 36, 255),
+            outline=(46, 52, 68, 255),
+            width=1,
+        )
 
-        # Card
-        draw.rectangle([x + 6, y + 6, x + cell_w - 6, y + cell_h - 6], fill=card_bg, outline=card_border, width=2)
-        # Subtle corner lime tick
-        draw.polygon([(x + 6, y + 6), (x + 22, y + 6), (x + 6, y + 22)], fill=lime + (255,))
+        ic = icons[name]
+        ic_lime = tint_rgba(ic, neon_lime)
+        ic_micro = tint_rgba(ic.resize((32, 32), Image.Resampling.LANCZOS), tech_cyan)
 
-        # Main 96px icon tinted electric lime (#D9FF3F)
-        canvas.alpha_composite(tint(img, lime, 96), (x + 18, y + 34))
-        # Secondary 48px white preview (checks medium readability)
-        canvas.alpha_composite(tint(img, white, 48), (x + 128, y + 38))
-        # Micro 24px preview tinted cyan/orange (checks tiny mobile icon legibility)
-        accent = orange if idx % 2 == 0 else cyan
-        canvas.alpha_composite(tint(img, accent, 24), (x + 140, y + 100))
+        # Dual 96x96 preview (White left, Neon Lime right)
+        bg.alpha_composite(ic, (x0 + 18, y0 + 16))
+        bg.alpha_composite(ic_lime, (x0 + 124, y0 + 16))
+        # Micro 32x32 HUD-scale preview badge on bottom-right
+        draw.rectangle(
+            [x0 + cell_w - 48, y0 + cell_h - 46, x0 + cell_w - 12, y0 + cell_h - 10],
+            fill=(12, 14, 20, 255),
+            outline=(58, 66, 84, 255),
+            width=1,
+        )
+        bg.alpha_composite(ic_micro, (x0 + cell_w - 46, y0 + cell_h - 44))
 
-        # Index & exact filename label
-        draw.text((x + 18, y + cell_h - 36), f"{idx + 1:02d}  ic_{name}", font=label_font, fill=(224, 232, 245, 255))
+        # Label
+        draw.text((x0 + 18, y0 + 122), f"ic_{name}", fill=pure_white, font=font_label)
 
-    # Bottom band: Seamless texture tiling verification
-    ty = header_h + pad + rows * cell_h + 12
-    draw.rectangle([pad + 6, ty, W - pad - 6, ty + tex_band_h - 18], fill=card_bg, outline=card_border, width=2)
+    # Bottom section: Seamless Tiling Texture Verification
+    fy0 = pad + header_h + rows * cell_h + 18
+    draw.text(
+        (pad, fy0),
+        "SEAMLESS TILING TEXTURES VERIFICATION (4x TILED — CHECK ZERO SEAMS)",
+        fill=elec_orange,
+        font=font_label,
+    )
 
-    # Halftone 3x1 seamless tile preview (left half)
-    hx, hy = pad + 26, ty + 34
-    ht_panel = Image.new("RGBA", (640, 84), (16, 20, 28, 255))
-    ht_lime = tint(halftone, lime, 128)
-    for tx in range(0, 640, 128):
-        ht_panel.alpha_composite(ht_lime, (tx, 0))
-    canvas.alpha_composite(ht_panel, (hx, hy))
-    draw.rectangle([hx, hy, hx + 640, hy + 84], outline=(70, 82, 102, 255), width=1)
-    draw.text((hx, ty + 10), "street_halftone.png  (128×128 seamless, 5× tiled, tinted #D9FF3F)", font=small_font, fill=lime + (255,))
+    # 1) street_halftone.png tiled 4x1 on dark panel, tinted white & neon lime
+    ht_box_x, ht_box_y = pad, fy0 + 28
+    draw.rectangle([ht_box_x, ht_box_y, ht_box_x + 512, ht_box_y + 128], fill=(20, 23, 30, 255), outline=(65, 74, 92, 255))
+    for i in range(4):
+        tile = halftone if i < 2 else tint_rgba(halftone, neon_lime)
+        bg.alpha_composite(tile, (ht_box_x + i * 128, ht_box_y))
+    draw.text((ht_box_x + 8, ht_box_y + 134), "street_halftone.png (128x128, 4x tiled: white / #D9FF3F)", fill=(180, 190, 205), font=font_sub)
 
-    # Hazard strip seamless tile preview (right half)
-    zx, zy = pad + 706, ty + 48
-    hz_panel = Image.new("RGBA", (820, 32), (18, 20, 26, 255))
-    hz_lime = tint(hazard, lime, 256)
-    hz_lime = Image.merge("RGBA", (
-        Image.new("L", (256, 32), lime[0]),
-        Image.new("L", (256, 32), lime[1]),
-        Image.new("L", (256, 32), lime[2]),
-        hazard.split()[3],
-    ))
-    hz_orange = Image.merge("RGBA", (
-        Image.new("L", (256, 32), orange[0]),
-        Image.new("L", (256, 32), orange[1]),
-        Image.new("L", (256, 32), orange[2]),
-        hazard.split()[3],
-    ))
-    for tx in range(0, 820, 256):
-        hz_panel.alpha_composite(hz_lime, (tx, 0))
-    canvas.alpha_composite(hz_panel, (zx, zy))
-    hz_panel2 = Image.new("RGBA", (820, 24), (18, 20, 26, 255))
-    for tx in range(0, 820, 256):
-        hz_panel2.alpha_composite(hz_orange.crop((0, 0, 256, 24)), (tx, 0))
-    canvas.alpha_composite(hz_panel2, (zx, zy + 40))
-    draw.text((zx, ty + 10), "street_hazard_strip.png  (256×32 seamless, tiled, tinted #D9FF3F / #FF5722)", font=small_font, fill=orange + (255,))
+    # 2) street_hazard_strip.png tiled 4x1 in #D9FF3F and #FF5722
+    hz_box_x, hz_box_y = pad + 560, fy0 + 36
+    draw.rectangle([hz_box_x, hz_box_y, hz_box_x + 1024, hz_box_y + 32], fill=(14, 16, 22, 255), outline=(65, 74, 92, 255))
+    hz_lime = tint_rgba(hazard, neon_lime)
+    for i in range(4):
+        bg.alpha_composite(hz_lime, (hz_box_x + i * 256, hz_box_y))
 
-    canvas.save(out_path, "PNG")
+    hz_box_y2 = hz_box_y + 54
+    draw.rectangle([hz_box_x, hz_box_y2, hz_box_x + 1024, hz_box_y2 + 32], fill=(14, 16, 22, 255), outline=(65, 74, 92, 255))
+    hz_orange = tint_rgba(hazard, elec_orange)
+    for i in range(4):
+        bg.alpha_composite(hz_orange, (hz_box_x + i * 256, hz_box_y2))
+
+    draw.text(
+        (hz_box_x, hz_box_y2 + 44),
+        "street_hazard_strip.png (256x32, 4x horizontally tiled: #D9FF3F / #FF5722)",
+        fill=(180, 190, 205),
+        font=font_sub,
+    )
+
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    bg.convert("RGB").save(out_path, format="PNG", optimize=True)
+
+
+# ---------------------------------------------------------------------------
+# Main Entrypoint & Verification
+# ---------------------------------------------------------------------------
+def verify_pure_white_rgba(path: Path, expected_wh: Tuple[int, int]) -> None:
+    img = Image.open(path)
+    assert img.mode == "RGBA", f"{path}: expected RGBA, got {img.mode}"
+    assert img.size == expected_wh, f"{path}: expected {expected_wh}, got {img.size}"
+    arr = np.asarray(img)
+    rgb = arr[..., :3]
+    alpha = arr[..., 3]
+    assert np.all(rgb == 255), f"{path}: non-white RGB pixel detected"
+    assert int(alpha.max()) > 0, f"{path}: completely empty alpha channel"
 
 
 def main() -> None:
-    ICONS_DIR.mkdir(parents=True, exist_ok=True)
-    UI_TEX_DIR.mkdir(parents=True, exist_ok=True)
+    parser = argparse.ArgumentParser(description="Bake 32 street-tech mobile UI icons + 2 tiling textures.")
+    parser.add_argument(
+        "--repo-root",
+        type=Path,
+        default=Path(__file__).resolve().parent.parent,
+        help="Repository root path",
+    )
+    parser.add_argument(
+        "--contact-sheet",
+        type=Path,
+        default=Path("/tmp/ui_audit_2026/icons_contact_sheet_neon.png"),
+        help="Output path for visual QA contact sheet",
+    )
+    args = parser.parse_args()
 
-    baked_icons: list[tuple[str, Image.Image]] = []
-    for name, fn in ICON_SPECS:
-        mask = fn()
-        # Sanity assert: pure alpha single-channel 384x384 before downsample
-        assert mask.mode == "L" and mask.size == (S, S), f"Bad mask for {name}"
-        rgba = mask_to_white_rgba(mask, OUT)
-        out_file = ICONS_DIR / f"ic_{name}.png"
-        rgba.save(out_file, "PNG", optimize=True)
-        baked_icons.append((name, rgba))
+    ui_dir = args.repo_root / "godot" / "assets" / "textures" / "ui"
+    icons_dir = ui_dir / "icons"
+    icons_dir.mkdir(parents=True, exist_ok=True)
 
-    halftone = bake_street_halftone()
-    halftone.save(UI_TEX_DIR / "street_halftone.png", "PNG", optimize=True)
+    assert len(ICON_NAMES) == 32, f"Expected 32 icons, got {len(ICON_NAMES)}"
+    assert set(ICON_NAMES) == set(ICON_DRAWERS.keys()), "Icon name/drawer mismatch"
 
-    hazard = bake_street_hazard_strip()
-    hazard.save(UI_TEX_DIR / "street_hazard_strip.png", "PNG", optimize=True)
+    baked_icons: Dict[str, Image.Image] = {}
+    for name in ICON_NAMES:
+        mask, draw = new_canvas()
+        ICON_DRAWERS[name](draw)
+        rgba = mask_to_pure_white_rgba(mask, (TARGET_SIZE, TARGET_SIZE))
+        out_path = icons_dir / f"ic_{name}.png"
+        rgba.save(out_path, format="PNG", optimize=True)
+        verify_pure_white_rgba(out_path, (TARGET_SIZE, TARGET_SIZE))
+        baked_icons[name] = rgba
 
-    render_contact_sheet(baked_icons, halftone, hazard, CONTACT_SHEET_PATH)
-    print(f"Generated {len(baked_icons)} icons -> {ICONS_DIR}")
-    print(f"Generated 2 seamless textures -> {UI_TEX_DIR}")
-    print(f"Contact sheet -> {CONTACT_SHEET_PATH}")
+    halftone_path = ui_dir / "street_halftone.png"
+    hazard_path = ui_dir / "street_hazard_strip.png"
+    halftone = bake_street_halftone(halftone_path)
+    hazard = bake_street_hazard_strip(hazard_path)
+    verify_pure_white_rgba(halftone_path, (128, 128))
+    verify_pure_white_rgba(hazard_path, (256, 32))
+
+    build_contact_sheet(baked_icons, halftone, hazard, args.contact_sheet)
+
+    print(f"Baked {len(baked_icons)} icons -> {icons_dir}")
+    print(f"Baked halftone -> {halftone_path} (128x128 RGBA pure white)")
+    print(f"Baked hazard   -> {hazard_path} (256x32 RGBA pure white)")
+    print(f"Contact sheet  -> {args.contact_sheet}")
 
 
 if __name__ == "__main__":
