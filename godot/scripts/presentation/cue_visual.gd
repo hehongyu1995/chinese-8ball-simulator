@@ -5,6 +5,10 @@ extends Node3D
 ## rosewood butt/forearm PBR textures, positioned accurately behind the cue ball.
 
 const TABLE_TEX_DIR := "res://assets/textures/table/"
+const TENSION_THRESHOLD := 0.72
+const MAX_TREMOR_AMP := 0.00055       # Strictly <= 0.6mm (0.0006m) max high-power micro-tremor.
+const STRIKE_IMPACT_TIME := 0.052     # Crisp whip acceleration phase from pullback to cue-ball contact.
+const STRIKE_FOLLOW_TIME := 0.098     # Post-impact follow-through and elastic wrist-check damp.
 
 var _ball_radius: float = 0.028575
 var _stick_pivot: Node3D = null
@@ -16,7 +20,7 @@ var _strike_offset: float = 0.0
 var _striking: bool = false
 var _strike_timer: float = 0.0
 var _strike_start_pull: float = 0.0
-var _strike_duration: float = 0.085
+var _strike_duration: float = STRIKE_IMPACT_TIME + STRIKE_FOLLOW_TIME
 var _smooth_elev: float = 3.0
 var _elev_initialized: bool = false
 var _body_mats: Array[StandardMaterial3D] = []
@@ -25,6 +29,11 @@ var _tip_mats: Array[StandardMaterial3D] = []
 var _tip_base_colors: Array[Color] = []
 var _cue_body_alpha: float = 1.0
 var _alpha_transparent_on: bool = false
+var _charge_tension: float = 0.0
+var _explicit_tension: float = 0.0
+var _explicit_tension_active: bool = false
+var _tremor_phase: float = 0.0
+var _last_tremor_offset: Vector3 = Vector3.ZERO
 
 
 func get_cue_id() -> String:
@@ -37,6 +46,37 @@ func get_tip_id() -> String:
 
 func get_current_cue_alpha() -> float:
 	return _cue_body_alpha
+
+
+func set_charge_tension(ratio: float) -> void:
+	if not is_finite(ratio):
+		_explicit_tension = 0.0
+		_charge_tension = 0.0
+		_explicit_tension_active = false
+		return
+	if ratio < 0.0:
+		_explicit_tension_active = false
+		return
+	_explicit_tension = clampf(ratio, 0.0, 1.0)
+	_explicit_tension_active = true
+	_charge_tension = _explicit_tension
+
+
+func clear_charge_tension_override() -> void:
+	_explicit_tension_active = false
+	_explicit_tension = 0.0
+
+
+func get_charge_tension() -> float:
+	return _charge_tension
+
+
+func get_last_tremor_offset() -> Vector3:
+	return _last_tremor_offset
+
+
+func get_strike_offset() -> float:
+	return _strike_offset
 
 
 func setup(ball_radius: float) -> void:
@@ -204,7 +244,9 @@ func _rebuild_stick() -> void:
 func trigger_strike(pullback: float) -> void:
 	_striking = true
 	_strike_timer = 0.0
-	_strike_start_pull = pullback
+	var safe_pull := pullback if is_finite(pullback) else 0.08
+	_strike_start_pull = clampf(safe_pull, 0.015, 0.38)
+	_last_tremor_offset = Vector3.ZERO
 
 
 func is_striking() -> bool:
@@ -249,43 +291,93 @@ func update_transform(
 	if _stick_pivot == null:
 		return
 
+	var safe_delta := clampf(delta if is_finite(delta) else 0.016, 0.0, 0.1)
+	var safe_ratio := clampf(power_ratio if is_finite(power_ratio) else 0.0, 0.0, 1.0)
+	var safe_yaw := aim_yaw if is_finite(aim_yaw) else 0.0
+	var safe_elev_in := clampf(elevation_deg if is_finite(elevation_deg) else 3.0, 0.0, 72.0)
+	var safe_tx := clampf(tip_x if is_finite(tip_x) else 0.0, -0.95, 0.95)
+	var safe_ty := clampf(tip_y if is_finite(tip_y) else 0.0, -0.95, 0.95)
+	if not (is_finite(cue_pos.x) and is_finite(cue_pos.y) and is_finite(cue_pos.z)):
+		cue_pos = Vector3(0.0, _ball_radius, 0.0)
+
+	var eff_tension := _explicit_tension if _explicit_tension_active else safe_ratio
+	_charge_tension = clampf(eff_tension, 0.0, 1.0)
+
+	var strike_shock_amp := 0.0
 	if _striking:
-		_strike_timer += delta
-		var t := clampf(_strike_timer / _strike_duration, 0.0, 1.0)
-		# Crisp acceleration forward into the cue ball + gentle follow-through.
-		_strike_offset = lerpf(_strike_start_pull, -0.055, t * t)
-		if t >= 1.0:
+		_strike_timer += safe_delta
+		var total_dur := maxf(_strike_duration, 0.06)
+		var impact_t := minf(STRIKE_IMPACT_TIME, total_dur * 0.45)
+		var shot_energy := clampf((_strike_start_pull - 0.025) / 0.28, 0.0, 1.0)
+		if _strike_timer <= impact_t:
+			# Phase 1: crisp whip acceleration into cue-ball contact (offset -> 0).
+			var t_acc := clampf(_strike_timer / maxf(impact_t, 0.001), 0.0, 1.0)
+			var ease_acc := t_acc * t_acc * (0.45 + 0.55 * t_acc)
+			_strike_offset = lerpf(_strike_start_pull, 0.0, ease_acc)
+		else:
+			# Phase 2: post-impact follow-through and damped wrist-check arrest.
+			var follow_dur := maxf(total_dur - impact_t, 0.02)
+			var t_ft := clampf((_strike_timer - impact_t) / follow_dur, 0.0, 1.0)
+			var max_follow := lerpf(-0.048, -0.105, shot_energy)
+			var damped_curve := 1.0 - exp(-4.8 * t_ft) * cos(3.8 * t_ft)
+			_strike_offset = max_follow * damped_curve
+			# Subtle high-frequency cue impact vibration strictly damped below 0.5mm.
+			strike_shock_amp = exp(-18.0 * t_ft) * sin(t_ft * 62.0) * 0.00045 * shot_energy
+		if _strike_timer >= total_dur:
 			_striking = false
 			visible_now = false
 		else:
 			visible_now = true
 	else:
-		var target_pull := 0.025 + clampf(power_ratio, 0.0, 1.0) * 0.28
-		_strike_offset = lerpf(_strike_offset, target_pull, clampf(delta * 18.0, 0.0, 1.0))
+		var extra_coil := 0.0
+		if safe_ratio > TENSION_THRESHOLD:
+			var coil_u := clampf((safe_ratio - TENSION_THRESHOLD) / (1.0 - TENSION_THRESHOLD), 0.0, 1.0)
+			extra_coil = 0.016 * coil_u * coil_u * (3.0 - 2.0 * coil_u)
+		var target_pull := 0.025 + safe_ratio * 0.28 + extra_coil
+		_strike_offset = lerpf(_strike_offset, target_pull, clampf(safe_delta * 18.0, 0.0, 1.0))
 
 	var was_visible := visible
 	visible = visible_now
 	if not visible_now:
+		_last_tremor_offset = Vector3.ZERO
 		return
 
 	if not _elev_initialized or (not was_visible and not _striking):
-		_smooth_elev = elevation_deg
+		_smooth_elev = safe_elev_in
 		_elev_initialized = true
 	elif not _striking:
-		_smooth_elev = lerpf(_smooth_elev, elevation_deg, clampf(delta * 18.0, 0.0, 1.0))
+		_smooth_elev = lerpf(_smooth_elev, safe_elev_in, clampf(safe_delta * 18.0, 0.0, 1.0))
 
 	var elev := deg_to_rad(clampf(_smooth_elev, 0.0, 72.0))
-	var u_horiz := Vector3(cos(aim_yaw), 0.0, sin(aim_yaw))
-	var r_vec := Vector3(-sin(aim_yaw), 0.0, cos(aim_yaw))
+	var u_horiz := Vector3(cos(safe_yaw), 0.0, sin(safe_yaw))
+	var r_vec := Vector3(-sin(safe_yaw), 0.0, cos(safe_yaw))
 	var u_c := (u_horiz * cos(elev) - Vector3.UP * sin(elev)).normalized()
 	var y_c := (u_horiz * sin(elev) + Vector3.UP * cos(elev)).normalized()
 
-	var am := tip_x * _ball_radius
-	var bm := tip_y * _ball_radius
+	var am := safe_tx * _ball_radius
+	var bm := safe_ty * _ball_radius
 	var cm := sqrt(maxf(0.0, _ball_radius * _ball_radius - am * am - bm * bm))
 
+	# Fine high-power pullback micro-tremor (ratio > 0.72, strictly <= 0.6mm amplitude).
+	var tremor_world := Vector3.ZERO
+	if not _striking and _charge_tension > TENSION_THRESHOLD:
+		_tremor_phase = fposmod(_tremor_phase + safe_delta, 1000.0)
+		var raw_t := clampf((_charge_tension - TENSION_THRESHOLD) / (1.0 - TENSION_THRESHOLD), 0.0, 1.0)
+		var tension_gain := raw_t * raw_t * (3.0 - 2.0 * raw_t)
+		var lat := sin(_tremor_phase * 179.0) * 0.62 + sin(_tremor_phase * 263.0 + 1.17) * 0.38
+		var vert := (cos(_tremor_phase * 211.0 + 0.53) * 0.60 + sin(_tremor_phase * 307.0 + 2.41) * 0.40) * 0.72
+		var axial := sin(_tremor_phase * 149.0 + 0.88) * 0.32
+		var amp := MAX_TREMOR_AMP * tension_gain
+		tremor_world = (r_vec * lat + y_c * vert - u_c * axial) * amp
+		var t_len := tremor_world.length()
+		if t_len > MAX_TREMOR_AMP:
+			tremor_world *= (MAX_TREMOR_AMP / t_len)
+	elif _striking and absf(strike_shock_amp) > 1e-6:
+		tremor_world = (r_vec * 0.55 + y_c * 0.83) * strike_shock_amp
+	_last_tremor_offset = tremor_world
+
 	# Contact point on back hemisphere of cue ball, pulled back along -u_c.
-	var tip_pos := cue_pos - u_c * (cm + _strike_offset) + r_vec * am + y_c * bm
+	var tip_pos := cue_pos - u_c * (cm + _strike_offset) + r_vec * am + y_c * bm + tremor_world
 	var back_dir := -u_c
 	_stick_pivot.position = tip_pos
 	_stick_pivot.basis = Basis(r_vec, y_c, back_dir).orthonormalized()

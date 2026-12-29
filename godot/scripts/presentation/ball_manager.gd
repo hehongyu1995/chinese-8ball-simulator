@@ -7,7 +7,10 @@ extends Node3D
 const BALL_TEX_DIR := "res://assets/textures/balls/"
 const DROP_DURATION := 0.28
 const DROP_GRAVITY := 9.81
+const DROP_LIP_VEL_Y := 0.14
 const DROP_MIN_Y := -0.145
+const DROP_END_SCALE := 0.52
+const DROP_SPIN_DAMP := 3.5
 
 var _ball_radius: float = 0.028575
 var _pockets: Array = []              # Array of {center: Vector2, drop_radius: float}
@@ -15,6 +18,7 @@ var _nodes: Dictionary = {}           # id (int) -> MeshInstance3D
 var _materials: Dictionary = {}       # id (int) -> ShaderMaterial
 var _ball_states: Dictionary = {}     # id (int) -> Dictionary
 var _last_active: Dictionary = {}     # id (int) -> {pos, vel, omega, quat}
+var _prev_quats: Dictionary = {}      # id (int) -> Quaternion (hemisphere continuity)
 var _drop_anims: Dictionary = {}      # id (int) -> Dictionary
 var _completed_drops: Dictionary = {} # id (int) -> bool
 var _shared_sphere: SphereMesh = null
@@ -41,10 +45,16 @@ func setup(ball_radius: float, pockets: Array = []) -> void:
 			})
 
 	for child in get_children():
+		remove_child(child)
 		child.queue_free()
 	_nodes.clear()
 	_materials.clear()
 	_ball_states.clear()
+	_prev_quats.clear()
+	_shared_sphere = null
+	_spin_arrow_root = null
+	_spin_shaft = null
+	_spin_head = null
 	clear_drop_animations()
 
 	_ao_buffer.resize(16)
@@ -84,11 +94,13 @@ func setup(ball_radius: float, pockets: Array = []) -> void:
 
 		mi.material_override = mat
 		mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_ON
+		mi.scale = Vector3.ONE
 		mi.visible = false
 		add_child(mi)
 		_nodes[bid] = mi
 		_materials[bid] = mat
 
+	_apply_cue_hot_uniform()
 	_build_spin_arrow()
 
 
@@ -144,7 +156,8 @@ func get_ball_ao_array() -> PackedVector4Array:
 				var p := mi.position
 				var drop_fade := clampf((p.y + 0.015) * inv_drop_span, 0.0, 1.0)
 				var lift_fade := clampf(1.0 - maxf(0.0, p.y - _ball_radius) * inv_h_span, 0.0, 1.0)
-				var combined_w := lift_fade * drop_fade * drop_fade
+				var scale_fade := clampf(mi.scale.x, 0.0, 1.0)
+				var combined_w := lift_fade * drop_fade * drop_fade * scale_fade
 				if combined_w > 0.01:
 					_ao_buffer[count] = Vector4(p.x, p.y, p.z, combined_w)
 					count += 1
@@ -162,10 +175,38 @@ func clear_drop_animations() -> void:
 	_last_active.clear()
 	_drop_anims.clear()
 	_completed_drops.clear()
+	for bid in _nodes.keys():
+		var mi: MeshInstance3D = _nodes[bid]
+		if mi != null and is_instance_valid(mi):
+			mi.scale = Vector3.ONE
 
 
 func is_drop_animating(ball_id: int) -> bool:
 	return _drop_anims.has(ball_id)
+
+
+static func _sanitize_vec3(v: Vector3, fallback: Vector3) -> Vector3:
+	if is_finite(v.x) and is_finite(v.y) and is_finite(v.z):
+		return v
+	return fallback
+
+
+static func _sanitize_quat(q: Quaternion) -> Quaternion:
+	if not (is_finite(q.x) and is_finite(q.y) and is_finite(q.z) and is_finite(q.w)):
+		return Quaternion.IDENTITY
+	var len_sq := q.length_squared()
+	if len_sq < 1e-8:
+		return Quaternion.IDENTITY
+	return q.normalized()
+
+
+func _align_quat_hemisphere(bid: int, q: Quaternion) -> Quaternion:
+	if _prev_quats.has(bid):
+		var prev_q: Quaternion = _prev_quats[bid]
+		if prev_q.dot(q) < 0.0:
+			q = -q
+	_prev_quats[bid] = q
+	return q
 
 
 func _find_nearest_pocket(xz: Vector2) -> Dictionary:
@@ -186,6 +227,7 @@ func apply_state(state: Dictionary, show_spin_arrow: bool = false, animate_drops
 	if not animate_drops:
 		clear_drop_animations()
 
+	var safe_dt := clampf(dt_scaled if is_finite(dt_scaled) else 0.0, 0.0, 0.15)
 	var seen: Dictionary = {}
 	var balls: Array = state.get("balls", [])
 	var cue_omega := Vector3.ZERO
@@ -208,18 +250,24 @@ func apply_state(state: Dictionary, show_spin_arrow: bool = false, animate_drops
 		var q_arr: Array = b.get("quat", [0.0, 0.0, 0.0, 1.0])
 		var vel_arr: Array = b.get("vel", [0.0, 0.0, 0.0])
 		var om_arr: Array = b.get("omega", [0.0, 0.0, 0.0])
-		var pos := Vector3(float(pos_arr[0]), float(pos_arr[1]), float(pos_arr[2]))
-		var vel := Vector3(float(vel_arr[0]), float(vel_arr[1]), float(vel_arr[2]))
-		var om := Vector3(float(om_arr[0]), float(om_arr[1]), float(om_arr[2]))
-		var q := Quaternion(float(q_arr[0]), float(q_arr[1]), float(q_arr[2]), float(q_arr[3]))
-		if q.length_squared() < 1e-8:
-			q = Quaternion.IDENTITY
-		else:
-			q = q.normalized()
+		var pos := _sanitize_vec3(
+			Vector3(float(pos_arr[0]), float(pos_arr[1]), float(pos_arr[2])),
+			Vector3(0.0, _ball_radius, 0.0)
+		)
+		var vel := _sanitize_vec3(
+			Vector3(float(vel_arr[0]), float(vel_arr[1]), float(vel_arr[2])),
+			Vector3.ZERO
+		)
+		var om := _sanitize_vec3(
+			Vector3(float(om_arr[0]), float(om_arr[1]), float(om_arr[2])),
+			Vector3.ZERO
+		)
+		var q := _sanitize_quat(Quaternion(float(q_arr[0]), float(q_arr[1]), float(q_arr[2]), float(q_arr[3])))
 
 		if st_name != "pocketed":
 			_drop_anims.erase(bid)
 			_completed_drops.erase(bid)
+			q = _align_quat_hemisphere(bid, q)
 			_last_active[bid] = {
 				"pos": pos,
 				"vel": vel,
@@ -228,6 +276,7 @@ func apply_state(state: Dictionary, show_spin_arrow: bool = false, animate_drops
 			}
 			mi.position = pos
 			mi.quaternion = q
+			mi.scale = Vector3.ONE
 			mi.visible = true
 
 			if bid == 0:
@@ -253,19 +302,21 @@ func apply_state(state: Dictionary, show_spin_arrow: bool = false, animate_drops
 
 				if _drop_anims.has(bid):
 					var anim: Dictionary = _drop_anims[bid]
-					var t := float(anim["t"]) + maxf(dt_scaled, 0.0)
+					var t := float(anim["t"]) + safe_dt
 					anim["t"] = t
 					if t >= DROP_DURATION:
 						_drop_anims.erase(bid)
 						_completed_drops[bid] = true
+						mi.scale = Vector3.ONE
 						mi.visible = false
 					else:
+						var u := clampf(t / DROP_DURATION, 0.0, 1.0)
 						var p_center: Vector2 = anim["pocket_center"]
 						var r_drop := float(anim["drop_radius"])
 						var entry: Vector3 = anim["entry_pos"]
 						var entry_xz := Vector2(entry.x, entry.z)
 						var v_xz: Vector2 = anim["vel_xz"]
-						# Blend forward carry momentum into centering toward pocket well center.
+						# Blend forward carry momentum smoothly into pocket well center.
 						var carry := v_xz * (1.0 - exp(-10.0 * t)) * 0.08
 						var pull := 1.0 - exp(-14.0 * t)
 						var target_xz := (entry_xz + carry).lerp(p_center, pull)
@@ -274,26 +325,45 @@ func apply_state(state: Dictionary, show_spin_arrow: bool = false, animate_drops
 						if off.length() > max_off:
 							target_xz = p_center + off.normalized() * max_off
 
-						var y := maxf(DROP_MIN_Y, _ball_radius - 0.5 * DROP_GRAVITY * t * t)
+						# Smooth lip roll-in -> gravity plunge inside the pocket well.
+						var start_y := maxf(entry.y, _ball_radius)
+						var y := maxf(DROP_MIN_Y, start_y - DROP_LIP_VEL_Y * t - 0.5 * DROP_GRAVITY * t * t)
+
+						# Stable damped rotational integration with clamped angular step.
 						var anim_om: Vector3 = anim["omega"]
-						var anim_q: Quaternion = anim["quat"]
+						var anim_q: Quaternion = _sanitize_quat(anim["quat"])
 						var om_len := anim_om.length()
-						if om_len > 1e-4 and dt_scaled > 0.0:
-							anim_q = (Quaternion(anim_om / om_len, om_len * dt_scaled) * anim_q).normalized()
+						if om_len > 1e-4 and safe_dt > 0.0:
+							var d_ang := minf(om_len * safe_dt, PI * 0.45)
+							anim_q = _sanitize_quat(Quaternion(anim_om / om_len, d_ang) * anim_q)
+							anim_q = _align_quat_hemisphere(bid, anim_q)
 							anim["quat"] = anim_q
+							anim["omega"] = anim_om * exp(-DROP_SPIN_DAMP * safe_dt)
+
+						# Smoothscale exit fade only once deep below the slate bevel inside the dark pocket net.
+						var depth_u := clampf((-0.055 - y) / 0.090, 0.0, 1.0)
+						var exit_u := clampf((u - 0.58) / 0.42, 0.0, 1.0)
+						var shrink_f := exit_u * exit_u * (3.0 - 2.0 * exit_u) * (0.35 + 0.65 * depth_u)
+						var drop_s := lerpf(1.0, DROP_END_SCALE, shrink_f)
+
 						mi.position = Vector3(target_xz.x, y, target_xz.y)
 						mi.quaternion = anim_q
+						mi.scale = Vector3(drop_s, drop_s, drop_s)
 						mi.visible = true
 				else:
+					mi.scale = Vector3.ONE
 					mi.visible = false
 			else:
 				mi.position = pos
 				mi.quaternion = q
+				mi.scale = Vector3.ONE
 				mi.visible = false
 
 	for bid in _nodes.keys():
 		if not seen.has(bid):
-			(_nodes[bid] as MeshInstance3D).visible = false
+			var mi_hide: MeshInstance3D = _nodes[bid]
+			mi_hide.scale = Vector3.ONE
+			mi_hide.visible = false
 
 	_update_spin_arrow(show_spin_arrow and cue_active, cue_pos, cue_omega)
 
@@ -302,7 +372,8 @@ func set_cue_ball_preview_transform(pos: Vector3, visible_now: bool = true) -> v
 	if not _nodes.has(0):
 		return
 	var mi: MeshInstance3D = _nodes[0]
-	mi.position = pos
+	mi.position = _sanitize_vec3(pos, Vector3(-0.635, _ball_radius, 0.0))
+	mi.scale = Vector3.ONE
 	mi.visible = visible_now
 
 
