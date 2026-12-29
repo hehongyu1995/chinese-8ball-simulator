@@ -8361,6 +8361,344 @@ func _process(_delta: float) -> bool:
 			]
 		)
 
+		# ------------------------------------------------------------------
+		# 39. v1.4.0 Full Bus Integration Regression Gate
+		# ------------------------------------------------------------------
+		print("--- Section 39: v1.4.0 Full Bus Integration Regression Gate ---")
+		var orig_store39: ProgressStore = _pending_root.progress_store
+		var s39_store := ProgressStore.new("user://test_progress_s39_v140.json")
+		s39_store.clear_all(true)
+		_pending_root.progress_store = s39_store
+
+		# 39a. MobileUiTheme 32 icons + 2 street textures + Zero-Tofu & Zero-Emoji across all v1.4.0 strings/scripts.
+		var icons_ok39 := 0
+		for ic_name39 in MobileUiTheme.ICON_NAMES:
+			if MobileUiTheme.get_icon(ic_name39) != null:
+				icons_ok39 += 1
+		var tex_half39: Texture2D = load("res://assets/textures/ui/street_halftone.png") as Texture2D
+		var tex_haz39: Texture2D = load("res://assets/textures/ui/street_hazard_strip.png") as Texture2D
+		var s39_missing := 0
+		var s39_emojis := 0
+		var s39_samples: Array[String] = []
+		var s39_ui_strings: Array[String] = []
+		for u_nr in NeonRushMode.get_all_ui_strings():
+			s39_ui_strings.append(u_nr)
+		if _pending_root.neon_rush_hud != null:
+			for u_nh in _pending_root.neon_rush_hud.collect_all_ui_texts():
+				s39_ui_strings.append(u_nh)
+		for qc_p in LanProtocol.get_quick_chat_presets():
+			s39_ui_strings.append(str((qc_p as Dictionary).get("text", "")))
+		for g_ent in BilliardGlossary.get_all_entries():
+			var gd39 := g_ent as Dictionary
+			for gk39 in ["short_title", "title", "slang", "plain_meaning", "physics_deep_dive", "real_table_tip"]:
+				s39_ui_strings.append(str(gd39.get(gk39, "")))
+		for d_id39 in WeaknessDrillCatalog.ARCHETYPE_ORDER:
+			var dd39 := WeaknessDrillCatalog.get_archetype_def(d_id39)
+			for dk39 in ["title", "diagnosis", "desc", "drill_title", "coaching_tip"]:
+				s39_ui_strings.append(str(dd39.get(dk39, "")))
+		for s_txt39 in s39_ui_strings:
+			for mc39 in UiFont.find_missing_chars(s_txt39):
+				s39_missing += 1
+				if s39_samples.size() < 8:
+					s39_samples.append(str(mc39))
+			s39_emojis += _count_disallowed_emojis(s_txt39)
+		for fp39 in [
+			"res://scripts/core/mobile_ui_theme.gd",
+			"res://scripts/presentation/venue_environment_builder.gd",
+			"res://scripts/rules/neon_rush_mode.gd",
+			"res://scripts/presentation/neon_rush_hud.gd",
+			"res://scripts/rules/session_rule_policy.gd",
+			"res://scripts/rules/weakness_drill_catalog.gd",
+			"res://scripts/rules/billiard_glossary.gd",
+		]:
+			var src39 := FileAccess.get_file_as_string(fp39)
+			for mc39f in UiFont.find_missing_chars(src39):
+				s39_missing += 1
+				if s39_samples.size() < 8:
+					s39_samples.append(str(mc39f))
+			s39_emojis += _count_disallowed_emojis(src39)
+		_assert_true(
+			MobileUiTheme.ICON_NAMES.size() == 32 and icons_ok39 == 32
+			and tex_half39 != null and tex_haz39 != null
+			and s39_missing == 0 and s39_emojis == 0,
+			"39a MobileUiTheme 32/32 icons + 2 textures + Zero-Tofu/Zero-Emoji (icons=%d/32, half=%s, haz=%s, miss=%d, emj=%d, samp=%s)" % [
+				icons_ok39, str(tex_half39 != null), str(tex_haz39 != null), s39_missing, s39_emojis, ",".join(s39_samples)
+			]
+		)
+
+		# 39b. TableBuilder 5-station 3D venues (tour_1..tour_5), 0 added shadow lights, 0 GPUParticles3D,
+		#      overhead fixture TOP_DOWN visibility, mobile lobby coach hide + zero modal ghosting, and AI 5-style wiring.
+		var base_shadow_lights39: int = _pending_root.table_builder.get_shadow_casting_light_count()
+		var venues_ok39 := true
+		var venue_shadow_ok39 := true
+		var venue_gpu39 := 0
+		var tour_st_ids39: Array[String] = TourCatalog.STATION_ORDER
+		var expected_v39: Array[String] = ["tour_1", "tour_2", "tour_3", "tour_4", "tour_5"]
+		for vi39 in range(tour_st_ids39.size()):
+			_pending_root.start_tour_station(tour_st_ids39[vi39])
+			if _pending_root.table_builder.get_venue_theme() != expected_v39[vi39]:
+				venues_ok39 = false
+			if _pending_root.table_builder.get_shadow_casting_light_count() > base_shadow_lights39:
+				venue_shadow_ok39 = false
+			var lounge_n39: Node = _pending_root.table_builder.get_node_or_null("LoungeEnclosure")
+			var canopy_n39: Node = _pending_root.table_builder.get_node_or_null("OverheadCanopy")
+			for sub_root39 in [lounge_n39, canopy_n39]:
+				if sub_root39 == null:
+					continue
+				var v_stack39: Array[Node] = [sub_root39]
+				while not v_stack39.is_empty():
+					var vn39: Node = v_stack39.pop_back()
+					if vn39 is GPUParticles3D:
+						venue_gpu39 += 1
+					if vn39 is Light3D:
+						venue_shadow_ok39 = false
+					for vch39 in vn39.get_children():
+						v_stack39.append(vch39)
+		# Verify Station 4 AI personality wiring passes tour_station_id / Zhou Ye's high snooker_weight.
+		_pending_root.start_tour_station("tour_4_vintage_nap")
+		_pending_root._begin_ai_turn()
+		var ai_s4_style39: Dictionary = _pending_root.ai_player.get_opponent_style()
+		var ai_style_wired39: bool = float(ai_s4_style39.get("snooker_weight", 0.0)) >= 1.50
+
+		# Verify overhead fixture TOP_DOWN toggle.
+		_pending_root.enter_free_play()
+		_pending_root._on_hud_action("cam_top_down")
+		var ov_hid_td39: bool = not _pending_root.table_builder.is_overhead_fixture_visible()
+		_pending_root._on_hud_action("cam_aim")
+		var ov_vis_aim39: bool = _pending_root.table_builder.is_overhead_fixture_visible()
+		_pending_root.table_builder.set_overhead_fixture_visible(false)
+		var ov_set_f39: bool = not _pending_root.table_builder.is_overhead_fixture_visible()
+		_pending_root.table_builder.set_overhead_fixture_visible(true)
+		var ov_set_t39: bool = _pending_root.table_builder.is_overhead_fixture_visible()
+
+		# Verify mobile lobby coach hiding + zero modal ghosting + restore on desktop/gameplay.
+		_pending_root.set_mobile_mode(true)
+		_pending_root.enter_main_menu()
+		var mob_menu_coach_hid39: bool = _pending_root.coach_avatar.is_mode_hidden()
+		_pending_root.open_tour_select_modal(0)
+		var mob_modal_no_ghost39: bool = not _pending_root.menu_ctrl.visible
+		_pending_root.tour_select_modal.close_modal()
+		var mob_menu_restored39: bool = _pending_root.menu_ctrl.visible
+		_pending_root.enter_free_play()
+		var mob_fp_coach_vis39: bool = not _pending_root.coach_avatar.is_mode_hidden()
+		_pending_root.set_mobile_mode(false)
+		_pending_root.enter_main_menu()
+		var desk_menu_coach_vis39: bool = not _pending_root.coach_avatar.is_mode_hidden()
+
+		_assert_true(
+			venues_ok39 and venue_shadow_ok39 and venue_gpu39 == 0
+			and ov_hid_td39 and ov_vis_aim39 and ov_set_f39 and ov_set_t39
+			and ai_style_wired39
+			and mob_menu_coach_hid39 and mob_modal_no_ghost39 and mob_menu_restored39
+			and mob_fp_coach_vis39 and desk_menu_coach_vis39,
+			"39b 5-station venues, overhead TOP_DOWN hide, AI 5-style wiring & mobile lobby coach/anti-ghost (v=%s, sh=%s, gpu=%d, ov=%s/%s/%s/%s, ai=%.2f, mob=%s/%s/%s/%s/%s)" % [
+				str(venues_ok39), str(venue_shadow_ok39), venue_gpu39,
+				str(ov_hid_td39), str(ov_vis_aim39), str(ov_set_f39), str(ov_set_t39),
+				float(ai_s4_style39.get("snooker_weight", 0.0)),
+				str(mob_menu_coach_hid39), str(mob_modal_no_ghost39), str(mob_menu_restored39),
+				str(mob_fp_coach_vis39), str(desk_menu_coach_vis39)
+			]
+		)
+
+		# 39c. Neon Rush 90s end-to-end: start, tick, pot bonus, rack clear, countdown tick, timeout record & clean exit.
+		_pending_root.enter_neon_rush(3901)
+		var nr_started39: bool = (
+			_pending_root.app_mode == _pending_root.AppMode.NEON_RUSH
+			and _pending_root.neon_rush_mode.is_active()
+			and _pending_root.neon_rush_hud != null
+			and _pending_root.neon_rush_hud.is_rush_active()
+			and _pending_root.coach_avatar.is_mode_hidden()
+			and _pending_root.table_builder.get_venue_theme() == "tour_3"
+			and str(_pending_root.get_active_rule_policy().get("policy_id", "")) == "neon_rush"
+			and is_equal_approx(_pending_root.neon_rush_mode.time_left, 90.0)
+		)
+		# Tick 1.5s while aiming (decreases timer) and 1.0s while moving (pauses timer).
+		_pending_root._process(1.5)
+		var nr_tick_aim_ok39: bool = absf(_pending_root.neon_rush_mode.time_left - 88.5) < 0.05
+		var nr_t_before_move39: float = _pending_root.neon_rush_mode.time_left
+		_pending_root.neon_rush_mode.tick(1.0, true)
+		var nr_tick_pause_ok39: bool = absf(_pending_root.neon_rush_mode.time_left - nr_t_before_move39) < 0.001
+
+		# Simulate potting 1 object ball (+3.0s bonus) then clearing the rest of rack 1 (+10.0s rack clear -> rack 2).
+		var nr_balls_r1: Array = (_pending_root.current_state.get("balls", []) as Array).duplicate(true)
+		var nr_obj_ids39: Array[int] = []
+		for nb39 in nr_balls_r1:
+			if nb39 is Dictionary and int((nb39 as Dictionary).get("id", -1)) > 0:
+				nr_obj_ids39.append(int((nb39 as Dictionary).get("id", -1)))
+		var first_pot_id39: int = nr_obj_ids39[0] if not nr_obj_ids39.is_empty() else 1
+		var after_pot1_balls39: Array = []
+		for nb39 in nr_balls_r1:
+			var d39 := (nb39 as Dictionary).duplicate(true)
+			if int(d39.get("id", -1)) == first_pot_id39:
+				d39["state"] = "pocketed"
+			after_pot1_balls39.append(d39)
+		var pot1_sum39 := _mk_summary(first_pot_id39, [first_pot_id39], [])
+		pot1_sum39["final_state"] = {"balls": after_pot1_balls39}
+		var t_pre_pot1: float = _pending_root.neon_rush_mode.time_left
+		_pending_root._handle_neon_rush_shot_finished(pot1_sum39)
+		var nr_pot_bonus_ok39: bool = (
+			_pending_root.neon_rush_mode.score >= 100
+			and _pending_root.neon_rush_mode.time_left > t_pre_pot1 + 2.5
+			and _pending_root.audio.last_ui_sfx_id == "rush_bonus"
+			and not _pending_root.neon_rush_hud.get_last_delta_text().is_empty()
+		)
+
+		# Clear all remaining object balls in rack 1 -> seamless rack 2 with 7 object balls + BIH available.
+		var rem_ids39: Array = []
+		var cleared_balls39: Array = []
+		for nb39 in (_pending_root.current_state.get("balls", []) as Array):
+			var d39 := (nb39 as Dictionary).duplicate(true)
+			var bid39 := int(d39.get("id", -1))
+			if bid39 > 0 and str(d39.get("state", "")) != "pocketed":
+				rem_ids39.append(bid39)
+				d39["state"] = "pocketed"
+			cleared_balls39.append(d39)
+		var clear_sum39 := _mk_summary(int(rem_ids39[0]) if not rem_ids39.is_empty() else 1, rem_ids39, [])
+		clear_sum39["final_state"] = {"balls": cleared_balls39}
+		_pending_root._handle_neon_rush_shot_finished(clear_sum39)
+		var nr_rack_clear_ok39: bool = (
+			_pending_root.neon_rush_mode.racks_cleared == 1
+			and _pending_root.neon_rush_mode.rack_index == 2
+			and _pending_root.neon_rush_mode.current_rack_ball_count == 7
+			and _pending_root.neon_rush_mode.bih_available
+		)
+
+		# Cross final-10s boundary and expire timer -> urgent tick + record_neon_rush_result + result modal + unlock stinger.
+		_pending_root.neon_rush_mode.time_left = 9.05
+		_pending_root._process(0.10)
+		var nr_urgent_tick_ok39: bool = (
+			_pending_root.audio.last_ui_sfx_id == "rush_tick_urgent"
+			and _pending_root.haptics.last_event_kind == "rush_countdown_urgent"
+		)
+		_pending_root.neon_rush_mode.time_left = 0.04
+		_pending_root._process(0.10)
+		var nr_stats39: Dictionary = s39_store.get_neon_rush_stats()
+		var nr_finish_ok39: bool = (
+			not _pending_root.neon_rush_mode.is_active()
+			and _pending_root.neon_rush_hud.is_result_visible()
+			and _pending_root.audio.last_ui_sfx_id == "ui_unlock_stinger"
+			and int(nr_stats39.get("games_played", 0)) == 1
+			and int(nr_stats39.get("best_score", 0)) == _pending_root.neon_rush_mode.score
+		)
+
+		# Exit to main menu -> zero Neon Rush residual state and venue restored.
+		_pending_root.enter_main_menu()
+		var nr_clean_exit39: bool = (
+			_pending_root.app_mode == _pending_root.AppMode.MENU
+			and not _pending_root.neon_rush_hud.is_rush_active()
+			and not _pending_root.neon_rush_hud.is_result_visible()
+			and not _pending_root.neon_rush_mode.is_active()
+			and _pending_root.table_builder.get_venue_theme() == VenueEnvironmentBuilder.venue_id_for_table_id(_pending_root._active_table_id)
+		)
+		_assert_true(
+			nr_started39 and nr_tick_aim_ok39 and nr_tick_pause_ok39
+			and nr_pot_bonus_ok39 and nr_rack_clear_ok39 and nr_urgent_tick_ok39
+			and nr_finish_ok39 and nr_clean_exit39,
+			"39c Neon Rush 90s end-to-end (start=%s, tick=%s/%s, pot=%s, clear=%s, urg=%s, fin=%s, exit=%s)" % [
+				str(nr_started39), str(nr_tick_aim_ok39), str(nr_tick_pause_ok39),
+				str(nr_pot_bonus_ok39), str(nr_rack_clear_ok39), str(nr_urgent_tick_ok39),
+				str(nr_finish_ok39), str(nr_clean_exit39)
+			]
+		)
+
+		# 39d. CameraRig trauma shake, ProceduralAudio UI SFX, VfxManager pocket neon ring & full-tree GPUParticles3D == 0.
+		_pending_root.enter_free_play()
+		_pending_root.camera_rig.set_mode(CameraRig.Mode.AIM)
+		_pending_root.camera_rig.add_trauma_shake(0.55, 0.22)
+		var shake_added39: bool = _pending_root.camera_rig.get_trauma_shake_intensity() > 0.40
+		for _sh_i in range(6):
+			_pending_root.camera_rig._process(0.05)
+		var shake_decayed39: bool = _pending_root.camera_rig.get_trauma_shake_intensity() <= 0.001
+		_pending_root.camera_rig.set_mode(CameraRig.Mode.TOP_DOWN)
+		_pending_root.camera_rig.add_trauma_shake(0.60, 0.22)
+		var shake_td_suppressed39: bool = _pending_root.camera_rig.get_trauma_shake_intensity() <= 0.001
+		_pending_root.camera_rig.set_mode(CameraRig.Mode.AIM)
+
+		var ui_sfx_pre39: int = _pending_root.audio.total_ui_sfx_plays
+		_pending_root.audio.play_ui_confirm()
+		var ui_sfx_ok39: bool = (
+			_pending_root.audio.total_ui_sfx_plays > ui_sfx_pre39
+			and _pending_root.audio.last_ui_sfx_id == "ui_confirm"
+		)
+
+		var ring_pre39: int = _pending_root.vfx.total_pocket_ring_emissions
+		var chalk_pre39: int = _pending_root.vfx.total_chalk_burst_emissions
+		_pending_root.vfx.spawn_chalk_burst(Vector3(-0.6, 0.03, 0.0), Vector3(1.0, 0.0, 0.0), 0.80, 0.50)
+		_pending_root.vfx.spawn_pocket_neon_ring(Vector3(1.27, 0.0, -0.635), "normal")
+		_pending_root.vfx.spawn_pocket_neon_ring(Vector3(0.0, 0.0, -0.635), "skill")
+		_pending_root.vfx.spawn_pocket_neon_ring(Vector3(1.27, 0.0, 0.635), "eight_ball")
+		var vfx_street_ok39: bool = (
+			_pending_root.vfx.total_chalk_burst_emissions == chalk_pre39 + 1
+			and _pending_root.vfx.total_pocket_ring_emissions == ring_pre39 + 3
+			and _pending_root.vfx.last_pocket_ring_tier == "eight_ball"
+		)
+		var full_tree_gpu39 := 0
+		var s39_stack: Array[Node] = [_pending_root]
+		while not s39_stack.is_empty():
+			var n39: Node = s39_stack.pop_back()
+			if n39 is GPUParticles3D:
+				full_tree_gpu39 += 1
+			for ch39 in n39.get_children():
+				s39_stack.append(ch39)
+		_assert_true(
+			shake_added39 and shake_decayed39 and shake_td_suppressed39
+			and ui_sfx_ok39 and vfx_street_ok39 and full_tree_gpu39 == 0,
+			"39d Trauma shake, UI confirm SFX, street pocket rings/chalk & full-tree GPUParticles3D == 0 (sh=%s/%s/%s, sfx=%s, vfx=%s, gpu=%d)" % [
+				str(shake_added39), str(shake_decayed39), str(shake_td_suppressed39),
+				str(ui_sfx_ok39), str(vfx_street_ok39), full_tree_gpu39
+			]
+		)
+
+		# 39e. Tactical comparison, WeaknessDrillCatalog (12), BilliardGlossary (36), LanProtocol quick-chat (8).
+		var geom39: Dictionary = _pending_root.sim_bridge.get_table_geometry()
+		var r39: float = _pending_root.sim_bridge.get_ball_radius()
+		var tac_state39 := {
+			"balls": [
+				{"id": 0, "pos": [-0.25, r39, -0.30], "vel": [0.0, 0.0, 0.0], "omega": [0.0, 0.0, 0.0], "quat": [0.0, 0.0, 0.0, 1.0], "state": "stationary"},
+				{"id": 1, "pos": [0.55, r39, -0.22], "vel": [0.0, 0.0, 0.0], "omega": [0.0, 0.0, 0.0], "quat": [0.0, 0.0, 0.0, 1.0], "state": "stationary"},
+			]
+		}
+		var tac_in39 := {"cue_ball_id": 0, "aim_yaw": 0.12, "speed": 2.8, "tip_x": 0.0, "tip_y": 0.0, "elevation_deg": 2.0}
+		var tac_sum39: Dictionary = _pending_root.sim_bridge.simulate_shot(tac_state39, tac_in39)
+		var tac_rec39 := ShotAnalysis.build_record(tac_state39, tac_in39, tac_in39, tac_sum39, _pending_root.sim_bridge, geom39)
+		_pending_root.sim_bridge.reset_preview_counts()
+		var tac_cmp39 := ShotAnalysis.build_tactical_comparison(tac_rec39, _pending_root.sim_bridge, geom39)
+		var tac_ok39: bool = (
+			bool(tac_cmp39.get("valid", false))
+			and (tac_cmp39.get("actual_pts", PackedVector3Array()) as PackedVector3Array).size() >= 2
+			and (tac_cmp39.get("ideal_pts", PackedVector3Array()) as PackedVector3Array).size() >= 2
+			and not str(tac_cmp39.get("advice", "")).is_empty()
+			and _pending_root.sim_bridge.realtime_aim_preview_count == 0
+		)
+		var drills_ok39: bool = (WeaknessDrillCatalog.ARCHETYPE_ORDER.size() == 12)
+		for d_id39 in WeaknessDrillCatalog.ARCHETYPE_ORDER:
+			var d_built39 := WeaknessDrillCatalog.build_drill_state(d_id39, geom39)
+			if (d_built39.get("balls", []) as Array).size() < 2:
+				drills_ok39 = false
+		var gloss_entries39 := BilliardGlossary.get_all_entries()
+		var gloss_ids39: Dictionary = {}
+		for ge39 in gloss_entries39:
+			gloss_ids39[str((ge39 as Dictionary).get("id", ""))] = true
+		var gloss_ok39: bool = (gloss_entries39.size() == 36 and gloss_ids39.size() == 36)
+		var qc_presets39 := LanProtocol.get_quick_chat_presets()
+		var qc_ok39: bool = (qc_presets39.size() == 8)
+		for qcp39 in qc_presets39:
+			var qval39 := LanProtocol.validate_quick_chat_payload({"preset_id": str((qcp39 as Dictionary).get("id", ""))})
+			if not bool(qval39.get("ok", false)):
+				qc_ok39 = false
+
+		_pending_root.progress_store = orig_store39
+		s39_store.clear_all(true)
+		_pending_root.enter_main_menu()
+
+		_assert_true(
+			tac_ok39 and drills_ok39 and gloss_ok39 and qc_ok39,
+			"39e Tactical comparison, 12 weakness drills, 36 glossary entries & 8 LAN quick-chat presets (tac=%s, drills=%s[%d], gloss=%s[%d], qc=%s[%d])" % [
+				str(tac_ok39), str(drills_ok39), WeaknessDrillCatalog.ARCHETYPE_ORDER.size(),
+				str(gloss_ok39), gloss_entries39.size(), str(qc_ok39), qc_presets39.size()
+			]
+		)
+
 		# Clean up isolated test settings file.
 		if _test_gset != null:
 			_test_gset.delete_file()

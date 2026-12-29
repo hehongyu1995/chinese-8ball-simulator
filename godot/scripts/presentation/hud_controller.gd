@@ -682,6 +682,12 @@ func show_banner(text: String, accent: Color = Color(0.32, 0.85, 0.98), duration
 	_banner_timer = duration
 
 
+func hide_banner() -> void:
+	_banner_timer = 0.0
+	if _banner_panel != null:
+		_banner_panel.visible = false
+
+
 func toggle_help() -> void:
 	if _help_panel != null:
 		_help_panel.visible = not _help_panel.visible

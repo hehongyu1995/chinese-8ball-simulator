@@ -17,7 +17,7 @@
   - **物理内核**：独立零依赖 **C++20 事件驱动连续碰撞物理引擎**（`core/`，详见 [docs/PHYSICS_SPEC.md](docs/PHYSICS_SPEC.md)）
   - **跨语言桥接**：原生 **GDExtension C ABI**（`gdext/`，不依赖臃肿第三方绑定，编译生成 `.dylib` 与 Android `.so`）
 - **当前版本与 Git 状态**：
-  - Git `main` 分支里程碑 Tag：`v1.0-pc-complete`（`b2ff348`）→ `v1.1.3-mobile-pve-vr`（`0605079`）→ `v1.2.1-lan-pvp` → `v1.3.0-feel-equipment`（`2ff8cc4`）→ `v1.3.1-tour-ghost-lan4`（`ff1aa93`）→ `v1.3.2-feel-dramatic`（`d6dee3d`）→ `v1.3.3-playtest-polish`（`192a068`）→ **`v1.3.5-tour-opponents`**（当前最新）：
+  - Git `main` 分支里程碑 Tag：`v1.0-pc-complete`（`b2ff348`）→ `v1.1.3-mobile-pve-vr`（`0605079`）→ `v1.2.1-lan-pvp` → `v1.3.0-feel-equipment`（`2ff8cc4`）→ `v1.3.1-tour-ghost-lan4`（`ff1aa93`）→ `v1.3.2-feel-dramatic`（`d6dee3d`）→ `v1.3.3-playtest-polish`（`192a068`）→ `v1.3.5-tour-opponents`（`a45a538`）→ **`v1.4.0-neon-street`**（当前最新）：
     - `v1.0.1 ~ v1.0.2`：Android arm64 移植、触控中间层 `InputRouter` + `MobileControls`、崩溃诊断 `CrashDiag` + 原生信号崩溃记录器（`gdext/src/android_crash_logger.hpp`）+ 修复 Godot 4.7 WAV `loop_end` 越界 SIGSEGV。
     - `v1.0.3 ~ v1.0.4`：初始爵士 BGM + 移动端 GPU/CPU 60 FPS 深度优化（全 `CPUParticles3D`、阴影裁剪、打包 16 球接触 AO、2K 屏分辨率归一化、碰撞音效限流）。
     - `v1.0.5 ~ v1.0.6`：3D 陪练助教（`CoachAvatarController`，42K 三角面、`23` 骨骼、视线自动避让、ETC2/BPTC 贴图压缩）+ 修复 `TableReflectionProbe` 绿光溢出问题。
@@ -44,9 +44,16 @@
       - **踢馆全站隐藏 3D 助教**：`CoachAvatarController` 新增独立 `set_mode_hidden`（不受设置菜单覆盖），5 站踢馆全隐藏 3D 台球小妹并屏蔽其 PVE/待机/进球语音，教学/自由练习/LAN PVP/自由约战/主菜单自动恢复；
       - **全 5 位踢馆对手 2.5D 动态立绘 + 95 条专属玩梗语音**：`OpponentCatalog` 完整接入 5 位鲜明人设（第 1 站「黄毛阿强」、第 2 站「苏晚晴」、第 3 站「林子轩」、第 4 站「周爷」、第 5 站「陆霆」），每人 6 张像素级对齐（MAE `< 0.7%`）ETC2 压缩表情 + 1 张平滑无损 2.5D 深度图 + 19 条 Seed Audio 专属语音（`台呢/快呢/绒呢` 严格 `台尼/快尼/绒尼` 二声 `ní` 发音无误读）；`live_portrait_25d.gdshader` + `OpponentPortraitWidget` 实现深度视差、弹簧脉冲+径向微融丝滑换脸、眨眼、声浪点头、矢量漫画角标与打字机气泡；
       - **踢馆名册 & 战前简报升级**：`TourSelectModal` 与 `PreMatchModal` 展示 5 位对手头像框、风格标签、个性台词与真实四维属性条（准度/进攻/走位/防守）。
+    - **`v1.4.0-neon-street`（Scheme B 霓虹街头潮玩移动端 UI 全面重制 + 5 站 3D 球房 + 90s 极速清台 + 5 对手 AI 大脑 + C++20 10.5× 加速）**：
+      - **移动端 Scheme B 霓虹街头 UI 全面换血（macOS 零改动）**：新增 `MobileUiTheme` + 2 个 60 FPS 轻量化街头 Shader（`ui_street_panel` / `ui_skew_frame`）+ 32 枚 4× 超采样自绘矢量图标（`tools/bake_mobile_ui_icons.py`）与 2 张无缝街头肌理；彻底清零移动端 `◆★◎⚠●` 字符前缀、`(Esc)/(F10)/(R)` 桌面文案、弹窗透字鬼影与默认白点 `HSlider`；主菜单重构为 ZZZ 非对称街头海报大厅（隐藏大厅 3D 小妹释放 3D 球台视野），实战 HUD 升级电竞 VS 比分条（清晰 3D 立体微缩花色球槽）、工业滚花精瞄轮与实感球杆荧光充能拉弓槽；10 大二级弹窗全部换装（踢馆 5 站横排海报墙、器材分段能量槽、移动端精简设置页自动隐藏桌面窗口/VSync/MSAA8x、修复 `ProfileModal` `layer=31` 冲突）；
+      - **5 站专属 3D 球房建筑环境与专业悬挂顶灯箱**：新增 `VenueEnvironmentBuilder` + `TableBuilder.apply_venue_theme`，5 站独立球房墙面/光带/挂杆架/8 格防眩顶灯箱（`TOP_DOWN` 自动避让、Draw Call 反降、0 新增阴影光源、0 `GPUParticles3D`）；
+      - **赛级 PBR 球体釉面 + 顺逆毛微光泽 + 打击爽感全面强化**：升级 `ball_pbr.gdshader` 双层清漆与熔岩火球/蓝焰电弧、`cloth.gdshader` 顺逆毛各向异性光泽、`CueVisual` 高力微振与两段式随杆缓冲、`CameraRig.add_trauma_shake` 打击微震、`VfxManager` 巧克粉爆裂与三档袋口霓虹冲击波、`ProceduralAudio` 10 组预烘焙机能 UI 音效与 `HapticsManager` 5 项精细触感；
+      - **全新「霓虹极速清台 90s（Neon Rush）」模式**：`NeonRushMode` + `NeonRushHud` + `ProgressStore` 幂等存档（90s 滚动停表倒计时、进袋 `+3s`/技巧 `+2s`/清台 `+10s` 升桌重摆、末 10s OVERDRIVE ×1.5、S+/S/A/B/C 街头评级战报卡）；
+      - **5 对手真实 AI 性格大脑 + 3D 双轨战术复盘 + LAN 快捷弹幕/RTT + 内容扩编**：`AiPlayer` 解锁 2 步走位前瞻（林子轩）、真实藏球/贴库斯诺克防守（周爷）与一库翻袋/两球传球破局（陆霆）；`ShotAnalysis` + `SandTableOverlay` + `ReplayController` 新增 3D 科技青/酸橙双轨对比线与 0.25x–1.5x/单帧步进回放；`LanSession` 新增 8 条零 Emoji 快捷短语 + 实时 RTT 心跳 + Wi-Fi 抖动自愈；`WeaknessDrillCatalog` 7→12 项双台物理验证、`BilliardGlossary` 21→36 条全零缺字；
+      - **C++20 物理内核 10.55× 加速**：安全飞行包络 + 活跃球集 + 零堆分配 `SmallBuf` + 无 `sqrt` 状态分类，AI 60 杆仿真从 `327ms` 降至 `29.8ms`（终态球位 100% 比特一致 `0.000e+00`），C++ 单测由 119 项扩充至 **158 项**（UBSan 全绿）。
     - `1.0.0-vr`（实验性 Meta Quest 2 VR OpenXR 端口，当前搁置保留）：严格隔离于 `godot/scripts/vr/` 与 `godot/openxr_action_map.tres`，实机验证 Quest 2 90 Hz。
-  - **最新已签名导出的安卓包**（**119 项 C++ 单测 + 38 项 Godot 冒烟测试全部 `0 failure(s)`**）：
-    - 手机端 `[preset.0]` `"Android"`：`dist/Chinese8Ball-arm64-1.3.5.apk`（`com.chinese8ball.simulator`，`versionCode=24`，`versionName="1.3.5"`，`89.5 MiB`，非 Gradle 快速导出，5 项权限齐全：`INTERNET` / `ACCESS_NETWORK_STATE` / `ACCESS_WIFI_STATE` / `CHANGE_WIFI_MULTICAST_STATE` / `VIBRATE`）。
+  - **最新已签名导出的安卓包**（**158 项 C++ 单测 + 39 项 Godot 冒烟测试 + 9 套专项单测全部 `0 failure(s)`**）：
+    - 手机端 `[preset.0]` `"Android"`：`dist/Chinese8Ball-arm64-1.4.0.apk`（`com.chinese8ball.simulator`，`versionCode=25`，`versionName="1.4.0"`，非 Gradle 快速导出，5 项权限齐全：`INTERNET` / `ACCESS_NETWORK_STATE` / `ACCESS_WIFI_STATE` / `CHANGE_WIFI_MULTICAST_STATE` / `VIBRATE`）。
     - 实验 VR 端 `[preset.1]` `"Android Quest VR"`：`dist/Chinese8Ball-QuestVR-arm64.apk`（`109.6 MiB`，`com.chinese8ball.simulator.vr`，`versionCode=1`，`versionName="1.0.0-vr"`，`custom_features="quest_vr"`，Gradle 构建 + `GodotVR/godot_openxr_vendors` `5.2.1-stable`）。
 
 ---
@@ -132,7 +139,7 @@ godot --headless --path godot --script res://tests/smoke_test.gd
 godot --path godot --rendering-method mobile --windowed --resolution 1600x720 -- --mobile-preview
 ```
 
-> **测试扩展习惯**：每新增一个核心系统，都应在 `godot/tests/smoke_test.gd` 末尾追加新的测试 Section（目前已到 **Section 38**：Section 26–28 `v1.3a` 纯几何瞄准/因果复盘/沙盒/LAN v2、Section 29 `v1.3c` 48 组合器材与 13 张贴图、Section 30–31 `v1.3b-1` 踢馆/抢局/规则锁/6 阶段位/7 独立荣誉、Section 32–33 `v1.3b-2` 幽灵三级几何/双轨每日/弱点专练/最佳神球回放、Section 34 `v1.3b-3` LAN v4 抢局联机与异速屏障、Section 35 `v1.3d` 拟真直拉出杆/拇指校准/连续抓合滑杆与荣誉、Section 36 `v1.3e` 非剧透戏剧慢镜与三时钟回放、Section 37 `v1.3.3` 高抬杆半透明避让与幽灵沙盒结业、**Section 38 `v1.3.5` 全 5 位踢馆对手 30 表情+5 深度图+95 语音、AI 进球率校准、踢馆名册头像/属性条与 3D 小妹全站隐藏回归**），并在 `GraphicsSettings` 新增非画质开关时务必验证它不破坏 `preset == "ultra"`。
+> **测试扩展习惯**：每新增一个核心系统，都应在 `godot/tests/smoke_test.gd` 末尾追加新的测试 Section（目前已到 **Section 39**：Section 26–28 `v1.3a` 纯几何瞄准/因果复盘/沙盒/LAN v2、Section 29 `v1.3c` 48 组合器材与 13 张贴图、Section 30–31 `v1.3b-1` 踢馆/抢局/规则锁/6 阶段位/7 独立荣誉、Section 32–33 `v1.3b-2` 幽灵三级几何/双轨每日/弱点专练/最佳神球回放、Section 34 `v1.3b-3` LAN v4 抢局联机与异速屏障、Section 35 `v1.3d` 拟真直拉出杆/拇指校准/连续抓合滑杆与荣誉、Section 36 `v1.3e` 非剧透戏剧慢镜与三时钟回放、Section 37 `v1.3.3` 高抬杆半透明避让与幽灵沙盒结业、Section 38 `v1.3.5` 全 5 位踢馆对手 30 表情+5 深度图+95 语音与 AI 进球率校准、**Section 39 `v1.4.0` Scheme B 32 图标+Zero-Tofu、5 站 3D 球房与顶灯避让、AI 5 性格直连、Neon Rush 90s 端到端、镜头微震/UI 音效/袋口霓虹环、双轨复盘/12 项特训/36 词条/8 快捷弹幕全集成门禁**），并在 `GraphicsSettings` 新增非画质开关时务必验证它不破坏 `preset == "ultra"`。
 
 ---
 
@@ -156,7 +163,7 @@ godot --path godot --rendering-method mobile --windowed --resolution 1600x720 --
 ## 6. Android 打包与 APK 分发传输规范
 
 ### 6.1 签名 APK 导出与核验
-1. **手机端 `[preset.0]` `"Android"`**：递增 `godot/export_presets.cfg` 中的 `version/code`（当前 `24` → 下次 `25`）和 `version/name`（当前 `"1.3.5"`）；非 Gradle 快速导出，已开启 5 项权限：`permissions/internet=true`、`permissions/access_network_state=true`、`permissions/access_wifi_state=true`、`permissions/change_wifi_multicast_state=true`、`permissions/vibrate=true`。
+1. **手机端 `[preset.0]` `"Android"`**：递增 `godot/export_presets.cfg` 中的 `version/code`（当前 `25` → 下次 `26`）和 `version/name`（当前 `"1.4.0"`）；非 Gradle 快速导出，已开启 5 项权限：`permissions/internet=true`、`permissions/access_network_state=true`、`permissions/access_wifi_state=true`、`permissions/change_wifi_multicast_state=true`、`permissions/vibrate=true`。
    - **切勿修改** `package/unique_name="com.chinese8ball.simulator"` 与 debug/release keystore，否则手机无法覆盖安装。
 2. 导出命令：
    ```bash

@@ -221,6 +221,22 @@ static func for_ghost_daily(table_id: String, allowed_aim_modes: Array = []) -> 
 	)
 
 
+static func for_neon_rush(table_id: String = "") -> Dictionary:
+	return _build_policy(
+		"neon_rush",
+		COMPETITIVE_AIM_MODES,
+		"geometric_pro",
+		true,
+		false,
+		true,
+		false,
+		false,
+		false,
+		false,
+		table_id
+	)
+
+
 static func is_aim_mode_allowed(policy: Dictionary, mode_id: String) -> bool:
 	if mode_id.is_empty():
 		return false

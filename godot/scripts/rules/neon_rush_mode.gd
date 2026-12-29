@@ -130,7 +130,7 @@ var last_score_delta: int = 0
 
 func _init() -> void:
 	mode_name = "霓虹极速清台"
-	rule_policy = SessionRulePolicy.for_custom_pve(table_id, true)
+	rule_policy = SessionRulePolicy.for_neon_rush(table_id)
 
 
 func get_mode_id() -> String:
@@ -172,7 +172,7 @@ func set_geometry(geometry: Dictionary) -> void:
 
 func set_table_id(p_table_id: String) -> void:
 	table_id = p_table_id if EquipmentCatalog.is_valid_table_id(p_table_id) else EquipmentCatalog.DEFAULT_TABLE_ID
-	rule_policy = SessionRulePolicy.for_custom_pve(table_id, true)
+	rule_policy = SessionRulePolicy.for_neon_rush(table_id)
 
 
 func is_active() -> bool:
