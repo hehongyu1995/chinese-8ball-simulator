@@ -14,6 +14,7 @@
 #include "billiards/simulator.hpp"
 #include "billiards/table_geometry.hpp"
 #include "billiards/types.hpp"
+#include "stress_tests.hpp"
 
 using namespace billiards;
 
@@ -1294,6 +1295,7 @@ int main() {
     test_cue_tip_resolution_and_taper_clearance();
     test_spec_config_switch_and_restore_determinism();
     test_continuous_grip_decay_miscue();
+    billiards_stress_tests::run_all_stress_tests(&check);
 
     std::cout << "\n====================================================\n";
     std::cout << "Summary: " << g_passed << " passed, " << g_failed << " failed\n";
