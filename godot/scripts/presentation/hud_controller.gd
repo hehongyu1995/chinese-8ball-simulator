@@ -125,10 +125,18 @@ class StrikePad extends Control:
 		var center := size * 0.5
 		var rad := minf(size.x, size.y) * 0.36
 		var over_lim := is_tip_over_limit()
+		var is_mob := MobileUiTheme.is_mobile_ui_active()
 
 		# Outer dark rim + ivory cue ball disc.
-		draw_circle(center, rad + 4.5, Color(0.09, 0.13, 0.17, 0.96))
+		if is_mob:
+			draw_circle(center + Vector2(3.0, 4.0), rad + 3.5, Color(0.0, 0.0, 0.0, 0.62))
+		draw_circle(center, rad + 4.5, Color(0.05, 0.06, 0.09, 0.98) if is_mob else Color(0.09, 0.13, 0.17, 0.96))
 		draw_circle(center, rad, Color(0.955, 0.945, 0.895, 1.0))
+		if is_mob:
+			# 3D spherical shading + upper-left resin highlight on mobile.
+			draw_arc(center + Vector2(2.5, 2.5), rad * 0.82, 0.14 * PI, 0.92 * PI, 32, Color(0.16, 0.20, 0.28, 0.22), rad * 0.26, true)
+			draw_circle(center + Vector2(-rad * 0.34, -rad * 0.36), rad * 0.26, Color(1.0, 1.0, 1.0, 0.62))
+			draw_circle(center + Vector2(-rad * 0.42, -rad * 0.44), rad * 0.10, Color(1.0, 1.0, 1.0, 0.90))
 		draw_arc(center, rad, 0.0, TAU, 64, Color(0.62, 0.66, 0.66, 0.92), 1.8, true)
 
 		# Subtle grid crosshairs.
@@ -157,13 +165,14 @@ class StrikePad extends Control:
 			draw_arc(center, rad * max_tip_offset, 0.0, TAU, 64, Color(0.88, 0.22, 0.22, 0.68), 1.8, true)
 
 		# 40% natural roll sweet-spot ring (crisp cyan).
-		draw_arc(center, rad * 0.40, 0.0, TAU, 48, Color(0.08, 0.62, 0.78, 0.80), 1.8, true)
+		var sweet_col := MobileUiTheme.CYBER_CYAN if is_mob else Color(0.08, 0.62, 0.78, 0.80)
+		draw_arc(center, rad * 0.40, 0.0, TAU, 48, Color(sweet_col.r, sweet_col.g, sweet_col.b, 0.84), 1.9, true)
 		# Small dot at pure roll sweet spot (+0.40 topspin).
-		draw_circle(center + Vector2(0.0, -rad * 0.40), 3.0, Color(0.08, 0.62, 0.78, 0.90))
+		draw_circle(center + Vector2(0.0, -rad * 0.40), 3.0, Color(sweet_col.r, sweet_col.g, sweet_col.b, 0.95))
 
 		# Subtle directional markers outside the ball rim.
 		if ui_font != null:
-			var label_col := Color(0.76, 0.86, 0.92, 0.82)
+			var label_col := MobileUiTheme.TEXT_SECONDARY if is_mob else Color(0.76, 0.86, 0.92, 0.82)
 			var fsize := 13
 			var gap := rad + 16.0
 			_draw_centered_char("高", center + Vector2(0.0, -gap), fsize, label_col)
@@ -171,11 +180,12 @@ class StrikePad extends Control:
 			_draw_centered_char("左", center + Vector2(-gap - 1.0, 0.0), fsize, label_col)
 			_draw_centered_char("右", center + Vector2(gap + 1.0, 0.0), fsize, label_col)
 
-		# Hollow golden coach target ring (guided mode only).
+		# Hollow golden / lime coach target ring (guided mode only).
 		if coach_guide_enabled:
 			var gpos := center + Vector2(coach_tip_x, -coach_tip_y) * rad
-			draw_arc(gpos, 12.2, 0.0, TAU, 36, Color(1.0, 0.82, 0.16, 0.95), 2.8, true)
-			draw_arc(gpos, 15.0, 0.0, TAU, 36, Color(1.0, 0.86, 0.30, 0.42), 1.4, true)
+			var coach_c := MobileUiTheme.NEON_LIME if is_mob else Color(1.0, 0.82, 0.16, 0.95)
+			draw_arc(gpos, 12.2, 0.0, TAU, 36, coach_c, 2.8, true)
+			draw_arc(gpos, 15.0, 0.0, TAU, 36, Color(coach_c.r, coach_c.g, coach_c.b, 0.42), 1.4, true)
 
 		# Current tip contact marker with crosshair ticks.
 		var tip_pos := center + Vector2(tip_x, -tip_y) * rad
@@ -215,6 +225,9 @@ class MatchBallsRow extends Control:
 
 	func _draw() -> void:
 		var mid_y := size.y * 0.5
+		if MobileUiTheme.is_mobile_ui_active():
+			_draw_mobile_balls(mid_y)
+			return
 		if ball_ids.is_empty():
 			if ui_font != null:
 				var dash_x := size.x - 10.0 if align_right else 4.0
@@ -275,6 +288,65 @@ class MatchBallsRow extends Control:
 						draw_circle(center, 4.4, Color(0.96, 0.95, 0.92, 0.95))
 						num_col = Color(0.10, 0.12, 0.16)
 					draw_string(ui_font, Vector2(cx - ssz.x * 0.5, mid_y + (asc - desc) * 0.5), id_str, HORIZONTAL_ALIGNMENT_LEFT, -1, fsz, num_col)
+
+
+	func _draw_mobile_balls(mid_y: float) -> void:
+		var bf := MobileUiTheme.get_bold_font()
+		var df := MobileUiTheme.get_display_italic_font()
+		if ball_ids.is_empty():
+			if bf != null:
+				var dash_x := size.x - 10.0 if align_right else 4.0
+				draw_string(bf, Vector2(dash_x, mid_y + 4.5), "—", HORIZONTAL_ALIGNMENT_LEFT, -1, 13, MobileUiTheme.TEXT_MUTED)
+			return
+
+		# Black-8 final ball stage: prominent glowing 3D 8-ball + bold italic badge.
+		if ball_ids.size() == 1 and ball_ids[0] == 8:
+			var label_txt := "决胜黑八"
+			var cx := (size.x - 12.0) if align_right else 12.0
+			var rim := (MobileUiTheme.STREET_ORANGE if align_right else MobileUiTheme.NEON_LIME) if is_active_side else MobileUiTheme.BORDER_STRONG
+			draw_circle(Vector2(cx, mid_y), 11.2, Color(rim.r, rim.g, rim.b, 0.34))
+			draw_arc(Vector2(cx, mid_y), 10.6, 0.0, TAU, 24, rim, 1.8, true)
+			MobileUiTheme.make_billiard_ball_draw(self, Vector2(cx, mid_y), 9.0, 8, false)
+			if df != null:
+				var tsz := df.get_string_size(label_txt, HORIZONTAL_ALIGNMENT_LEFT, -1, 12)
+				var tx := (cx - 16.0 - tsz.x) if align_right else (cx + 16.0)
+				draw_string(df, Vector2(tx, mid_y + (df.get_ascent(12) - df.get_descent(12)) * 0.5), label_txt, HORIZONTAL_ALIGNMENT_LEFT, -1, 12, rim)
+			return
+
+		var count := ball_ids.size()
+		# Open table (>10 balls, e.g. unassigned 14-15 balls): crisp 2-ball sample + readable badge (zero tiny 4.4px dots!).
+		if count > 10:
+			var sample_r := 6.8
+			var open_txt := "自由选色 · 剩%d球" % count
+			var tsz := bf.get_string_size(open_txt, HORIZONTAL_ALIGNMENT_LEFT, -1, 11) if bf != null else Vector2(88.0, 12.0)
+			if align_right:
+				var bx1 := size.x - sample_r - 2.0
+				var bx2 := bx1 - 16.0
+				MobileUiTheme.make_billiard_ball_draw(self, Vector2(bx1, mid_y), sample_r, 9, false)
+				MobileUiTheme.make_billiard_ball_draw(self, Vector2(bx2, mid_y), sample_r, 1, false)
+				if bf != null:
+					draw_string(bf, Vector2(bx2 - sample_r - 8.0 - tsz.x, mid_y + (bf.get_ascent(11) - bf.get_descent(11)) * 0.5), open_txt, HORIZONTAL_ALIGNMENT_LEFT, -1, 11, MobileUiTheme.TEXT_SECONDARY)
+			else:
+				var bx1 := sample_r + 2.0
+				var bx2 := bx1 + 16.0
+				MobileUiTheme.make_billiard_ball_draw(self, Vector2(bx1, mid_y), sample_r, 1, false)
+				MobileUiTheme.make_billiard_ball_draw(self, Vector2(bx2, mid_y), sample_r, 9, false)
+				if bf != null:
+					draw_string(bf, Vector2(bx2 + sample_r + 8.0, mid_y + (bf.get_ascent(11) - bf.get_descent(11)) * 0.5), open_txt, HORIZONTAL_ALIGNMENT_LEFT, -1, 11, MobileUiTheme.TEXT_SECONDARY)
+			return
+
+		# Assigned group (1..7 balls) or Ghost rack (2..10 balls): crisp 3D glossy mini billiard balls!
+		var radius := 7.4 if count <= 7 else 6.4
+		var step := 18.4 if count <= 7 else 15.2
+		var max_step := (size.x - radius * 2.0 - 4.0) / maxf(1.0, float(count - 1))
+		if count > 1:
+			step = minf(step, max_step)
+		var total_w := float(count - 1) * step + radius * 2.0
+		var start_x := (size.x - total_w + radius - 2.0) if align_right else (radius + 2.0)
+		for i in range(count):
+			var bid := ball_ids[i]
+			var cx := start_x + float(i) * step
+			MobileUiTheme.make_billiard_ball_draw(self, Vector2(cx, mid_y), radius, bid, false)
 
 
 var _root: Control = null
@@ -528,19 +600,28 @@ func update_task_card(info: Dictionary) -> void:
 	_task_panel.visible = show_now
 	if not show_now:
 		return
+	var is_mob := MobileUiTheme.is_mobile_ui_active()
 	var stars := clampi(int(info.get("best_stars", 0)), 0, 3)
-	var star_str := "★".repeat(stars) + "☆".repeat(3 - stars)
 	if _task_title_lbl != null:
-		_task_title_lbl.text = "%s · %s %s  %s" % [
-			str(info.get("tier_label", "")),
-			str(info.get("id", "")),
-			str(info.get("title", "")),
-			star_str,
-		]
+		if is_mob:
+			_task_title_lbl.text = "%s · %s %s (%d/3星)" % [
+				str(info.get("tier_label", "")),
+				str(info.get("id", "")),
+				str(info.get("title", "")),
+				stars,
+			]
+		else:
+			var star_str := "★".repeat(stars) + "☆".repeat(3 - stars)
+			_task_title_lbl.text = "%s · %s %s  %s" % [
+				str(info.get("tier_label", "")),
+				str(info.get("id", "")),
+				str(info.get("title", "")),
+				star_str,
+			]
 	var step_lbl := str(info.get("step_label", ""))
 	if _task_step_lbl != null:
 		_task_step_lbl.visible = not step_lbl.is_empty()
-		_task_step_lbl.text = step_lbl
+		_task_step_lbl.text = MobileUiTheme.sanitize_mobile_text(step_lbl) if is_mob else step_lbl
 	if _task_obj_lbl != null:
 		_task_obj_lbl.text = "目标：" + str(info.get("objective", ""))
 	if _task_tip_lbl != null:
@@ -578,8 +659,25 @@ func is_fps_visible() -> bool:
 func show_banner(text: String, accent: Color = Color(0.32, 0.85, 0.98), duration: float = 2.4) -> void:
 	if _banner_panel == null or _banner_label == null:
 		return
-	_banner_label.text = text
-	_banner_label.add_theme_color_override("font_color", accent)
+	var is_mob := MobileUiTheme.is_mobile_ui_active()
+	var display_txt := MobileUiTheme.sanitize_mobile_text(text) if is_mob else text
+	_banner_label.text = display_txt
+	if is_mob:
+		var mob_accent := accent
+		if accent.g > 0.82 and accent.r < 0.55 and accent.b < 0.82:
+			mob_accent = MobileUiTheme.NEON_LIME
+		elif accent.r > 0.88 and accent.g < 0.58:
+			mob_accent = MobileUiTheme.DANGER_RED
+		elif accent.r > 0.88 and accent.g >= 0.58:
+			mob_accent = MobileUiTheme.STREET_ORANGE
+		else:
+			mob_accent = MobileUiTheme.CYBER_CYAN
+		_banner_label.add_theme_color_override("font_color", mob_accent)
+		var bst := _banner_panel.get_theme_stylebox("panel") as StyleBoxFlat
+		if bst != null:
+			bst.border_color = mob_accent
+	else:
+		_banner_label.add_theme_color_override("font_color", accent)
 	_banner_panel.visible = true
 	_banner_timer = duration
 
@@ -870,7 +968,8 @@ func _populate_analysis_card() -> void:
 	if _analysis_tip_lbl != null:
 		_analysis_tip_lbl.visible = not tip_txt.is_empty()
 		if not tip_txt.is_empty():
-			_analysis_tip_lbl.text = "▶ 纠偏建议：" + tip_txt
+			var is_mob := MobileUiTheme.is_mobile_ui_active()
+			_analysis_tip_lbl.text = ("纠偏建议：" if is_mob else "▶ 纠偏建议：") + (MobileUiTheme.sanitize_mobile_text(tip_txt) if is_mob else tip_txt)
 
 	if _analysis_retry_btn != null:
 		_analysis_retry_btn.visible = _post_can_retry
@@ -1000,11 +1099,16 @@ func set_best_shot_replay_banner(active: bool, label_text: String = "") -> void:
 		return
 	_best_shot_banner_panel.visible = active
 	if active and _best_shot_banner_lbl != null:
+		var is_mob := MobileUiTheme.is_mobile_ui_active()
 		var clean := label_text.strip_edges()
-		if clean.is_empty():
-			_best_shot_banner_lbl.text = "★ 最佳神球独立回放"
+		if is_mob:
+			clean = MobileUiTheme.sanitize_mobile_text(clean)
+			_best_shot_banner_lbl.text = "最佳神球独立回放" if clean.is_empty() else ("最佳神球回放 · %s" % clean)
 		else:
-			_best_shot_banner_lbl.text = "★ 最佳神球回放 · %s" % clean
+			if clean.is_empty():
+				_best_shot_banner_lbl.text = "★ 最佳神球独立回放"
+			else:
+				_best_shot_banner_lbl.text = "★ 最佳神球回放 · %s" % clean
 
 
 func is_best_shot_replay_banner_visible() -> bool:
@@ -1030,9 +1134,10 @@ func update_ghost_hud(snapshot: Dictionary) -> void:
 	var tid := str(snapshot.get("table_id", EquipmentCatalog.DEFAULT_TABLE_ID))
 	var t_name := str(EquipmentCatalog.get_table(tid).get("name", "星牌标准赛台"))
 
+	var is_mob := MobileUiTheme.is_mobile_ui_active()
 	var is_series := race_to > 1
 	var half_w := 318
-	var bar_bottom := 80 if is_series else 72
+	var bar_bottom := (88 if is_series else 80) if is_mob else (80 if is_series else 72)
 	_match_hud_panel.offset_left = -half_w
 	_match_hud_panel.offset_right = half_w
 	_match_hud_panel.offset_bottom = bar_bottom
@@ -1042,11 +1147,16 @@ func update_ghost_hud(snapshot: Dictionary) -> void:
 
 	if _match_player_title_lbl != null:
 		_match_player_title_lbl.text = "我 · 清球 %d/%d" % [cleared, ball_count]
-		_match_player_title_lbl.add_theme_color_override("font_color", Color(0.38, 0.98, 0.74) if is_playing else Color(0.84, 0.90, 0.94))
+		_match_player_title_lbl.add_theme_color_override("font_color", (MobileUiTheme.NEON_LIME if is_playing else MobileUiTheme.TEXT_SECONDARY) if is_mob else (Color(0.38, 0.98, 0.74) if is_playing else Color(0.84, 0.90, 0.94)))
 	if _match_player_style != null:
-		_match_player_style.bg_color = Color(0.05, 0.14, 0.11, 0.92) if is_playing else Color(0.045, 0.068, 0.095, 0.72)
-		_match_player_style.border_color = Color(0.30, 0.96, 0.70, 0.92) if is_playing else Color(0.28, 0.42, 0.52, 0.36)
-		_match_player_style.set_border_width_all(2 if is_playing else 1)
+		if is_mob:
+			_match_player_style.bg_color = MobileUiTheme.BG_ELEVATED.lerp(MobileUiTheme.NEON_LIME, 0.14) if is_playing else MobileUiTheme.BG_CARD
+			_match_player_style.border_color = MobileUiTheme.NEON_LIME if is_playing else MobileUiTheme.BORDER_SUBTLE
+			_match_player_style.set_border_width_all(2 if is_playing else 1)
+		else:
+			_match_player_style.bg_color = Color(0.05, 0.14, 0.11, 0.92) if is_playing else Color(0.045, 0.068, 0.095, 0.72)
+			_match_player_style.border_color = Color(0.30, 0.96, 0.70, 0.92) if is_playing else Color(0.28, 0.42, 0.52, 0.36)
+			_match_player_style.set_border_width_all(2 if is_playing else 1)
 	if _match_player_balls != null:
 		_match_player_balls.visible = true
 		_match_player_balls.set_balls(rem_ids, is_playing)
@@ -1063,39 +1173,44 @@ func update_ghost_hud(snapshot: Dictionary) -> void:
 			_:
 				mode_hdr = "幽灵练习 · %d球 · %s" % [ball_count, t_name]
 		_match_diff_lbl.text = mode_hdr
-		_match_diff_lbl.add_theme_color_override("font_color", Color(0.86, 0.94, 1.0))
+		_match_diff_lbl.add_theme_color_override("font_color", MobileUiTheme.CYBER_CYAN if is_mob else Color(0.86, 0.94, 1.0))
 
 	if _match_series_lbl != null:
 		_match_series_lbl.visible = is_series
 		if is_series:
-			_match_series_lbl.text = "你 %d : %d 幽灵 · 抢%d · 第%d局" % [p_frames, g_frames, race_to, frame_idx]
+			_match_series_lbl.text = ("%d : %d · 抢%d · 第%d局" % [p_frames, g_frames, race_to, frame_idx]) if is_mob else ("你 %d : %d 幽灵 · 抢%d · 第%d局" % [p_frames, g_frames, race_to, frame_idx])
 
 	if _match_status_lbl != null:
 		var st_txt := "连续清台中"
-		var st_col := Color(0.38, 0.96, 0.72)
+		var st_col := MobileUiTheme.NEON_LIME if is_mob else Color(0.38, 0.96, 0.72)
 		if stage == GhostChallengeMode.GhostStage.SERIES_RESULT:
 			st_txt = "本场结束"
-			st_col = Color(1.0, 0.86, 0.38)
+			st_col = MobileUiTheme.STREET_ORANGE if is_mob else Color(1.0, 0.86, 0.38)
 		elif stage == GhostChallengeMode.GhostStage.FRAME_RESULT:
 			st_txt = "本局结算"
-			st_col = Color(1.0, 0.86, 0.38)
+			st_col = MobileUiTheme.STREET_ORANGE if is_mob else Color(1.0, 0.86, 0.38)
 		elif cont_after_miss:
 			st_txt = "残局练习中"
-			st_col = Color(0.42, 0.90, 1.0)
+			st_col = MobileUiTheme.CYBER_CYAN if is_mob else Color(0.42, 0.90, 1.0)
 		elif bih_avail:
 			st_txt = "首杆自由球可摆位"
-			st_col = Color(0.42, 0.98, 0.76)
+			st_col = MobileUiTheme.CYBER_CYAN if is_mob else Color(0.42, 0.98, 0.76)
 		_match_status_lbl.text = st_txt
 		_match_status_lbl.add_theme_font_size_override("font_size", 12 if is_series else 14)
 		_match_status_lbl.add_theme_color_override("font_color", st_col)
 
 	if _match_ai_title_lbl != null:
 		_match_ai_title_lbl.text = ("幽灵 · 抢%d" % race_to) if is_series else "幽灵 · 练习"
-		_match_ai_title_lbl.add_theme_color_override("font_color", Color(1.0, 0.84, 0.36))
+		_match_ai_title_lbl.add_theme_color_override("font_color", MobileUiTheme.CYBER_CYAN if is_mob else Color(1.0, 0.84, 0.36))
 	if _match_ai_style != null:
-		_match_ai_style.bg_color = Color(0.068, 0.064, 0.044, 0.86)
-		_match_ai_style.border_color = Color(0.96, 0.78, 0.30, 0.56)
-		_match_ai_style.set_border_width_all(1)
+		if is_mob:
+			_match_ai_style.bg_color = MobileUiTheme.BG_CARD
+			_match_ai_style.border_color = MobileUiTheme.CYBER_CYAN
+			_match_ai_style.set_border_width_all(1)
+		else:
+			_match_ai_style.bg_color = Color(0.068, 0.064, 0.044, 0.86)
+			_match_ai_style.border_color = Color(0.96, 0.78, 0.30, 0.56)
+			_match_ai_style.set_border_width_all(1)
 	if _match_ai_balls != null:
 		_match_ai_balls.visible = false
 	if _match_ghost_info_lbl != null:
@@ -1115,6 +1230,7 @@ func update_match_hud(snapshot: Dictionary, ai_status_text: String = "", extra_b
 	if _match_ghost_info_lbl != null:
 		_match_ghost_info_lbl.visible = false
 
+	var is_mob := MobileUiTheme.is_mobile_ui_active()
 	var is_pvp := bool(snapshot.get("is_pvp", false))
 	if is_pvp:
 		var race_to := maxi(1, int(snapshot.get("race_to", 1)))
@@ -1126,8 +1242,8 @@ func update_match_hud(snapshot: Dictionary, ai_status_text: String = "", extra_b
 		var remote_frames := a_frames if local_side == 0 else p_frames
 		var match_stage := int(snapshot.get("match_stage", snapshot.get("stage", SeriesState.MatchStage.PLAYING)))
 		var is_series := race_to > 1
-		var half_w := 304 if is_series else 260
-		var bar_bottom := 80 if is_series else 72
+		var half_w := (308 if is_mob else (304 if is_series else 260))
+		var bar_bottom := (88 if is_series else 80) if is_mob else (80 if is_series else 72)
 		_match_hud_panel.offset_left = -half_w
 		_match_hud_panel.offset_right = half_w
 		_match_hud_panel.offset_bottom = bar_bottom
@@ -1149,52 +1265,62 @@ func update_match_hud(snapshot: Dictionary, ai_status_text: String = "", extra_b
 
 		if _match_player_title_lbl != null:
 			_match_player_title_lbl.text = "%s · %s" % [local_name, _short_group_label(local_grp)]
-			_match_player_title_lbl.add_theme_color_override("font_color", Color(0.38, 0.98, 0.74) if local_active else Color(0.76, 0.84, 0.90))
+			_match_player_title_lbl.add_theme_color_override("font_color", (MobileUiTheme.NEON_LIME if local_active else MobileUiTheme.TEXT_MUTED) if is_mob else (Color(0.38, 0.98, 0.74) if local_active else Color(0.76, 0.84, 0.90)))
 		if _match_player_style != null:
-			_match_player_style.bg_color = Color(0.05, 0.14, 0.11, 0.92) if local_active else Color(0.045, 0.068, 0.095, 0.72)
-			_match_player_style.border_color = Color(0.30, 0.96, 0.70, 0.92) if local_active else Color(0.28, 0.42, 0.52, 0.36)
-			_match_player_style.set_border_width_all(2 if local_active else 1)
+			if is_mob:
+				_match_player_style.bg_color = MobileUiTheme.BG_ELEVATED.lerp(MobileUiTheme.NEON_LIME, 0.14) if local_active else MobileUiTheme.BG_CARD
+				_match_player_style.border_color = MobileUiTheme.NEON_LIME if local_active else MobileUiTheme.BORDER_SUBTLE
+				_match_player_style.set_border_width_all(2 if local_active else 1)
+			else:
+				_match_player_style.bg_color = Color(0.05, 0.14, 0.11, 0.92) if local_active else Color(0.045, 0.068, 0.095, 0.72)
+				_match_player_style.border_color = Color(0.30, 0.96, 0.70, 0.92) if local_active else Color(0.28, 0.42, 0.52, 0.36)
+				_match_player_style.set_border_width_all(2 if local_active else 1)
 		if _match_player_balls != null:
 			_match_player_balls.set_balls(local_rem, local_active)
 
 		if _match_ai_title_lbl != null:
 			_match_ai_title_lbl.text = "%s · %s" % [remote_name, _short_group_label(remote_grp)]
-			_match_ai_title_lbl.add_theme_color_override("font_color", Color(1.0, 0.84, 0.34) if remote_active else Color(0.76, 0.84, 0.90))
+			_match_ai_title_lbl.add_theme_color_override("font_color", (MobileUiTheme.STREET_ORANGE if remote_active else MobileUiTheme.TEXT_MUTED) if is_mob else (Color(1.0, 0.84, 0.34) if remote_active else Color(0.76, 0.84, 0.90)))
 		if _match_ai_style != null:
-			_match_ai_style.bg_color = Color(0.14, 0.10, 0.04, 0.92) if remote_active else Color(0.045, 0.068, 0.095, 0.72)
-			_match_ai_style.border_color = Color(1.0, 0.78, 0.28, 0.92) if remote_active else Color(0.28, 0.42, 0.52, 0.36)
-			_match_ai_style.set_border_width_all(2 if remote_active else 1)
+			if is_mob:
+				_match_ai_style.bg_color = MobileUiTheme.BG_ELEVATED.lerp(MobileUiTheme.STREET_ORANGE, 0.14) if remote_active else MobileUiTheme.BG_CARD
+				_match_ai_style.border_color = MobileUiTheme.STREET_ORANGE if remote_active else MobileUiTheme.BORDER_SUBTLE
+				_match_ai_style.set_border_width_all(2 if remote_active else 1)
+			else:
+				_match_ai_style.bg_color = Color(0.14, 0.10, 0.04, 0.92) if remote_active else Color(0.045, 0.068, 0.095, 0.72)
+				_match_ai_style.border_color = Color(1.0, 0.78, 0.28, 0.92) if remote_active else Color(0.28, 0.42, 0.52, 0.36)
+				_match_ai_style.set_border_width_all(2 if remote_active else 1)
 		if _match_ai_balls != null:
 			_match_ai_balls.set_balls(remote_rem, remote_active)
 
 		if _match_diff_lbl != null:
 			_match_diff_lbl.text = ("局域网 · " + extra_badge) if not extra_badge.is_empty() else "局域网 PVP"
-			_match_diff_lbl.add_theme_color_override("font_color", Color(0.38, 0.90, 1.0))
+			_match_diff_lbl.add_theme_color_override("font_color", MobileUiTheme.CYBER_CYAN if is_mob else Color(0.38, 0.90, 1.0))
 
 		if _match_series_lbl != null:
 			_match_series_lbl.visible = is_series
 			if is_series:
-				_match_series_lbl.text = "你 %d : %d 对手 · 抢%d · 第%d局" % [local_frames, remote_frames, race_to, frame_idx]
+				_match_series_lbl.text = ("%d : %d · 抢%d · 第%d局" % [local_frames, remote_frames, race_to, frame_idx]) if is_mob else ("你 %d : %d 对手 · 抢%d · 第%d局" % [local_frames, remote_frames, race_to, frame_idx])
 
 		if _match_status_lbl != null:
 			var status_txt := ""
-			var status_col := Color(0.92, 0.97, 1.0)
+			var status_col := MobileUiTheme.TEXT_PRIMARY if is_mob else Color(0.92, 0.97, 1.0)
 			if match_over:
 				status_txt = "本场结束" if is_series else "本局结束"
-				status_col = Color(1.0, 0.86, 0.38)
+				status_col = MobileUiTheme.STREET_ORANGE if is_mob else Color(1.0, 0.86, 0.38)
 			elif is_series and match_stage == SeriesState.MatchStage.FRAME_RESULT:
 				status_txt = "本局结算"
-				status_col = Color(1.0, 0.86, 0.38)
+				status_col = MobileUiTheme.STREET_ORANGE if is_mob else Color(1.0, 0.86, 0.38)
 			elif local_active:
 				if bih_req:
 					status_txt = "摆放自由球"
-					status_col = Color(0.42, 0.98, 0.76)
+					status_col = MobileUiTheme.CYBER_CYAN if is_mob else Color(0.42, 0.98, 0.76)
 				else:
 					status_txt = "你的回合"
-					status_col = Color(0.38, 0.96, 0.72)
+					status_col = MobileUiTheme.NEON_LIME if is_mob else Color(0.38, 0.96, 0.72)
 			else:
 				status_txt = ai_status_text if not ai_status_text.is_empty() else "等待对手…"
-				status_col = Color(1.0, 0.82, 0.32)
+				status_col = MobileUiTheme.STREET_ORANGE if is_mob else Color(1.0, 0.82, 0.32)
 			_match_status_lbl.text = status_txt
 			_match_status_lbl.add_theme_font_size_override("font_size", 12 if is_series else 14)
 			_match_status_lbl.add_theme_color_override("font_color", status_col)
@@ -1217,8 +1343,8 @@ func update_match_hud(snapshot: Dictionary, ai_status_text: String = "", extra_b
 
 	var is_series := race_to > 1
 	var has_station := not station_name.is_empty()
-	var half_w := 304 if (is_series or has_station) else 260
-	var bar_bottom := 80 if is_series else 72
+	var half_w := (308 if is_mob else (304 if (is_series or has_station) else 260))
+	var bar_bottom := (88 if is_series else 80) if is_mob else (80 if is_series else 72)
 	_match_hud_panel.offset_left = -half_w
 	_match_hud_panel.offset_right = half_w
 	_match_hud_panel.offset_bottom = bar_bottom
@@ -1230,11 +1356,16 @@ func update_match_hud(snapshot: Dictionary, ai_status_text: String = "", extra_b
 
 	if _match_player_title_lbl != null:
 		_match_player_title_lbl.text = "我 · %s" % _short_group_label(p_grp)
-		_match_player_title_lbl.add_theme_color_override("font_color", Color(0.38, 0.98, 0.74) if player_active else Color(0.76, 0.84, 0.90))
+		_match_player_title_lbl.add_theme_color_override("font_color", (MobileUiTheme.NEON_LIME if player_active else MobileUiTheme.TEXT_MUTED) if is_mob else (Color(0.38, 0.98, 0.74) if player_active else Color(0.76, 0.84, 0.90)))
 	if _match_player_style != null:
-		_match_player_style.bg_color = Color(0.05, 0.14, 0.11, 0.92) if player_active else Color(0.045, 0.068, 0.095, 0.72)
-		_match_player_style.border_color = Color(0.30, 0.96, 0.70, 0.92) if player_active else Color(0.28, 0.42, 0.52, 0.36)
-		_match_player_style.set_border_width_all(2 if player_active else 1)
+		if is_mob:
+			_match_player_style.bg_color = MobileUiTheme.BG_ELEVATED.lerp(MobileUiTheme.NEON_LIME, 0.14) if player_active else MobileUiTheme.BG_CARD
+			_match_player_style.border_color = MobileUiTheme.NEON_LIME if player_active else MobileUiTheme.BORDER_SUBTLE
+			_match_player_style.set_border_width_all(2 if player_active else 1)
+		else:
+			_match_player_style.bg_color = Color(0.05, 0.14, 0.11, 0.92) if player_active else Color(0.045, 0.068, 0.095, 0.72)
+			_match_player_style.border_color = Color(0.30, 0.96, 0.70, 0.92) if player_active else Color(0.28, 0.42, 0.52, 0.36)
+			_match_player_style.set_border_width_all(2 if player_active else 1)
 	if _match_player_balls != null:
 		_match_player_balls.set_balls(p_rem, player_active)
 
@@ -1261,27 +1392,32 @@ func update_match_hud(snapshot: Dictionary, ai_status_text: String = "", extra_b
 
 	if _match_ai_title_lbl != null:
 		_match_ai_title_lbl.text = "%s · %s" % [opp_title_name, _short_group_label(a_grp)]
-		_match_ai_title_lbl.add_theme_color_override("font_color", Color(1.0, 0.84, 0.34) if ai_active else Color(0.76, 0.84, 0.90))
+		_match_ai_title_lbl.add_theme_color_override("font_color", (MobileUiTheme.STREET_ORANGE if ai_active else MobileUiTheme.TEXT_MUTED) if is_mob else (Color(1.0, 0.84, 0.34) if ai_active else Color(0.76, 0.84, 0.90)))
 	if _match_ai_style != null:
-		_match_ai_style.bg_color = Color(0.14, 0.10, 0.04, 0.92) if ai_active else Color(0.045, 0.068, 0.095, 0.72)
-		_match_ai_style.border_color = Color(1.0, 0.78, 0.28, 0.92) if ai_active else Color(0.28, 0.42, 0.52, 0.36)
-		_match_ai_style.set_border_width_all(2 if ai_active else 1)
+		if is_mob:
+			_match_ai_style.bg_color = MobileUiTheme.BG_ELEVATED.lerp(MobileUiTheme.STREET_ORANGE, 0.14) if ai_active else MobileUiTheme.BG_CARD
+			_match_ai_style.border_color = MobileUiTheme.STREET_ORANGE if ai_active else MobileUiTheme.BORDER_SUBTLE
+			_match_ai_style.set_border_width_all(2 if ai_active else 1)
+		else:
+			_match_ai_style.bg_color = Color(0.14, 0.10, 0.04, 0.92) if ai_active else Color(0.045, 0.068, 0.095, 0.72)
+			_match_ai_style.border_color = Color(1.0, 0.78, 0.28, 0.92) if ai_active else Color(0.28, 0.42, 0.52, 0.36)
+			_match_ai_style.set_border_width_all(2 if ai_active else 1)
 	if _match_ai_balls != null:
 		_match_ai_balls.set_balls(a_rem, ai_active)
 
 	if _match_diff_lbl != null:
 		var short_diff := "进阶"
-		var diff_col := Color(1.0, 0.82, 0.32)
+		var diff_col := MobileUiTheme.CYBER_CYAN if is_mob else Color(1.0, 0.82, 0.32)
 		match diff:
 			"easy":
 				short_diff = "轻松"
-				diff_col = Color(0.38, 0.92, 0.66)
+				diff_col = MobileUiTheme.SUCCESS_GREEN if is_mob else Color(0.38, 0.92, 0.66)
 			"hard":
 				short_diff = "大师"
-				diff_col = Color(1.0, 0.48, 0.46)
+				diff_col = MobileUiTheme.HOT_MAGENTA if is_mob else Color(1.0, 0.48, 0.46)
 		if has_station:
 			_match_diff_lbl.text = "%s · %s" % [station_name, short_diff]
-			_match_diff_lbl.add_theme_color_override("font_color", Color(0.84, 0.92, 1.0))
+			_match_diff_lbl.add_theme_color_override("font_color", MobileUiTheme.TEXT_SECONDARY if is_mob else Color(0.84, 0.92, 1.0))
 		else:
 			_match_diff_lbl.text = short_diff
 			_match_diff_lbl.add_theme_color_override("font_color", diff_col)
@@ -1289,29 +1425,29 @@ func update_match_hud(snapshot: Dictionary, ai_status_text: String = "", extra_b
 	if _match_series_lbl != null:
 		_match_series_lbl.visible = is_series
 		if is_series:
-			_match_series_lbl.text = "你 %d : %d 对手 · 抢%d · 第%d局" % [p_frames, a_frames, race_to, frame_idx]
+			_match_series_lbl.text = ("%d : %d · 抢%d · 第%d局" % [p_frames, a_frames, race_to, frame_idx]) if is_mob else ("你 %d : %d 对手 · 抢%d · 第%d局" % [p_frames, a_frames, race_to, frame_idx])
 
 	if _match_status_lbl != null:
 		var status_txt := ""
-		var status_col := Color(0.92, 0.97, 1.0)
+		var status_col := MobileUiTheme.TEXT_PRIMARY if is_mob else Color(0.92, 0.97, 1.0)
 		if match_over or match_stage == SeriesState.MatchStage.MATCH_RESULT:
 			status_txt = "本场结束" if is_series else "本局结束"
-			status_col = Color(1.0, 0.86, 0.38)
+			status_col = MobileUiTheme.STREET_ORANGE if is_mob else Color(1.0, 0.86, 0.38)
 		elif match_stage == SeriesState.MatchStage.FRAME_RESULT:
 			status_txt = "本局结算"
-			status_col = Color(1.0, 0.86, 0.38)
+			status_col = MobileUiTheme.STREET_ORANGE if is_mob else Color(1.0, 0.86, 0.38)
 		elif player_active:
 			if bih_req:
 				status_txt = "摆放自由球"
-				status_col = Color(0.42, 0.98, 0.76)
+				status_col = MobileUiTheme.CYBER_CYAN if is_mob else Color(0.42, 0.98, 0.76)
 			else:
 				status_txt = "你的回合"
-				status_col = Color(0.38, 0.96, 0.72)
+				status_col = MobileUiTheme.NEON_LIME if is_mob else Color(0.38, 0.96, 0.72)
 		else:
 			status_txt = ai_status_text if not ai_status_text.is_empty() else ("%s思考中…" % short_opp_name)
-			status_col = Color(1.0, 0.82, 0.32)
+			status_col = MobileUiTheme.STREET_ORANGE if is_mob else Color(1.0, 0.82, 0.32)
 		_match_status_lbl.text = status_txt
-		_match_status_lbl.add_theme_font_size_override("font_size", 12 if is_series else 14)
+		_match_status_lbl.add_theme_font_size_override("font_size", 13 if (is_mob and is_series) else (12 if is_series else 14))
 		_match_status_lbl.add_theme_color_override("font_color", status_col)
 
 
@@ -1327,46 +1463,94 @@ func _short_group_label(grp: int) -> String:
 
 func _build_match_hud_bar() -> void:
 	# Added directly on the CanvasLayer so set_hud_visible(false) never hides it accidentally.
+	var is_mob := MobileUiTheme.is_mobile_ui_active()
 	_match_hud_panel = _make_glass_panel(Color(0.036, 0.060, 0.088, 0.90))
 	_match_hud_panel.name = "MatchScoreboardHud"
 	_match_hud_panel.anchor_left = 0.5
 	_match_hud_panel.anchor_right = 0.5
 	_match_hud_panel.anchor_top = 0.0
 	_match_hud_panel.anchor_bottom = 0.0
-	_match_hud_panel.offset_left = -260
-	_match_hud_panel.offset_right = 260
-	_match_hud_panel.offset_top = 10
-	_match_hud_panel.offset_bottom = 72
+	_match_hud_panel.offset_left = -308 if is_mob else -260
+	_match_hud_panel.offset_right = 308 if is_mob else 260
+	_match_hud_panel.offset_top = 8 if is_mob else 10
+	_match_hud_panel.offset_bottom = 80 if is_mob else 72
 	_match_hud_panel.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_match_hud_panel.visible = false
-	var bar_style := _match_hud_panel.get_theme_stylebox("panel") as StyleBoxFlat
-	if bar_style != null:
-		bar_style.content_margin_left = 8
-		bar_style.content_margin_right = 8
-		bar_style.content_margin_top = 6
-		bar_style.content_margin_bottom = 6
-		bar_style.set_corner_radius_all(12)
-		bar_style.border_color = Color(0.36, 0.64, 0.78, 0.58)
+	if is_mob:
+		var m_bar := MobileUiTheme.make_panel_style(MobileUiTheme.BG_PANEL, MobileUiTheme.BORDER_STRONG, 1, 0, 4, Vector2(4, 4))
+		m_bar.border_width_left = 1
+		m_bar.border_width_right = 1
+		m_bar.border_width_bottom = 2
+		m_bar.border_width_top = 1
+		m_bar.border_color = MobileUiTheme.BORDER_STRONG
+		m_bar.content_margin_left = 0
+		m_bar.content_margin_right = 0
+		m_bar.content_margin_top = 0
+		m_bar.content_margin_bottom = 0
+		_match_hud_panel.add_theme_stylebox_override("panel", m_bar)
+	else:
+		var bar_style := _match_hud_panel.get_theme_stylebox("panel") as StyleBoxFlat
+		if bar_style != null:
+			bar_style.content_margin_left = 8
+			bar_style.content_margin_right = 8
+			bar_style.content_margin_top = 6
+			bar_style.content_margin_bottom = 6
+			bar_style.set_corner_radius_all(12)
+			bar_style.border_color = Color(0.36, 0.64, 0.78, 0.58)
 	add_child(_match_hud_panel)
 
 	var hbox := HBoxContainer.new()
 	hbox.add_theme_constant_override("separation", 8)
 	hbox.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	_match_hud_panel.add_child(hbox)
+	if is_mob:
+		var bar_v := VBoxContainer.new()
+		bar_v.add_theme_constant_override("separation", 0)
+		bar_v.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		_match_hud_panel.add_child(bar_v)
+		var top_rail := ColorRect.new()
+		top_rail.name = "ScoreboardLimeTopRail"
+		top_rail.color = MobileUiTheme.NEON_LIME
+		top_rail.custom_minimum_size = Vector2(0, 3)
+		top_rail.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		top_rail.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		bar_v.add_child(top_rail)
+		var bar_m := MarginContainer.new()
+		bar_m.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		bar_m.size_flags_vertical = Control.SIZE_EXPAND_FILL
+		bar_m.add_theme_constant_override("margin_left", 8)
+		bar_m.add_theme_constant_override("margin_right", 8)
+		bar_m.add_theme_constant_override("margin_top", 5)
+		bar_m.add_theme_constant_override("margin_bottom", 5)
+		bar_m.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		bar_v.add_child(bar_m)
+		bar_m.add_child(hbox)
+	else:
+		_match_hud_panel.add_child(hbox)
 
 	# Left section: Player
 	_match_player_box = PanelContainer.new()
 	_match_player_box.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_match_player_box.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_match_player_style = StyleBoxFlat.new()
-	_match_player_style.bg_color = Color(0.045, 0.068, 0.095, 0.72)
-	_match_player_style.border_color = Color(0.28, 0.42, 0.52, 0.36)
-	_match_player_style.set_border_width_all(1)
-	_match_player_style.set_corner_radius_all(8)
-	_match_player_style.content_margin_left = 8
-	_match_player_style.content_margin_right = 8
-	_match_player_style.content_margin_top = 3
-	_match_player_style.content_margin_bottom = 3
+	if is_mob:
+		_match_player_style.bg_color = MobileUiTheme.BG_CARD
+		_match_player_style.border_color = MobileUiTheme.BORDER_SUBTLE
+		_match_player_style.set_border_width_all(1)
+		_match_player_style.set_corner_radius_all(3)
+		_match_player_style.corner_detail = 1
+		_match_player_style.content_margin_left = 8
+		_match_player_style.content_margin_right = 8
+		_match_player_style.content_margin_top = 4
+		_match_player_style.content_margin_bottom = 4
+	else:
+		_match_player_style.bg_color = Color(0.045, 0.068, 0.095, 0.72)
+		_match_player_style.border_color = Color(0.28, 0.42, 0.52, 0.36)
+		_match_player_style.set_border_width_all(1)
+		_match_player_style.set_corner_radius_all(8)
+		_match_player_style.content_margin_left = 8
+		_match_player_style.content_margin_right = 8
+		_match_player_style.content_margin_top = 3
+		_match_player_style.content_margin_bottom = 3
 	_match_player_box.add_theme_stylebox_override("panel", _match_player_style)
 	hbox.add_child(_match_player_box)
 
@@ -1374,49 +1558,70 @@ func _build_match_hud_bar() -> void:
 	pv.add_theme_constant_override("separation", 2)
 	pv.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_match_player_box.add_child(pv)
-	_match_player_title_lbl = _make_label("我 · 未分色", 13, Color(0.38, 0.98, 0.74))
+	_match_player_title_lbl = _make_label("我 · 未分色", 13, MobileUiTheme.NEON_LIME if is_mob else Color(0.38, 0.98, 0.74))
+	if is_mob:
+		_match_player_title_lbl.add_theme_font_override("font", MobileUiTheme.get_bold_font())
 	_match_player_title_lbl.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
 	pv.add_child(_match_player_title_lbl)
 	_match_player_balls = MatchBallsRow.new()
+	if is_mob:
+		_match_player_balls.custom_minimum_size = Vector2(170, 26)
 	_match_player_balls.ui_font = _ui_font
 	_match_player_balls.align_right = false
 	pv.add_child(_match_player_balls)
 
 	# Center section: Venue/Difficulty + Series Score + Turn Status Badge
 	var center_v := VBoxContainer.new()
-	center_v.custom_minimum_size = Vector2(184, 0)
+	center_v.custom_minimum_size = Vector2(188 if is_mob else 184, 0)
 	center_v.alignment = BoxContainer.ALIGNMENT_CENTER
 	center_v.add_theme_constant_override("separation", 1)
 	center_v.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	hbox.add_child(center_v)
 
-	_match_diff_lbl = _make_label("进阶", 11, Color(1.0, 0.82, 0.32))
+	_match_diff_lbl = _make_label("进阶", 11, MobileUiTheme.CYBER_CYAN if is_mob else Color(1.0, 0.82, 0.32))
+	if is_mob:
+		_match_diff_lbl.add_theme_font_override("font", MobileUiTheme.get_bold_font())
 	_match_diff_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	_match_diff_lbl.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
 	center_v.add_child(_match_diff_lbl)
 
-	_match_series_lbl = _make_label("", 11, Color(1.0, 0.86, 0.34))
+	_match_series_lbl = _make_label("", 13 if is_mob else 11, MobileUiTheme.NEON_LIME if is_mob else Color(1.0, 0.86, 0.34))
+	if is_mob:
+		_match_series_lbl.add_theme_font_override("font", MobileUiTheme.get_display_italic_font())
 	_match_series_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	_match_series_lbl.visible = false
 	center_v.add_child(_match_series_lbl)
 
-	_match_status_lbl = _make_label("你的回合", 14, Color(0.38, 0.96, 0.72))
+	_match_status_lbl = _make_label("你的回合", 14, MobileUiTheme.NEON_LIME if is_mob else Color(0.38, 0.96, 0.72))
+	if is_mob:
+		_match_status_lbl.add_theme_font_override("font", MobileUiTheme.get_display_italic_font())
 	_match_status_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	center_v.add_child(_match_status_lbl)
 
-	# Right section: AI Coach
+	# Right section: AI Opponent
 	_match_ai_box = PanelContainer.new()
 	_match_ai_box.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_match_ai_box.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_match_ai_style = StyleBoxFlat.new()
-	_match_ai_style.bg_color = Color(0.045, 0.068, 0.095, 0.72)
-	_match_ai_style.border_color = Color(0.28, 0.42, 0.52, 0.36)
-	_match_ai_style.set_border_width_all(1)
-	_match_ai_style.set_corner_radius_all(8)
-	_match_ai_style.content_margin_left = 8
-	_match_ai_style.content_margin_right = 8
-	_match_ai_style.content_margin_top = 3
-	_match_ai_style.content_margin_bottom = 3
+	if is_mob:
+		_match_ai_style.bg_color = MobileUiTheme.BG_CARD
+		_match_ai_style.border_color = MobileUiTheme.BORDER_SUBTLE
+		_match_ai_style.set_border_width_all(1)
+		_match_ai_style.set_corner_radius_all(3)
+		_match_ai_style.corner_detail = 1
+		_match_ai_style.content_margin_left = 8
+		_match_ai_style.content_margin_right = 8
+		_match_ai_style.content_margin_top = 4
+		_match_ai_style.content_margin_bottom = 4
+	else:
+		_match_ai_style.bg_color = Color(0.045, 0.068, 0.095, 0.72)
+		_match_ai_style.border_color = Color(0.28, 0.42, 0.52, 0.36)
+		_match_ai_style.set_border_width_all(1)
+		_match_ai_style.set_corner_radius_all(8)
+		_match_ai_style.content_margin_left = 8
+		_match_ai_style.content_margin_right = 8
+		_match_ai_style.content_margin_top = 3
+		_match_ai_style.content_margin_bottom = 3
 	_match_ai_box.add_theme_stylebox_override("panel", _match_ai_style)
 	hbox.add_child(_match_ai_box)
 
@@ -1424,16 +1629,20 @@ func _build_match_hud_bar() -> void:
 	av.add_theme_constant_override("separation", 2)
 	av.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_match_ai_box.add_child(av)
-	_match_ai_title_lbl = _make_label("小妹 · 未分色", 13, Color(0.76, 0.84, 0.90))
+	_match_ai_title_lbl = _make_label("小妹 · 未分色", 13, MobileUiTheme.TEXT_MUTED if is_mob else Color(0.76, 0.84, 0.90))
+	if is_mob:
+		_match_ai_title_lbl.add_theme_font_override("font", MobileUiTheme.get_bold_font())
 	_match_ai_title_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
 	_match_ai_title_lbl.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
 	av.add_child(_match_ai_title_lbl)
 	_match_ai_balls = MatchBallsRow.new()
+	if is_mob:
+		_match_ai_balls.custom_minimum_size = Vector2(170, 26)
 	_match_ai_balls.ui_font = _ui_font
 	_match_ai_balls.align_right = true
 	av.add_child(_match_ai_balls)
 
-	_match_ghost_info_lbl = _make_label("", 12, Color(0.84, 0.92, 0.98))
+	_match_ghost_info_lbl = _make_label("", 12, MobileUiTheme.TEXT_SECONDARY if is_mob else Color(0.84, 0.92, 0.98))
 	_match_ghost_info_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
 	_match_ghost_info_lbl.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
 	_match_ghost_info_lbl.visible = false
@@ -1442,6 +1651,7 @@ func _build_match_hud_bar() -> void:
 
 func _build_best_shot_replay_banner() -> void:
 	# Placed directly on the CanvasLayer so it remains visible while regular HUD is hidden during replay.
+	var is_mob := MobileUiTheme.is_mobile_ui_active()
 	_best_shot_banner_panel = _make_glass_panel(Color(0.050, 0.082, 0.118, 0.94))
 	_best_shot_banner_panel.name = "BestShotReplayBanner"
 	_best_shot_banner_panel.anchor_left = 0.5
@@ -1454,34 +1664,54 @@ func _build_best_shot_replay_banner() -> void:
 	_best_shot_banner_panel.offset_top = 14
 	_best_shot_banner_panel.offset_bottom = 60
 	_best_shot_banner_panel.visible = false
-	var st := _best_shot_banner_panel.get_theme_stylebox("panel") as StyleBoxFlat
-	if st != null:
-		st.border_color = Color(1.0, 0.82, 0.30, 0.88)
-		st.set_border_width_all(2)
-		st.set_corner_radius_all(12)
-		st.content_margin_left = 14
-		st.content_margin_right = 12
-		st.content_margin_top = 6
-		st.content_margin_bottom = 6
+	if is_mob:
+		var mst := MobileUiTheme.make_panel_style(MobileUiTheme.BG_PANEL, MobileUiTheme.STREET_ORANGE, 2, 3, 4, Vector2(4, 4))
+		mst.content_margin_left = 14
+		mst.content_margin_right = 12
+		mst.content_margin_top = 6
+		mst.content_margin_bottom = 6
+		_best_shot_banner_panel.add_theme_stylebox_override("panel", mst)
+	else:
+		var st := _best_shot_banner_panel.get_theme_stylebox("panel") as StyleBoxFlat
+		if st != null:
+			st.border_color = Color(1.0, 0.82, 0.30, 0.88)
+			st.set_border_width_all(2)
+			st.set_corner_radius_all(12)
+			st.content_margin_left = 14
+			st.content_margin_right = 12
+			st.content_margin_top = 6
+			st.content_margin_bottom = 6
 	add_child(_best_shot_banner_panel)
 
 	var hbox := HBoxContainer.new()
 	hbox.alignment = BoxContainer.ALIGNMENT_CENTER
-	hbox.add_theme_constant_override("separation", 12)
+	hbox.add_theme_constant_override("separation", 10)
 	_best_shot_banner_panel.add_child(hbox)
 
-	_best_shot_banner_lbl = _make_label("★ 最佳神球独立回放", 14, Color(1.0, 0.88, 0.38))
+	if is_mob:
+		hbox.add_child(MobileUiTheme.make_icon_rect("flame", 18, MobileUiTheme.STREET_ORANGE))
+	_best_shot_banner_lbl = _make_label("最佳神球独立回放" if is_mob else "★ 最佳神球独立回放", 14, MobileUiTheme.NEON_LIME if is_mob else Color(1.0, 0.88, 0.38))
+	if is_mob:
+		_best_shot_banner_lbl.add_theme_font_override("font", MobileUiTheme.get_display_italic_font())
 	_best_shot_banner_lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_best_shot_banner_lbl.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
 	hbox.add_child(_best_shot_banner_lbl)
 
-	var stop_btn := _make_action_button("结束回放 (Esc)", "stop_best_shot_replay")
-	stop_btn.custom_minimum_size = Vector2(126, 32)
-	hbox.add_child(stop_btn)
+	if is_mob:
+		var stop_m := MobileUiTheme.make_icon_button("close", "结束回放", "danger", 13)
+		stop_m.focus_mode = Control.FOCUS_NONE
+		stop_m.custom_minimum_size = Vector2(114, 34)
+		stop_m.pressed.connect(func() -> void: action_requested.emit("stop_best_shot_replay"))
+		hbox.add_child(stop_m)
+	else:
+		var stop_btn := _make_action_button("结束回放 (Esc)", "stop_best_shot_replay")
+		stop_btn.custom_minimum_size = Vector2(126, 32)
+		hbox.add_child(stop_btn)
 
 
 func _build_top_right_fps_pill() -> void:
 	# Placed directly on the CanvasLayer so FPS remains visible across Main Menu & gameplay.
+	var is_mob := MobileUiTheme.is_mobile_ui_active()
 	_fps_panel = _make_glass_panel(Color(0.042, 0.070, 0.102, 0.82))
 	_fps_panel.name = "FpsPill"
 	_fps_panel.anchor_left = 1.0
@@ -1493,15 +1723,25 @@ func _build_top_right_fps_pill() -> void:
 	_fps_panel.offset_bottom = 48
 	_fps_panel.visible = _fps_visible
 	_fps_panel.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	if is_mob:
+		var fst := MobileUiTheme.make_panel_style(MobileUiTheme.BG_PANEL, MobileUiTheme.NEON_LIME, 1, 0, 3, Vector2(2, 2))
+		fst.content_margin_left = 8
+		fst.content_margin_right = 8
+		fst.content_margin_top = 4
+		fst.content_margin_bottom = 4
+		_fps_panel.add_theme_stylebox_override("panel", fst)
 	add_child(_fps_panel)
 
-	_fps_label = _make_label("FPS: 60", 14, Color(0.38, 0.96, 0.72))
+	_fps_label = _make_label("FPS: 60", 14, MobileUiTheme.NEON_LIME if is_mob else Color(0.38, 0.96, 0.72))
+	if is_mob:
+		_fps_label.add_theme_font_override("font", MobileUiTheme.get_mono_num_font())
 	_fps_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	_fps_label.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
 	_fps_panel.add_child(_fps_label)
 
 
 func _build_top_right_task_card() -> void:
+	var is_mob := MobileUiTheme.is_mobile_ui_active()
 	_task_panel = _make_glass_panel(Color(0.048, 0.078, 0.112, 0.88))
 	_task_panel.anchor_left = 1.0
 	_task_panel.anchor_right = 1.0
@@ -1510,29 +1750,38 @@ func _build_top_right_task_card() -> void:
 	_task_panel.offset_left = -356
 	_task_panel.offset_top = 58 if _fps_visible else 20
 	_task_panel.visible = false
+	if is_mob:
+		var tst := MobileUiTheme.make_panel_style(MobileUiTheme.BG_PANEL, MobileUiTheme.CYBER_CYAN, 2, 3, 4, Vector2(4, 4))
+		tst.content_margin_left = 12
+		tst.content_margin_right = 12
+		tst.content_margin_top = 8
+		tst.content_margin_bottom = 8
+		_task_panel.add_theme_stylebox_override("panel", tst)
 	_root.add_child(_task_panel)
 
 	var vbox := VBoxContainer.new()
 	vbox.add_theme_constant_override("separation", 4)
 	_task_panel.add_child(vbox)
 
-	_task_title_lbl = _make_label("", 15, Color(1.0, 0.88, 0.42))
+	_task_title_lbl = _make_label("", 15, MobileUiTheme.NEON_LIME if is_mob else Color(1.0, 0.88, 0.42))
+	if is_mob:
+		_task_title_lbl.add_theme_font_override("font", MobileUiTheme.get_display_italic_font())
 	_task_title_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	vbox.add_child(_task_title_lbl)
 
-	_task_step_lbl = _make_label("", 13, Color(0.32, 0.96, 0.72))
+	_task_step_lbl = _make_label("", 13, MobileUiTheme.CYBER_CYAN if is_mob else Color(0.32, 0.96, 0.72))
 	_task_step_lbl.visible = false
 	vbox.add_child(_task_step_lbl)
 
-	_task_obj_lbl = _make_label("", 13, Color(0.92, 0.96, 1.0))
+	_task_obj_lbl = _make_label("", 13, MobileUiTheme.TEXT_PRIMARY if is_mob else Color(0.92, 0.96, 1.0))
 	_task_obj_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	vbox.add_child(_task_obj_lbl)
 
-	_task_tip_lbl = _make_label("", 12, Color(0.76, 0.86, 0.94))
+	_task_tip_lbl = _make_label("", 12, MobileUiTheme.TEXT_SECONDARY if is_mob else Color(0.76, 0.86, 0.94))
 	_task_tip_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	vbox.add_child(_task_tip_lbl)
 
-	_task_guided_lbl = _make_label("★ 教练引导中：击球盘金圈 & 力度金标为参考", 12, Color(1.0, 0.82, 0.24))
+	_task_guided_lbl = _make_label("教练引导中：击球盘亮圈与力度标为参考" if is_mob else "★ 教练引导中：击球盘金圈 & 力度金标为参考", 12, MobileUiTheme.NEON_LIME if is_mob else Color(1.0, 0.82, 0.24))
 	_task_guided_lbl.visible = false
 	vbox.add_child(_task_guided_lbl)
 
@@ -1564,6 +1813,7 @@ func _build_top_left_telemetry() -> void:
 
 
 func _build_top_center_banner() -> void:
+	var is_mob := MobileUiTheme.is_mobile_ui_active()
 	_banner_panel = _make_glass_panel(Color(0.05, 0.08, 0.12, 0.90))
 	_banner_panel.anchor_left = 0.5
 	_banner_panel.anchor_right = 0.5
@@ -1573,9 +1823,19 @@ func _build_top_center_banner() -> void:
 	_banner_panel.offset_bottom = 68
 	_banner_panel.visible = false
 	_banner_panel.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	if is_mob:
+		var bst := MobileUiTheme.make_panel_style(MobileUiTheme.BG_PANEL, MobileUiTheme.CYBER_CYAN, 2, 3, 3, Vector2(4, 4))
+		bst.skew = Vector2(0.10, 0.0)
+		bst.content_margin_left = 18
+		bst.content_margin_right = 18
+		bst.content_margin_top = 6
+		bst.content_margin_bottom = 6
+		_banner_panel.add_theme_stylebox_override("panel", bst)
 	_root.add_child(_banner_panel)
 
-	_banner_label = _make_label("", 17, Color(0.32, 0.85, 0.98))
+	_banner_label = _make_label("", 16 if is_mob else 17, MobileUiTheme.CYBER_CYAN if is_mob else Color(0.32, 0.85, 0.98))
+	if is_mob:
+		_banner_label.add_theme_font_override("font", MobileUiTheme.get_display_italic_font())
 	_banner_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	_banner_label.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
 	_banner_panel.add_child(_banner_label)
@@ -1741,18 +2001,27 @@ func _build_aim_stub_hint() -> void:
 
 
 func _build_analysis_card() -> void:
+	var is_mob := MobileUiTheme.is_mobile_ui_active()
 	_analysis_panel = _make_glass_panel(Color(0.042, 0.070, 0.106, 0.94))
 	_analysis_panel.name = "ShotAnalysisCard"
 	_analysis_panel.visible = false
-	var st := _analysis_panel.get_theme_stylebox("panel") as StyleBoxFlat
-	if st != null:
-		st.border_color = Color(0.30, 0.84, 0.98, 0.78)
-		st.set_border_width_all(1)
-		st.set_corner_radius_all(12)
-		st.content_margin_left = 14
-		st.content_margin_right = 14
-		st.content_margin_top = 10
-		st.content_margin_bottom = 10
+	if is_mob:
+		var mst := MobileUiTheme.make_panel_style(MobileUiTheme.BG_PANEL, MobileUiTheme.CYBER_CYAN, 2, 3, 4, Vector2(5, 5))
+		mst.content_margin_left = 14
+		mst.content_margin_right = 14
+		mst.content_margin_top = 10
+		mst.content_margin_bottom = 10
+		_analysis_panel.add_theme_stylebox_override("panel", mst)
+	else:
+		var st := _analysis_panel.get_theme_stylebox("panel") as StyleBoxFlat
+		if st != null:
+			st.border_color = Color(0.30, 0.84, 0.98, 0.78)
+			st.set_border_width_all(1)
+			st.set_corner_radius_all(12)
+			st.content_margin_left = 14
+			st.content_margin_right = 14
+			st.content_margin_top = 10
+			st.content_margin_bottom = 10
 	_root.add_child(_analysis_panel)
 	_layout_analysis_panel()
 
@@ -1764,15 +2033,26 @@ func _build_analysis_card() -> void:
 	hdr.add_theme_constant_override("separation", 8)
 	vbox.add_child(hdr)
 
-	var title_lbl := _make_label("◆ 击球因果复盘", 15, Color(0.42, 0.94, 1.0))
+	if is_mob:
+		hdr.add_child(MobileUiTheme.make_icon_rect("info", 16, MobileUiTheme.CYBER_CYAN))
+	var title_lbl := _make_label("击球因果复盘" if is_mob else "◆ 击球因果复盘", 15, MobileUiTheme.CYBER_CYAN if is_mob else Color(0.42, 0.94, 1.0))
+	if is_mob:
+		title_lbl.add_theme_font_override("font", MobileUiTheme.get_display_italic_font())
 	title_lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	hdr.add_child(title_lbl)
 
-	var close_x := _make_action_button("×", "toggle_error_review")
-	close_x.custom_minimum_size = Vector2(28, 26)
-	hdr.add_child(close_x)
+	if is_mob:
+		var close_xm := MobileUiTheme.make_icon_button("close", "", "ghost", 13)
+		close_xm.focus_mode = Control.FOCUS_NONE
+		close_xm.custom_minimum_size = Vector2(30, 28)
+		close_xm.pressed.connect(func() -> void: action_requested.emit("toggle_error_review"))
+		hdr.add_child(close_xm)
+	else:
+		var close_x := _make_action_button("×", "toggle_error_review")
+		close_x.custom_minimum_size = Vector2(28, 26)
+		hdr.add_child(close_x)
 
-	_analysis_headline_lbl = _make_label("", 13, Color(1.0, 0.88, 0.44))
+	_analysis_headline_lbl = _make_label("", 13, MobileUiTheme.NEON_LIME if is_mob else Color(1.0, 0.88, 0.44))
 	_analysis_headline_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	_analysis_headline_lbl.visible = false
 	vbox.add_child(_analysis_headline_lbl)
@@ -1781,7 +2061,7 @@ func _build_analysis_card() -> void:
 	_analysis_lines_box.add_theme_constant_override("separation", 4)
 	vbox.add_child(_analysis_lines_box)
 
-	_analysis_tip_lbl = _make_label("", 12, Color(0.46, 0.96, 0.74))
+	_analysis_tip_lbl = _make_label("", 12, MobileUiTheme.SUCCESS_GREEN if is_mob else Color(0.46, 0.96, 0.74))
 	_analysis_tip_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	_analysis_tip_lbl.visible = false
 	vbox.add_child(_analysis_tip_lbl)
@@ -1794,11 +2074,22 @@ func _build_analysis_card() -> void:
 	btn_row.add_theme_constant_override("separation", 8)
 	vbox.add_child(btn_row)
 
-	var close_btn := _make_action_button("关闭复盘", "toggle_error_review")
-	btn_row.add_child(close_btn)
+	if is_mob:
+		var close_m := MobileUiTheme.make_icon_button("close", "关闭复盘", "dark", 13)
+		close_m.focus_mode = Control.FOCUS_NONE
+		close_m.pressed.connect(func() -> void: action_requested.emit("toggle_error_review"))
+		btn_row.add_child(close_m)
 
-	_analysis_retry_btn = _make_action_button("▶ 沙盒练此杆", "enter_retry_sandbox")
-	btn_row.add_child(_analysis_retry_btn)
+		_analysis_retry_btn = MobileUiTheme.make_icon_button("play", "沙盒练此杆", "lime", 13)
+		_analysis_retry_btn.focus_mode = Control.FOCUS_NONE
+		_analysis_retry_btn.pressed.connect(func() -> void: action_requested.emit("enter_retry_sandbox"))
+		btn_row.add_child(_analysis_retry_btn)
+	else:
+		var close_btn := _make_action_button("关闭复盘", "toggle_error_review")
+		btn_row.add_child(close_btn)
+
+		_analysis_retry_btn = _make_action_button("▶ 沙盒练此杆", "enter_retry_sandbox")
+		btn_row.add_child(_analysis_retry_btn)
 
 
 func _build_bottom_center_power() -> void:

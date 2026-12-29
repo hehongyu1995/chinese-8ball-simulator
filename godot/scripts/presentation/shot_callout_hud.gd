@@ -131,18 +131,32 @@ func get_hot_tier() -> int:
 	return compute_hot_tier(_streak_count)
 
 
+static func _is_scheme_b() -> bool:
+	return MobileUiTheme.is_mobile_ui_active()
+
+
 static func get_hot_tier_label(tier: int, streak: int) -> String:
+	var is_mob := _is_scheme_b()
 	match tier:
 		1:
-			return "◆ 手感升温 · %d连杆" % streak
+			return ("手感升温 · %d连杆" % streak) if is_mob else ("◆ 手感升温 · %d连杆" % streak)
 		2:
-			return "★ 手感火热 · 火球模式"
+			return "手感火热 · 火球模式" if is_mob else "★ 手感火热 · 火球模式"
 		3:
-			return "★ 蓝焰无双 · 无人能挡"
+			return "蓝焰无双 · 无人能挡" if is_mob else "★ 蓝焰无双 · 无人能挡"
 	return ""
 
 
 static func get_hot_tier_color(tier: int) -> Color:
+	if _is_scheme_b():
+		match tier:
+			1:
+				return MobileUiTheme.NEON_LIME
+			2:
+				return MobileUiTheme.STREET_ORANGE
+			3:
+				return MobileUiTheme.CYBER_CYAN
+		return MobileUiTheme.NEON_LIME
 	match tier:
 		1:
 			return Color(1.0, 0.78, 0.22)
@@ -151,6 +165,20 @@ static func get_hot_tier_color(tier: int) -> Color:
 		3:
 			return Color(0.32, 0.88, 1.0)
 	return Color(0.14, 0.90, 0.68)
+
+
+static func _map_scheme_b_accent(accent: Color, is_scratch: bool) -> Color:
+	if is_scratch:
+		return MobileUiTheme.HOT_MAGENTA
+	if accent.g > 0.78 and accent.r < 0.45 and accent.b < 0.80:
+		return MobileUiTheme.NEON_LIME
+	if accent.b > 0.82 and accent.r < 0.55:
+		return MobileUiTheme.CYBER_CYAN
+	if accent.r > 0.82 and accent.b > 0.55:
+		return MobileUiTheme.HOT_MAGENTA
+	if accent.r > 0.82:
+		return MobileUiTheme.STREET_ORANGE
+	return MobileUiTheme.NEON_LIME
 
 
 func get_total_callouts_shown() -> int:
@@ -271,23 +299,29 @@ func _draw_overlay(c: Control) -> void:
 	if sz.x < 100.0 or sz.y < 100.0:
 		return
 
+	var is_mob := _is_scheme_b()
+	var disp_font: Font = MobileUiTheme.get_display_italic_font() if is_mob else _ui_font
+	var bold_font: Font = MobileUiTheme.get_bold_font() if is_mob else _ui_font
+
 	var is_compact := (sz.y < 800.0)
 	var sc := 0.88 if is_compact else 1.02
 	var cx := sz.x * 0.5
 	var hot_tier := get_hot_tier()
 
 	# When the main Forza banner has faded out but player is on a Hot-Hand streak (>=2),
-	# show a sleek compact persistent combo status pill at top-center so the player feels their fire!
+	# show a sleek compact persistent combo status pill cleanly below the scoreboard.
 	if _active_callout.is_empty() or _active_alpha <= 0.01:
 		if hot_tier >= 1 and _chain_score > 0:
-			_draw_persistent_hot_pill(c, cx, clampf(sz.y * 0.068, 44.0, 90.0), sc, hot_tier)
+			var pill_y := clampf(sz.y * 0.132, 92.0, 114.0) if is_mob else clampf(sz.y * 0.068, 44.0, 90.0)
+			_draw_persistent_hot_pill(c, cx, pill_y, sc, hot_tier)
 		return
 
-	var base_y := clampf(sz.y * 0.072, 46.0, 96.0)
+	var base_y := clampf(sz.y * 0.132, 92.0, 116.0) if is_mob else clampf(sz.y * 0.072, 46.0, 96.0)
 	var a := _active_alpha
 
 	var is_scratch := bool(_active_callout.get("is_scratch", false))
-	var accent: Color = _active_callout.get("accent", Color(0.14, 0.90, 0.68))
+	var raw_accent: Color = _active_callout.get("accent", Color(0.14, 0.90, 0.68))
+	var accent: Color = _map_scheme_b_accent(raw_accent, is_scratch) if is_mob else raw_accent
 
 	# Spring pop-in scale & slide offset (0.0s -> 0.24s punchy overshoot!)
 	var t_pop := clampf(_active_age / 0.24, 0.0, 1.0)
@@ -309,7 +343,7 @@ func _draw_overlay(c: Control) -> void:
 		var score_fs := int(round((38.0 + _score_kick * 5.0) * sc))
 		var mult_str := "×%.1f" % _multiplier
 		var mult_fs := int(round(17.5 * sc))
-		var score_sz := _ui_font.get_string_size(score_str, HORIZONTAL_ALIGNMENT_LEFT, -1, score_fs)
+		var score_sz := disp_font.get_string_size(score_str, HORIZONTAL_ALIGNMENT_LEFT, -1, score_fs)
 		var ring_r := 25.5 * sc
 		var gap := 16.0 * sc
 
@@ -318,30 +352,35 @@ func _draw_overlay(c: Control) -> void:
 		var hot_w := 0.0
 		var hot_gap := 0.0
 		var hot_sz := Vector2.ZERO
+		var hot_ic_extra := (18.0 * sc) if is_mob else 0.0
 		if hot_tier >= 1 and not hot_txt.is_empty():
-			hot_sz = _ui_font.get_string_size(hot_txt, HORIZONTAL_ALIGNMENT_LEFT, -1, hot_fs)
-			hot_w = hot_sz.x + 26.0 * sc
+			hot_sz = bold_font.get_string_size(hot_txt, HORIZONTAL_ALIGNMENT_LEFT, -1, hot_fs)
+			hot_w = hot_sz.x + 26.0 * sc + hot_ic_extra
 			hot_gap = 14.0 * sc
 
 		var total_w := score_sz.x + gap + ring_r * 2.0 + hot_gap + hot_w
 		var score_x := cx - total_w * 0.5
 		var score_y := y_top + 24.0 * sc
 
-		# Subtle dark halo behind score so digits pop cleanly over bright lake-blue cloth.
-		c.draw_string(_ui_font, Vector2(score_x + 2.0, score_y + 2.5), score_str, HORIZONTAL_ALIGNMENT_LEFT, -1, score_fs, Color(0.0, 0.0, 0.0, 0.58 * a))
-		c.draw_string(_ui_font, Vector2(score_x, score_y), score_str, HORIZONTAL_ALIGNMENT_LEFT, -1, score_fs, Color(0.99, 1.0, 1.0, a))
+		# Hard comic black drop shadow behind score digits.
+		var sh_off := 3.0 if is_mob else 2.0
+		c.draw_string(disp_font, Vector2(score_x + sh_off, score_y + sh_off), score_str, HORIZONTAL_ALIGNMENT_LEFT, -1, score_fs, Color(0.0, 0.0, 0.0, (0.85 if is_mob else 0.58) * a))
+		var score_col := MobileUiTheme.NEON_LIME if is_mob else Color(0.99, 1.0, 1.0)
+		c.draw_string(disp_font, Vector2(score_x, score_y), score_str, HORIZONTAL_ALIGNMENT_LEFT, -1, score_fs, Color(score_col.r, score_col.g, score_col.b, a))
 
 		# Glowing circular multiplier progress ring (heats up with Hot-Hand tier!).
 		var ring_col := get_hot_tier_color(hot_tier) if hot_tier >= 1 else accent
 		var ring_center := Vector2(score_x + score_sz.x + gap + ring_r, score_y - 13.0 * sc)
-		c.draw_circle(ring_center, ring_r, Color(0.03, 0.05, 0.08, 0.66 * a))
-		c.draw_arc(ring_center, ring_r, 0.0, TAU, 36, Color(1.0, 1.0, 1.0, 0.18 * a), 3.2 * sc, true)
+		if is_mob:
+			c.draw_circle(ring_center + Vector2(3.0, 3.0), ring_r, Color(0.0, 0.0, 0.0, 0.72 * a))
+		c.draw_circle(ring_center, ring_r, Color(0.06, 0.07, 0.11, (0.92 if is_mob else 0.66) * a))
+		c.draw_arc(ring_center, ring_r, 0.0, TAU, 36, Color(1.0, 1.0, 1.0, 0.20 * a), 3.2 * sc, true)
 		var arc_end := -PI * 0.5 + TAU * clampf(_ring_progress, 0.12, 1.0)
-		c.draw_arc(ring_center, ring_r, -PI * 0.5, arc_end, 40, Color(ring_col.r, ring_col.g, ring_col.b, 0.98 * a), 4.0 * sc, true)
+		c.draw_arc(ring_center, ring_r, -PI * 0.5, arc_end, 40, Color(ring_col.r, ring_col.g, ring_col.b, 0.98 * a), 4.2 * sc, true)
 
-		var m_sz := _ui_font.get_string_size(mult_str, HORIZONTAL_ALIGNMENT_LEFT, -1, mult_fs)
+		var m_sz := disp_font.get_string_size(mult_str, HORIZONTAL_ALIGNMENT_LEFT, -1, mult_fs)
 		c.draw_string(
-			_ui_font,
+			disp_font,
 			Vector2(ring_center.x - m_sz.x * 0.5, ring_center.y + m_sz.y * 0.30),
 			mult_str,
 			HORIZONTAL_ALIGNMENT_LEFT,
@@ -358,15 +397,25 @@ func _draw_overlay(c: Control) -> void:
 			var hh := 26.0 * sc
 			var hy := ring_center.y - hh * 0.5
 			var h_skew := 8.0 * sc
-			var h_glow := _make_skew_quad(hx - 2.0, hy - 2.0, hot_w + 4.0, hh + 4.0, h_skew)
-			c.draw_colored_polygon(h_glow, Color(h_col.r, h_col.g, h_col.b, 0.32 * h_pulse * a))
+			if is_mob:
+				c.draw_colored_polygon(_make_skew_quad(hx + 3.0, hy + 3.0, hot_w, hh, h_skew), Color(0.0, 0.0, 0.0, 0.84 * a))
+			else:
+				var h_glow := _make_skew_quad(hx - 2.0, hy - 2.0, hot_w + 4.0, hh + 4.0, h_skew)
+				c.draw_colored_polygon(h_glow, Color(h_col.r, h_col.g, h_col.b, 0.32 * h_pulse * a))
 			var h_bg := _make_skew_quad(hx, hy, hot_w, hh, h_skew)
-			c.draw_colored_polygon(h_bg, Color(0.06, 0.08, 0.12, 0.90 * a))
+			c.draw_colored_polygon(h_bg, Color(0.067, 0.078, 0.110, 0.95 * a))
 			var h_bar := _make_skew_quad(hx, hy, 5.5 * sc, hh, h_skew)
 			c.draw_colored_polygon(h_bar, Color(h_col.r, h_col.g, h_col.b, 0.98 * a))
+			var text_off_x := 14.0 * sc
+			if is_mob:
+				var ic_tex := MobileUiTheme.get_icon("flame" if hot_tier >= 2 else "bolt")
+				if ic_tex != null:
+					var ic_sz := 14.0 * sc
+					c.draw_texture_rect(ic_tex, Rect2(hx + 12.0 * sc, hy + (hh - ic_sz) * 0.5, ic_sz, ic_sz), false, Color(h_col.r, h_col.g, h_col.b, a))
+				text_off_x = 30.0 * sc
 			c.draw_string(
-				_ui_font,
-				Vector2(hx + 14.0 * sc, hy + hh * 0.5 + hot_sz.y * 0.30),
+				bold_font,
+				Vector2(hx + text_off_x, hy + hh * 0.5 + hot_sz.y * 0.30),
 				hot_txt,
 				HORIZONTAL_ALIGNMENT_LEFT,
 				-1,
@@ -380,6 +429,9 @@ func _draw_overlay(c: Control) -> void:
 	var ball_id := int(_active_callout.get("ball_id", 0))
 	var ball_lbl := str(_active_callout.get("ball_label", ""))
 	var title_txt := str(_active_callout.get("title", ""))
+	if is_mob:
+		title_txt = MobileUiTheme.sanitize_mobile_text(title_txt)
+		ball_lbl = MobileUiTheme.sanitize_mobile_text(ball_lbl)
 	var main_txt := ("%s · %s" % [title_txt, ball_lbl]) if not is_scratch else title_txt
 	var pts := int(_active_callout.get("points", 0))
 	var pts_txt := ("+%d" % pts) if (pts > 0 and not is_scratch) else "连杆清零"
@@ -388,8 +440,8 @@ func _draw_overlay(c: Control) -> void:
 	var skew := 13.0 * sc
 	var title_fs := int(round(19.5 * sc * pop_scale))
 	var pts_fs := int(round(16.5 * sc * pop_scale))
-	var title_sz := _ui_font.get_string_size(main_txt, HORIZONTAL_ALIGNMENT_LEFT, -1, title_fs)
-	var pts_sz := _ui_font.get_string_size(pts_txt, HORIZONTAL_ALIGNMENT_LEFT, -1, pts_fs)
+	var title_sz := disp_font.get_string_size(main_txt, HORIZONTAL_ALIGNMENT_LEFT, -1, title_fs)
+	var pts_sz := disp_font.get_string_size(pts_txt, HORIZONTAL_ALIGNMENT_LEFT, -1, pts_fs)
 
 	var ball_r := 14.0 * sc * pop_scale
 	var left_pad := 18.0 * sc + ball_r * 2.0 + 10.0 * sc
@@ -399,13 +451,13 @@ func _draw_overlay(c: Control) -> void:
 	var rx := cx - full_w * 0.5
 	var ry := y_top + (42.0 if (not is_scratch and _chain_score > 0) else 10.0) * sc
 
-	# Outer soft glow shadow behind skewed ribbon.
-	var shadow_poly := _make_skew_quad(rx + 3.0, ry + 4.0, full_w, ribbon_h, skew)
-	c.draw_colored_polygon(shadow_poly, Color(0.0, 0.0, 0.0, 0.45 * a))
+	# Hard comic drop shadow behind skewed ribbon.
+	var shadow_poly := _make_skew_quad(rx + (5.0 if is_mob else 3.0), ry + (5.0 if is_mob else 4.0), full_w, ribbon_h, skew)
+	c.draw_colored_polygon(shadow_poly, Color(0.0, 0.0, 0.0, (0.86 if is_mob else 0.45) * a))
 
-	# Main vibrant Forza parallelogram ribbon.
+	# Main vibrant Forza / Scheme B parallelogram ribbon.
 	var main_poly := _make_skew_quad(rx, ry, main_w, ribbon_h, skew)
-	c.draw_colored_polygon(main_poly, Color(accent.r, accent.g, accent.b, 0.94 * a))
+	c.draw_colored_polygon(main_poly, Color(accent.r, accent.g, accent.b, (0.98 if is_mob else 0.94) * a))
 
 	# Subtle animated white shimmer sweep across the ribbon during first 0.55s!
 	if _active_age < 0.58:
@@ -414,34 +466,55 @@ func _draw_overlay(c: Control) -> void:
 		var sh_poly := _make_skew_quad(sh_x, ry, 36.0 * sc, ribbon_h, skew)
 		c.draw_colored_polygon(sh_poly, Color(1.0, 1.0, 1.0, 0.28 * (1.0 - sh_t) * a))
 
-	# Right dark-glass score wing ("+500").
+	# Right dark-carbon score wing ("+500").
 	var wing_poly := _make_skew_quad(rx + main_w, ry, wing_w, ribbon_h, skew)
-	c.draw_colored_polygon(wing_poly, Color(0.05, 0.08, 0.12, 0.90 * a))
+	c.draw_colored_polygon(wing_poly, Color(0.067, 0.078, 0.110, (0.96 if is_mob else 0.90) * a))
+
+	if is_mob:
+		# Crisp razor top-edge neon border highlight across whole ribbon.
+		c.draw_line(
+			Vector2(rx + skew, ry),
+			Vector2(rx + full_w + skew, ry),
+			Color(1.0, 1.0, 1.0, 0.72 * a),
+			1.6,
+			true
+		)
 
 	# Draw miniature authentic billiard ball inside left end of ribbon!
 	var ball_center := Vector2(rx + 18.0 * sc + ball_r, ry + ribbon_h * 0.5)
-	_draw_mini_ball(c, ball_center, ball_r, ball_id, a)
+	if is_mob and a > 0.92:
+		MobileUiTheme.make_billiard_ball_draw(c, ball_center, ball_r, ball_id, false)
+	else:
+		_draw_mini_ball(c, ball_center, ball_r, ball_id, a)
 
-	# Ribbon text (high-contrast crisp dark ink on bright emerald/gold/cyan, white on crimson/purple).
+	# Ribbon text (high-contrast crisp dark ink on bright lime/cyan, white on orange/magenta).
 	var lum := accent.r * 0.299 + accent.g * 0.587 + accent.b * 0.114
-	var txt_col := Color(0.04, 0.07, 0.09, a) if lum > 0.56 else Color(0.99, 1.0, 1.0, a)
+	var txt_col := Color(0.035, 0.04, 0.055, a) if lum > 0.56 else Color(0.99, 1.0, 1.0, a)
 	var text_y := ry + ribbon_h * 0.5 + title_sz.y * 0.30
-	c.draw_string(_ui_font, Vector2(rx + left_pad, text_y), main_txt, HORIZONTAL_ALIGNMENT_LEFT, -1, title_fs, txt_col)
+	c.draw_string(disp_font, Vector2(rx + left_pad, text_y), main_txt, HORIZONTAL_ALIGNMENT_LEFT, -1, title_fs, txt_col)
 
-	var pts_col := Color(0.99, 1.0, 1.0, a) if not is_scratch else Color(1.0, 0.62, 0.62, a)
+	var pts_col := (MobileUiTheme.NEON_LIME if not is_scratch else MobileUiTheme.DANGER_RED) if is_mob else (Color(0.99, 1.0, 1.0) if not is_scratch else Color(1.0, 0.62, 0.62))
+	pts_col.a = a
 	var pts_x := rx + main_w + (wing_w - pts_sz.x) * 0.5 - 2.0
-	c.draw_string(_ui_font, Vector2(pts_x, ry + ribbon_h * 0.5 + pts_sz.y * 0.30), pts_txt, HORIZONTAL_ALIGNMENT_LEFT, -1, pts_fs, pts_col)
+	c.draw_string(disp_font, Vector2(pts_x, ry + ribbon_h * 0.5 + pts_sz.y * 0.30), pts_txt, HORIZONTAL_ALIGNMENT_LEFT, -1, pts_fs, pts_col)
 
 	# Subtitle directly below ribbon (e.g., "零碰袋角 · 丝滑直入右上底袋").
 	var sub_txt := str(_active_callout.get("subtitle", ""))
+	if is_mob:
+		sub_txt = MobileUiTheme.sanitize_mobile_text(sub_txt)
 	if not sub_txt.is_empty():
 		var sub_fs := int(round(13.5 * sc))
-		var sub_sz := _ui_font.get_string_size(sub_txt, HORIZONTAL_ALIGNMENT_LEFT, -1, sub_fs)
+		var sub_sz := bold_font.get_string_size(sub_txt, HORIZONTAL_ALIGNMENT_LEFT, -1, sub_fs)
 		var sub_x := cx - sub_sz.x * 0.5
 		var sub_y := ry + ribbon_h + 18.0 * sc
 		var pill_rect := Rect2(sub_x - 12.0, sub_y - sub_sz.y + 1.0, sub_sz.x + 24.0, sub_sz.y + 5.0)
-		c.draw_rect(pill_rect, Color(0.03, 0.05, 0.08, 0.58 * a), true)
-		c.draw_string(_ui_font, Vector2(sub_x, sub_y), sub_txt, HORIZONTAL_ALIGNMENT_LEFT, -1, sub_fs, Color(0.94, 0.97, 1.0, 0.96 * a))
+		if is_mob:
+			c.draw_rect(Rect2(pill_rect.position + Vector2(3.0, 3.0), pill_rect.size), Color(0.0, 0.0, 0.0, 0.72 * a), true)
+			c.draw_rect(pill_rect, Color(0.067, 0.078, 0.110, 0.92 * a), true)
+			c.draw_rect(pill_rect, Color(accent.r, accent.g, accent.b, 0.62 * a), false, 1.2)
+		else:
+			c.draw_rect(pill_rect, Color(0.03, 0.05, 0.08, 0.58 * a), true)
+		c.draw_string(bold_font, Vector2(sub_x, sub_y), sub_txt, HORIZONTAL_ALIGNMENT_LEFT, -1, sub_fs, Color(0.96, 0.98, 1.0, 0.98 * a))
 
 	# ------------------------------------------------------------------
 	# 3. Multi-Pot Cascade Chips (compact stacked badges for rapid 2-3 ball pots!)
@@ -455,36 +528,58 @@ func _draw_overlay(c: Control) -> void:
 			continue
 		var co: Dictionary = chip["callout"]
 		var c_acc: Color = co.get("accent", accent)
+		if is_mob:
+			c_acc = _map_scheme_b_accent(c_acc, bool(co.get("is_scratch", false)))
 		var c_bid := int(co.get("ball_id", 0))
-		var c_line := "%s · %s  +%d" % [str(co.get("title", "")), str(co.get("ball_label", "")), int(co.get("points", 0))]
+		var c_t := str(co.get("title", ""))
+		var c_bl := str(co.get("ball_label", ""))
+		if is_mob:
+			c_t = MobileUiTheme.sanitize_mobile_text(c_t)
+			c_bl = MobileUiTheme.sanitize_mobile_text(c_bl)
+		var c_line := "%s · %s  +%d" % [c_t, c_bl, int(co.get("points", 0))]
 		var cfs := int(round(12.5 * sc))
-		var csz := _ui_font.get_string_size(c_line, HORIZONTAL_ALIGNMENT_LEFT, -1, cfs)
+		var csz := bold_font.get_string_size(c_line, HORIZONTAL_ALIGNMENT_LEFT, -1, cfs)
 		var ch_h := 22.0 * sc
 		var ch_w := csz.x + 40.0 * sc
 		var ch_x := cx - ch_w * 0.5
+		if is_mob:
+			c.draw_colored_polygon(_make_skew_quad(ch_x + 3.0, chip_y + 3.0, ch_w, ch_h, 7.0 * sc), Color(0.0, 0.0, 0.0, 0.72 * c_alpha))
 		var ch_poly := _make_skew_quad(ch_x, chip_y, ch_w, ch_h, 7.0 * sc)
-		c.draw_colored_polygon(ch_poly, Color(0.04, 0.07, 0.11, 0.78 * c_alpha))
+		c.draw_colored_polygon(ch_poly, Color(0.067, 0.078, 0.110, (0.92 if is_mob else 0.78) * c_alpha))
 		var bar_poly := _make_skew_quad(ch_x, chip_y, 5.0 * sc, ch_h, 7.0 * sc)
-		c.draw_colored_polygon(bar_poly, Color(c_acc.r, c_acc.g, c_acc.b, 0.95 * c_alpha))
+		c.draw_colored_polygon(bar_poly, Color(c_acc.r, c_acc.g, c_acc.b, 0.96 * c_alpha))
 		_draw_mini_ball(c, Vector2(ch_x + 17.0 * sc, chip_y + ch_h * 0.5), 8.0 * sc, c_bid, c_alpha)
-		c.draw_string(_ui_font, Vector2(ch_x + 29.0 * sc, chip_y + ch_h * 0.5 + csz.y * 0.30), c_line, HORIZONTAL_ALIGNMENT_LEFT, -1, cfs, Color(0.92, 0.96, 1.0, c_alpha))
+		c.draw_string(bold_font, Vector2(ch_x + 29.0 * sc, chip_y + ch_h * 0.5 + csz.y * 0.30), c_line, HORIZONTAL_ALIGNMENT_LEFT, -1, cfs, Color(0.95, 0.97, 1.0, c_alpha))
 		chip_y += ch_h + 4.0 * sc
 
 
 func _draw_persistent_hot_pill(c: Control, cx: float, y: float, sc: float, hot_tier: int) -> void:
+	var is_mob := _is_scheme_b()
+	var pill_font: Font = MobileUiTheme.get_bold_font() if is_mob else _ui_font
 	var h_col := get_hot_tier_color(hot_tier)
 	var pulse := 0.84 + 0.16 * sin(_hot_pulse_t * 6.0)
 	var txt := "%s  |  %s 分 · ×%.1f" % [get_hot_tier_label(hot_tier, _streak_count), _format_comma_int(_chain_score), _multiplier]
 	var fs := int(round(13.5 * sc))
-	var tsz := _ui_font.get_string_size(txt, HORIZONTAL_ALIGNMENT_LEFT, -1, fs)
+	var tsz := pill_font.get_string_size(txt, HORIZONTAL_ALIGNMENT_LEFT, -1, fs)
 	var ph := 26.0 * sc
-	var pw := tsz.x + 30.0 * sc
+	var ic_extra := (18.0 * sc) if is_mob else 0.0
+	var pw := tsz.x + 30.0 * sc + ic_extra
 	var px := cx - pw * 0.5
 	var skew := 8.0 * sc
-	c.draw_colored_polygon(_make_skew_quad(px - 2.0, y - 2.0, pw + 4.0, ph + 4.0, skew), Color(h_col.r, h_col.g, h_col.b, 0.24 * pulse))
-	c.draw_colored_polygon(_make_skew_quad(px, y, pw, ph, skew), Color(0.05, 0.07, 0.11, 0.84))
-	c.draw_colored_polygon(_make_skew_quad(px, y, 5.5 * sc, ph, skew), Color(h_col.r, h_col.g, h_col.b, 0.96))
-	c.draw_string(_ui_font, Vector2(px + 15.0 * sc, y + ph * 0.5 + tsz.y * 0.30), txt, HORIZONTAL_ALIGNMENT_LEFT, -1, fs, Color(0.97, 0.98, 1.0, 0.95))
+	if is_mob:
+		c.draw_colored_polygon(_make_skew_quad(px + 3.0, y + 3.0, pw, ph, skew), Color(0.0, 0.0, 0.0, 0.82))
+	else:
+		c.draw_colored_polygon(_make_skew_quad(px - 2.0, y - 2.0, pw + 4.0, ph + 4.0, skew), Color(h_col.r, h_col.g, h_col.b, 0.24 * pulse))
+	c.draw_colored_polygon(_make_skew_quad(px, y, pw, ph, skew), Color(0.067, 0.078, 0.110, 0.94 if is_mob else 0.84))
+	c.draw_colored_polygon(_make_skew_quad(px, y, 5.5 * sc, ph, skew), Color(h_col.r, h_col.g, h_col.b, 0.98))
+	var text_off := 15.0 * sc
+	if is_mob:
+		var ic_tex := MobileUiTheme.get_icon("flame" if hot_tier >= 2 else "bolt")
+		if ic_tex != null:
+			var ic_sz := 14.0 * sc
+			c.draw_texture_rect(ic_tex, Rect2(px + 13.0 * sc, y + (ph - ic_sz) * 0.5, ic_sz, ic_sz), false, h_col)
+		text_off = 31.0 * sc
+	c.draw_string(pill_font, Vector2(px + text_off, y + ph * 0.5 + tsz.y * 0.30), txt, HORIZONTAL_ALIGNMENT_LEFT, -1, fs, Color(0.97, 0.98, 1.0, 0.96))
 
 
 func _make_skew_quad(x: float, y: float, w: float, h: float, skew: float) -> PackedVector2Array:

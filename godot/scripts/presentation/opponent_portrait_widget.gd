@@ -509,8 +509,8 @@ func _build_ui() -> void:
 	lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_LEFT
 	lbl.vertical_alignment = VERTICAL_ALIGNMENT_TOP
-	lbl.add_theme_font_override("font", _ui_font)
-	lbl.add_theme_color_override("font_color", Color(0.95, 0.97, 1.0, 0.98))
+	lbl.add_theme_font_override("font", MobileUiTheme.get_bold_font() if _is_scheme_b() else _ui_font)
+	lbl.add_theme_color_override("font_color", MobileUiTheme.TEXT_PRIMARY if _is_scheme_b() else Color(0.95, 0.97, 1.0, 0.98))
 	lbl.add_theme_color_override("font_shadow_color", Color(0.0, 0.0, 0.0, 0.65))
 	lbl.add_theme_constant_override("shadow_offset_x", 1)
 	lbl.add_theme_constant_override("shadow_offset_y", 1)
@@ -784,7 +784,24 @@ func _get_transition_duration(expr: String) -> float:
 	return 0.26
 
 
+func _is_scheme_b() -> bool:
+	return MobileUiTheme.is_mobile_ui_active()
+
+
 func _get_emotion_rim_color(expr: String) -> Color:
+	if _is_scheme_b():
+		match expr:
+			"taunt":
+				return Color(MobileUiTheme.HOT_MAGENTA.r, MobileUiTheme.HOT_MAGENTA.g, MobileUiTheme.HOT_MAGENTA.b, 0.85)
+			"smug":
+				return Color(MobileUiTheme.NEON_LIME.r, MobileUiTheme.NEON_LIME.g, MobileUiTheme.NEON_LIME.b, 0.90)
+			"focus":
+				return Color(MobileUiTheme.CYBER_CYAN.r, MobileUiTheme.CYBER_CYAN.g, MobileUiTheme.CYBER_CYAN.b, 0.86)
+			"tilted":
+				return Color(0.38, 0.56, 0.90, 0.72)
+			"rage":
+				return Color(MobileUiTheme.DANGER_RED.r, MobileUiTheme.DANGER_RED.g, MobileUiTheme.DANGER_RED.b, 0.95)
+		return Color(MobileUiTheme.STREET_ORANGE.r, MobileUiTheme.STREET_ORANGE.g, MobileUiTheme.STREET_ORANGE.b, 0.84)
 	match expr:
 		"taunt":
 			return Color(1.0, 0.44, 0.62, 0.65)
@@ -957,7 +974,7 @@ func _push_shader_uniforms(trans_pulse: float) -> void:
 	_shader_mat.set_shader_parameter("sheen_pos", _sheen_pos)
 	_shader_mat.set_shader_parameter("mood_sat", _mood_sat_cur)
 	_shader_mat.set_shader_parameter("mood_tint", _mood_tint_cur)
-	_shader_mat.set_shader_parameter("corner_radius", 0.095 if _mobile_compact else 0.085)
+	_shader_mat.set_shader_parameter("corner_radius", 0.032 if _is_scheme_b() else (0.095 if _mobile_compact else 0.085))
 
 
 # ---------------------------------------------------------------------------
@@ -1183,12 +1200,13 @@ func _queue_all_redraws() -> void:
 # Custom 2D Vector Drawing Helpers (Pure CanvasItem _draw(), Zero Emoji)
 # ---------------------------------------------------------------------------
 
-func _draw_rounded_rect(ctrl: Control, rect: Rect2, radius: float, fill: Color, border_col: Color = Color(0, 0, 0, 0), border_w: float = 0.0) -> void:
+func _draw_rounded_rect(ctrl: Control, rect: Rect2, radius: float, fill: Color, border_col: Color = Color(0, 0, 0, 0), border_w: float = 0.0, chamfer: bool = false) -> void:
 	if _sb_rounded == null:
 		_sb_rounded = StyleBoxFlat.new()
 	_sb_rounded.bg_color = fill
 	var r := int(round(radius))
 	_sb_rounded.set_corner_radius_all(r)
+	_sb_rounded.corner_detail = 1 if chamfer else 8
 	if border_w > 0.0 and border_col.a > 0.001:
 		var bw := int(maxf(1.0, round(border_w)))
 		_sb_rounded.set_border_width_all(bw)
@@ -1202,6 +1220,43 @@ func _draw_frame_backdrop(ctrl: Control) -> void:
 	var pad := 12.0
 	var card_w := _portrait_size
 	var card_h := _portrait_size + _nameplate_h
+	if _is_scheme_b():
+		var frame_col := MobileUiTheme.STREET_ORANGE
+		if _ai_turn_active:
+			frame_col = MobileUiTheme.NEON_LIME
+		elif _current_expr == "rage":
+			frame_col = MobileUiTheme.DANGER_RED
+		elif _current_expr == "focus":
+			frame_col = MobileUiTheme.CYBER_CYAN
+		elif _current_expr == "smug":
+			frame_col = MobileUiTheme.NEON_LIME
+		elif _current_expr == "taunt":
+			frame_col = MobileUiTheme.HOT_MAGENTA
+
+		# Crisp hard-edge comic black drop shadow.
+		_draw_rounded_rect(ctrl, Rect2(pad + 4.0, pad + 4.0, card_w + 2.0, card_h + 2.0), 4.0, MobileUiTheme.SHADOW_HARD, Color(0, 0, 0, 0), 0.0, true)
+
+		# Subtle pulsing outer neon frame on AI turn or rage.
+		if _ai_turn_active:
+			var tp := 0.55 + 0.45 * sin(_time * 4.8)
+			_draw_rounded_rect(ctrl, Rect2(pad - 3.5, pad - 3.5, card_w + 7.0, card_h + 7.0), 5.0, Color(frame_col.r, frame_col.g, frame_col.b, 0.24 + 0.18 * tp), Color(0, 0, 0, 0), 0.0, true)
+		elif _current_expr == "rage":
+			var rp := 0.5 + 0.5 * sin(_time * 16.0)
+			_draw_rounded_rect(ctrl, Rect2(pad - 3.0, pad - 3.0, card_w + 6.0, card_h + 6.0), 5.0, Color(frame_col.r, frame_col.g, frame_col.b, 0.22 + 0.18 * rp), Color(0, 0, 0, 0), 0.0, true)
+
+		# Chamfered carbon body & 2px high-contrast techwear border + 3px neon top rail.
+		_draw_rounded_rect(ctrl, Rect2(pad - 2.0, pad - 2.0, card_w + 4.0, card_h + 4.0), 4.0, MobileUiTheme.BG_PANEL, frame_col, 2.0, true)
+		ctrl.draw_rect(Rect2(pad, pad - 2.0, card_w, 3.0), frame_col, true)
+
+		if not _has_real_portrait_tex:
+			var cx := pad + card_w * 0.5
+			var head_y := pad + _portrait_size * 0.38
+			var head_r := _portrait_size * 0.18
+			ctrl.draw_circle(Vector2(cx, head_y), head_r, Color(frame_col.r, frame_col.g, frame_col.b, 0.34))
+			var sh_rect := Rect2(cx - _portrait_size * 0.30, pad + _portrait_size * 0.62, _portrait_size * 0.60, _portrait_size * 0.32)
+			_draw_rounded_rect(ctrl, sh_rect, 8.0, Color(frame_col.r, frame_col.g, frame_col.b, 0.24), Color(0, 0, 0, 0), 0.0, true)
+		return
+
 	var cr := 11.0 if _mobile_compact else 13.0
 
 	# Soft layered drop shadow behind portrait card.
@@ -1239,6 +1294,57 @@ func _draw_nameplate(ctrl: Control) -> void:
 	if w <= 4.0 or h <= 4.0:
 		return
 
+	if _is_scheme_b():
+		if _sb_nameplate == null:
+			_sb_nameplate = StyleBoxFlat.new()
+		var bar_accent := MobileUiTheme.NEON_LIME if _ai_turn_active else MobileUiTheme.STREET_ORANGE
+		_sb_nameplate.bg_color = Color(0.039, 0.043, 0.059, 0.97)
+		_sb_nameplate.corner_radius_top_left = 0
+		_sb_nameplate.corner_radius_top_right = 0
+		_sb_nameplate.corner_radius_bottom_left = 3
+		_sb_nameplate.corner_radius_bottom_right = 3
+		_sb_nameplate.corner_detail = 1
+		_sb_nameplate.border_width_left = 0
+		_sb_nameplate.border_width_right = 0
+		_sb_nameplate.border_width_bottom = 0
+		_sb_nameplate.border_width_top = 2
+		_sb_nameplate.border_color = bar_accent
+		ctrl.draw_style_box(_sb_nameplate, Rect2(0.0, 0.0, w, h))
+
+		# Slanted street-tech neon indicator slash on left edge.
+		var slash_pts := PackedVector2Array([
+			Vector2(6.5, 5.0),
+			Vector2(11.0, 5.0),
+			Vector2(8.5, h - 4.0),
+			Vector2(4.0, h - 4.0),
+		])
+		ctrl.draw_colored_polygon(slash_pts, bar_accent)
+
+		# Bold italic opponent display name.
+		var name_str_m := _display_name if not _display_name.is_empty() else "对手"
+		var df := MobileUiTheme.get_display_italic_font()
+		if df != null:
+			var fsz := 12
+			var asc := df.get_ascent(fsz)
+			var desc := df.get_descent(fsz)
+			var text_y_m := h * 0.5 + (asc - desc) * 0.5 - 0.5
+			ctrl.draw_string(df, Vector2(15.0, text_y_m), name_str_m, HORIZONTAL_ALIGNMENT_LEFT, w - 44.0, fsz, MobileUiTheme.TEXT_PRIMARY)
+
+		# Live 5-bar fluorescent NEON_LIME equalizer bars with crisp dark slots.
+		var eq_w_m := 24.0
+		var eq_x_m := w - eq_w_m - 6.0
+		var bar_w_m := 2.8
+		var bar_gap_m := (eq_w_m - bar_w_m * 5.0) / 4.0
+		var max_bh_m := h - 7.0
+		var eq_c_m := MobileUiTheme.NEON_LIME if (_talk_amp > 0.04 or _ai_turn_active) else Color(MobileUiTheme.NEON_LIME.r, MobileUiTheme.NEON_LIME.g, MobileUiTheme.NEON_LIME.b, 0.34)
+		for i in range(5):
+			var bh := maxf(2.6, max_bh_m * _eq_bars[i])
+			var bx := eq_x_m + float(i) * (bar_w_m + bar_gap_m)
+			var by := h - 3.5 - bh
+			ctrl.draw_rect(Rect2(bx, 3.5, bar_w_m, max_bh_m), Color(0.14, 0.17, 0.24, 0.65), true)
+			ctrl.draw_rect(Rect2(bx, by, bar_w_m, bh), eq_c_m, true)
+		return
+
 	# Sleek bottom nameplate docked seamlessly under portrait.
 	if _sb_nameplate == null:
 		_sb_nameplate = StyleBoxFlat.new()
@@ -1247,6 +1353,7 @@ func _draw_nameplate(ctrl: Control) -> void:
 	_sb_nameplate.corner_radius_top_right = 0
 	_sb_nameplate.corner_radius_bottom_left = 10 if _mobile_compact else 12
 	_sb_nameplate.corner_radius_bottom_right = 10 if _mobile_compact else 12
+	_sb_nameplate.corner_detail = 8
 	_sb_nameplate.border_width_left = 0
 	_sb_nameplate.border_width_right = 0
 	_sb_nameplate.border_width_bottom = 0
@@ -1485,6 +1592,46 @@ func _draw_speech_bubble(ctrl: Control) -> void:
 
 	var tail_w := 9.0
 	var body_rect := Rect2(tail_w, 0.0, w - tail_w, h)
+	if _is_scheme_b():
+		var sb_accent := Color(_speech_accent_color.r, _speech_accent_color.g, _speech_accent_color.b, 0.96)
+		var bg_m := Color(MobileUiTheme.BG_PANEL.r, MobileUiTheme.BG_PANEL.g, MobileUiTheme.BG_PANEL.b, 0.96)
+		# Crisp hard-edge comic black shadow.
+		_draw_rounded_rect(ctrl, Rect2(body_rect.position.x + 4.0, body_rect.position.y + 4.0, body_rect.size.x, body_rect.size.y), 4.0, MobileUiTheme.SHADOW_HARD, Color(0, 0, 0, 0), 0.0, true)
+		# Chamfered carbon bubble body with 2px neon street border + 3px top accent bar.
+		_draw_rounded_rect(ctrl, body_rect, 4.0, bg_m, sb_accent, 2.0, true)
+		ctrl.draw_rect(Rect2(body_rect.position.x + 2.0, 1.0, body_rect.size.x - 4.0, 3.0), sb_accent, true)
+
+		# Sharp comic pointer triangle pointing left toward portrait.
+		var tail_y_m := clampf(h * 0.38, 18.0, 34.0)
+		var tri_m := PackedVector2Array([
+			Vector2(0.0, tail_y_m),
+			Vector2(tail_w + 2.0, tail_y_m - 6.5),
+			Vector2(tail_w + 2.0, tail_y_m + 6.5),
+		])
+		ctrl.draw_colored_polygon(tri_m, bg_m)
+		ctrl.draw_line(tri_m[0], tri_m[1], sb_accent, 2.0, true)
+		ctrl.draw_line(tri_m[0], tri_m[2], sb_accent, 2.0, true)
+
+		# Bold vertical neon street stripe on left edge.
+		ctrl.draw_rect(Rect2(tail_w + 4.0, 7.0, 3.5, h - 14.0), sb_accent, true)
+
+		# Bold speaker header tag at top of bubble.
+		var bf := MobileUiTheme.get_bold_font()
+		if bf != null:
+			var header_m := _display_name
+			if not _title.is_empty():
+				header_m = "%s · %s" % [_display_name, _title]
+			ctrl.draw_string(
+				bf,
+				Vector2(tail_w + 13.0, 17.0),
+				header_m,
+				HORIZONTAL_ALIGNMENT_LEFT,
+				w - tail_w - 24.0,
+				11,
+				sb_accent
+			)
+		return
+
 	var cr := 10.0
 
 	# Drop shadow.

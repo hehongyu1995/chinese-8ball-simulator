@@ -59,8 +59,7 @@ class VernierWheel extends Control:
 		custom_minimum_size = Vector2(64, 320)
 		mouse_filter = Control.MOUSE_FILTER_STOP
 		focus_mode = Control.FOCUS_NONE
-		_bg_style = StyleBoxFlat.new()
-		_bg_style.set_corner_radius_all(18)
+		_bg_style = MobileUiTheme.make_panel_style(MobileUiTheme.BG_PANEL, MobileUiTheme.BORDER_STRONG, 2, 3, 4, Vector2(4, 4))
 
 	func set_interact_enabled(enabled: bool) -> void:
 		_interact_enabled = enabled
@@ -146,19 +145,26 @@ class VernierWheel extends Control:
 		var rect := Rect2(Vector2.ZERO, size)
 		var is_active_drag := (active_touch_index != -1 or _mouse_dragging)
 
-		# Frosted dark-glass capsule background (cached StyleBoxFlat).
-		_bg_style.bg_color = Color(0.045, 0.072, 0.105, 0.86 if is_active_drag else 0.76)
-		_bg_style.border_color = Color(0.32, 0.90, 1.0, 0.92) if is_active_drag else Color(0.34, 0.62, 0.76, 0.52)
-		_bg_style.set_border_width_all(2 if is_active_drag else 1)
+		# Scheme B industrial chamfered carbon housing + hard comic shadow.
+		_bg_style.bg_color = MobileUiTheme.BG_ELEVATED if is_active_drag else Color(0.067, 0.078, 0.110, 0.94)
+		_bg_style.border_color = MobileUiTheme.CYBER_CYAN if is_active_drag else MobileUiTheme.BORDER_STRONG
+		_bg_style.set_border_width_all(2)
+		_bg_style.border_width_top = 3
 		draw_style_box(_bg_style, rect)
+		# Crisp cyan top accent bar.
+		draw_rect(Rect2(2.0, 1.0, size.x - 4.0, 3.0), MobileUiTheme.CYBER_CYAN, true)
 
-		# Subtle inner vertical track slot.
+		# Recessed knurled vertical groove slot.
 		var track_top := 34.0
-		var track_bot := size.y - 34.0
+		var track_bot := size.y - 32.0
 		var track_h := maxf(20.0, track_bot - track_top)
 		var track_mid_y := (track_top + track_bot) * 0.5
-		var slot_rect := Rect2(10.0, track_top, size.x - 20.0, track_h)
-		draw_rect(slot_rect, Color(0.020, 0.036, 0.056, 0.68), true)
+		var slot_rect := Rect2(8.0, track_top, size.x - 16.0, track_h)
+		draw_rect(slot_rect, MobileUiTheme.BG_VOID, true)
+		draw_rect(slot_rect, MobileUiTheme.BORDER_SUBTLE, false, 1.0)
+		# Subtle metallic inner edge highlights.
+		draw_line(Vector2(10.0, track_top + 2.0), Vector2(10.0, track_bot - 2.0), Color(0.30, 0.36, 0.48, 0.40), 1.0)
+		draw_line(Vector2(size.x - 10.0, track_top + 2.0), Vector2(size.x - 10.0, track_bot - 2.0), Color(0.30, 0.36, 0.48, 0.40), 1.0)
 
 		# Smoothly scrolling precision vernier tick notches with cylindrical top/bottom fade.
 		var spacing := 10.0
@@ -173,9 +179,10 @@ class VernierWheel extends Control:
 				var alpha := clampf(1.0 - norm_dist * norm_dist * 0.88, 0.08, 1.0)
 				var logical_tick := int(round((y - track_top - _scroll_offset) / spacing))
 				var is_major := (posmod(logical_tick, 5) == 0)
-				var half_w := (17.0 if is_major else 9.5)
-				var thick := (2.0 if is_major else 1.2)
-				var col := Color(0.66, 0.92, 1.0, alpha * (0.92 if is_active_drag else 0.78)) if is_major else Color(0.55, 0.76, 0.88, alpha * 0.62)
+				var half_w := (17.5 if is_major else 9.0)
+				var thick := (2.2 if is_major else 1.2)
+				var base_col := MobileUiTheme.CYBER_CYAN if (is_major and is_active_drag) else (MobileUiTheme.TEXT_PRIMARY if is_major else MobileUiTheme.TEXT_MUTED)
+				var col := Color(base_col.r, base_col.g, base_col.b, alpha * (0.95 if is_major else 0.72))
 				draw_line(
 					Vector2(size.x * 0.5 - half_w, y),
 					Vector2(size.x * 0.5 + half_w, y),
@@ -185,32 +192,39 @@ class VernierWheel extends Control:
 				)
 			idx += 1
 
-		# Center glowing cyan reference needle + left/right chevrons.
-		var needle_col := Color(0.28, 0.94, 1.0, 1.0) if is_active_drag else Color(0.26, 0.86, 0.98, 0.92)
+		# Center fluorescent NEON_LIME precision pointer + crisp inward chevrons.
+		var needle_col := MobileUiTheme.NEON_LIME
+		draw_line(Vector2(7.0, track_mid_y), Vector2(size.x - 7.0, track_mid_y), Color(0.0, 0.0, 0.0, 0.78), 4.2, true)
 		draw_line(Vector2(8.0, track_mid_y), Vector2(size.x - 8.0, track_mid_y), needle_col, 2.4, true)
 		var tri_l := PackedVector2Array([
-			Vector2(5.0, track_mid_y - 4.5),
-			Vector2(11.5, track_mid_y),
-			Vector2(5.0, track_mid_y + 4.5),
+			Vector2(4.0, track_mid_y - 5.0),
+			Vector2(12.0, track_mid_y),
+			Vector2(4.0, track_mid_y + 5.0),
 		])
 		var tri_r := PackedVector2Array([
-			Vector2(size.x - 5.0, track_mid_y - 4.5),
-			Vector2(size.x - 11.5, track_mid_y),
-			Vector2(size.x - 5.0, track_mid_y + 4.5),
+			Vector2(size.x - 4.0, track_mid_y - 5.0),
+			Vector2(size.x - 12.0, track_mid_y),
+			Vector2(size.x - 4.0, track_mid_y + 5.0),
 		])
 		draw_colored_polygon(tri_l, needle_col)
 		draw_colored_polygon(tri_r, needle_col)
 
-		# Top & bottom labels.
-		if ui_font != null:
-			_draw_centered_text("精瞄", Vector2(size.x * 0.5, 18.0), 12, Color(0.76, 0.94, 1.0, 0.95))
-			_draw_centered_text("微调", Vector2(size.x * 0.5, size.y - 17.0), 11, Color(0.62, 0.80, 0.90, 0.82))
+		# Top AIM tech tag & bottom Chinese caption.
+		var disp_font := MobileUiTheme.get_display_italic_font()
+		var bold_font := MobileUiTheme.get_bold_font()
+		_draw_centered_text_with_font(disp_font, "AIM", Vector2(size.x * 0.5, 19.0), 13, MobileUiTheme.CYBER_CYAN)
+		_draw_centered_text_with_font(bold_font, "精瞄", Vector2(size.x * 0.5, size.y - 16.0), 11, MobileUiTheme.TEXT_SECONDARY)
+
+	func _draw_centered_text_with_font(f: Font, text: String, pt: Vector2, fsize: int, col: Color) -> void:
+		if f == null:
+			return
+		var sz := f.get_string_size(text, HORIZONTAL_ALIGNMENT_LEFT, -1, fsize)
+		var ascent := f.get_ascent(fsize)
+		var descent := f.get_descent(fsize)
+		draw_string(f, Vector2(pt.x - sz.x * 0.5, pt.y + (ascent - descent) * 0.5), text, HORIZONTAL_ALIGNMENT_LEFT, -1, fsize, col)
 
 	func _draw_centered_text(text: String, pt: Vector2, fsize: int, col: Color) -> void:
-		var sz := ui_font.get_string_size(text, HORIZONTAL_ALIGNMENT_LEFT, -1, fsize)
-		var ascent := ui_font.get_ascent(fsize)
-		var descent := ui_font.get_descent(fsize)
-		draw_string(ui_font, Vector2(pt.x - sz.x * 0.5, pt.y + (ascent - descent) * 0.5), text, HORIZONTAL_ALIGNMENT_LEFT, -1, fsize, col)
+		_draw_centered_text_with_font(ui_font, text, pt, fsize, col)
 
 
 # ---------------------------------------------------------------------------
@@ -257,13 +271,13 @@ class PullPowerGauge extends Control:
 		custom_minimum_size = Vector2(86, 360)
 		mouse_filter = Control.MOUSE_FILTER_STOP
 		focus_mode = Control.FOCUS_NONE
-		_bg_style = StyleBoxFlat.new()
-		_bg_style.set_corner_radius_all(18)
+		_bg_style = MobileUiTheme.make_panel_style(MobileUiTheme.BG_PANEL, MobileUiTheme.BORDER_STRONG, 2, 3, 4, Vector2(4, 4))
 		_groove_style = StyleBoxFlat.new()
-		_groove_style.bg_color = Color(0.020, 0.034, 0.052, 0.88)
-		_groove_style.border_color = Color(0.22, 0.36, 0.46, 0.45)
+		_groove_style.bg_color = MobileUiTheme.BG_VOID
+		_groove_style.border_color = MobileUiTheme.BORDER_STRONG
 		_groove_style.set_border_width_all(1)
-		_groove_style.set_corner_radius_all(10)
+		_groove_style.set_corner_radius_all(3)
+		_groove_style.corner_detail = 1
 
 	func is_dragging() -> bool:
 		return active_touch_index != -1 or _mouse_dragging
@@ -500,145 +514,215 @@ class PullPowerGauge extends Control:
 			drag_released.emit(final_power)
 
 	func _power_color(ratio: float) -> Color:
-		var c_low := Color(0.18, 0.86, 0.46)
-		var c_mid := Color(0.98, 0.74, 0.16)
-		var c_high := Color(0.96, 0.24, 0.24)
-		if ratio <= 0.5:
-			return c_low.lerp(c_mid, clampf(ratio * 2.0, 0.0, 1.0))
-		return c_mid.lerp(c_high, clampf((ratio - 0.5) * 2.0, 0.0, 1.0))
+		var c_green := MobileUiTheme.SUCCESS_GREEN
+		var c_lime := MobileUiTheme.NEON_LIME
+		var c_amber := Color(1.0, 0.76, 0.14)
+		var c_orange := MobileUiTheme.STREET_ORANGE
+		var c_red := MobileUiTheme.DANGER_RED
+		var r := clampf(ratio, 0.0, 1.0)
+		if r <= 0.30:
+			return c_green.lerp(c_lime, r / 0.30)
+		if r <= 0.62:
+			return c_lime.lerp(c_amber, (r - 0.30) / 0.32)
+		if r <= 0.85:
+			return c_amber.lerp(c_orange, (r - 0.62) / 0.23)
+		return c_orange.lerp(c_red, (r - 0.85) / 0.15)
 
 	func _draw() -> void:
 		var rect := Rect2(Vector2.ZERO, size)
 		var dragging := is_dragging()
 
-		# Outer frosted dark-glass container (cached StyleBoxFlat).
-		_bg_style.bg_color = Color(0.045, 0.070, 0.102, 0.88 if dragging else 0.78)
+		# Scheme B chamfered carbon housing with hard black shadow + neon state frame.
+		_bg_style.bg_color = Color(0.075, 0.088, 0.125, 0.96) if dragging else Color(0.067, 0.078, 0.110, 0.94)
+		var top_accent_col := MobileUiTheme.NEON_LIME
 		if dragging and _in_cancel_zone:
-			_bg_style.border_color = Color(0.98, 0.28, 0.30, 0.95)
+			_bg_style.border_color = MobileUiTheme.DANGER_RED
+			top_accent_col = MobileUiTheme.DANGER_RED
 		elif dragging:
-			_bg_style.border_color = _power_color(_pull_ratio)
+			var p_col := _power_color(_pull_ratio)
+			_bg_style.border_color = p_col
+			top_accent_col = p_col
 		else:
-			_bg_style.border_color = Color(0.32, 0.58, 0.72, 0.52)
-		_bg_style.set_border_width_all(2 if dragging else 1)
+			_bg_style.border_color = MobileUiTheme.BORDER_STRONG
+		_bg_style.set_border_width_all(2)
+		_bg_style.border_width_top = 3
 		draw_style_box(_bg_style, rect)
+		draw_rect(Rect2(2.0, 1.0, size.x - 4.0, 3.0), top_accent_col, true)
 
-		# Track bounds.
-		var track_top := 46.0
-		var track_bot := size.y - 34.0
+		# Track layout: dedicated left neon energy strip + right-of-center realistic 3D cue slot.
+		var track_top := 50.0
+		var track_bot := size.y - 32.0
 		var track_h := maxf(40.0, track_bot - track_top)
-		var track_w := 34.0
-		var track_x := (size.x - track_w) * 0.5
+		var meter_x := 11.0
+		var meter_w := 10.0
+		var track_x := 27.0
+		var track_w := size.x - track_x - 11.0
+		var cx := track_x + track_w * 0.5
 
-		# Recessed groove background (cached StyleBoxFlat).
+		# Left neon charge tube housing.
+		draw_rect(Rect2(meter_x, track_top, meter_w, track_h), MobileUiTheme.BG_VOID, true)
+		draw_rect(Rect2(meter_x, track_top, meter_w, track_h), MobileUiTheme.BORDER_STRONG, false, 1.0)
+
+		# Main cue pull groove.
 		draw_style_box(_groove_style, Rect2(track_x, track_top, track_w, track_h))
 
-		# Gradient power fill (rendered as smooth vertical bands from top to current pull depth).
+		# Multi-stop fluorescent energy charge bar inside left tube + faint glow inside groove.
 		var active_ratio := _pull_ratio if dragging else 0.0
 		if active_ratio > 0.005:
-			var fill_h := active_ratio * (track_h - 6.0)
-			var segs := 20
+			var fill_h := active_ratio * (track_h - 4.0)
+			var segs := 22
 			var seg_h := fill_h / float(segs)
 			for i in range(segs):
 				var r0 := (float(i) / float(segs)) * active_ratio
-				var col := Color(0.92, 0.22, 0.26, 0.72) if _in_cancel_zone else _power_color(r0)
-				col.a = 0.88
+				var col := Color(0.98, 0.22, 0.34, 0.94) if _in_cancel_zone else _power_color(r0)
 				draw_rect(
-					Rect2(track_x + 3.0, track_top + 3.0 + float(i) * seg_h, track_w - 6.0, seg_h + 0.8),
+					Rect2(meter_x + 1.5, track_top + 2.0 + float(i) * seg_h, meter_w - 3.0, seg_h + 0.8),
 					col,
 					true
 				)
+				# Subtle ambient neon wash on the inner wall of the cue groove.
+				draw_rect(
+					Rect2(track_x + 2.0, track_top + 2.0 + float(i) * seg_h, track_w - 4.0, seg_h + 0.8),
+					Color(col.r, col.g, col.b, 0.16),
+					true
+				)
+			# Crisp dark energy segment cuts across the charge bar.
+			var cut_step := (track_h - 4.0) / 10.0
+			for ci in range(1, 10):
+				var cut_y := track_top + 2.0 + float(ci) * cut_step
+				if cut_y < track_top + 2.0 + fill_h:
+					draw_line(Vector2(meter_x + 1.0, cut_y), Vector2(meter_x + meter_w - 1.0, cut_y), Color(0.04, 0.05, 0.08, 0.72), 1.4)
+		else:
+			# Idle subtle charge gauge reference notches inside tube.
+			for qi in [0.25, 0.50, 0.75]:
+				var qy := track_top + 2.0 + float(qi) * (track_h - 4.0)
+				draw_line(Vector2(meter_x + 2.0, qy), Vector2(meter_x + meter_w - 2.0, qy), MobileUiTheme.BORDER_STRONG, 1.2)
 
-		# Subtle quarter scale tick marks along right/left edges of track.
+		# Quarter power scale marks along right rim of cue groove.
 		for q in [0.25, 0.50, 0.75]:
 			var ty := track_top + 3.0 + float(q) * (track_h - 6.0)
-			draw_line(Vector2(track_x - 6.0, ty), Vector2(track_x - 1.5, ty), Color(0.60, 0.76, 0.86, 0.48), 1.3)
-			draw_line(Vector2(track_x + track_w + 1.5, ty), Vector2(track_x + track_w + 6.0, ty), Color(0.60, 0.76, 0.86, 0.48), 1.3)
+			draw_line(Vector2(track_x + track_w + 1.5, ty), Vector2(track_x + track_w + 6.5, ty), MobileUiTheme.TEXT_MUTED, 1.5)
 
-		# Golden coach reference target marker when guided mode is active.
+		# Golden coach target reference marker when guided mode is active.
 		if _coach_guide_enabled:
 			var c_ratio := power_to_ratio(_coach_speed_mps)
 			var cy := track_top + 3.0 + c_ratio * (track_h - 6.0)
-			var gold := Color(1.0, 0.84, 0.20, 0.98)
-			draw_line(Vector2(track_x - 8.0, cy), Vector2(track_x + track_w + 8.0, cy), gold, 2.6, true)
+			var gold := MobileUiTheme.NEON_LIME
+			draw_line(Vector2(meter_x - 3.0, cy), Vector2(track_x + track_w + 6.0, cy), gold, 2.4, true)
 			var marker := PackedVector2Array([
-				Vector2(track_x - 13.0, cy - 4.5),
-				Vector2(track_x - 6.0, cy),
-				Vector2(track_x - 13.0, cy + 4.5),
+				Vector2(meter_x - 7.0, cy - 4.5),
+				Vector2(meter_x - 1.0, cy),
+				Vector2(meter_x - 7.0, cy + 4.5),
 			])
 			draw_colored_polygon(marker, gold)
 
-		# Stylized maple cue stick sliding smoothly down inside the groove as player pulls back!
-		var cue_top_y := track_top + 6.0 + active_ratio * (track_h - 46.0)
+		# Realistic 3D layered cue stick sliding smoothly down inside groove as player pulls back.
+		var cue_top_y := track_top + 6.0 + active_ratio * (track_h - 48.0)
 		var cue_bot_y := track_bot - 4.0
-		var cx := size.x * 0.5
 		if cue_bot_y > cue_top_y + 18.0:
-			# Blue chalked leather tip.
-			draw_circle(Vector2(cx, cue_top_y + 3.5), 4.6, Color(0.18, 0.54, 0.88, 0.98))
-			# Ivory ferrule.
-			draw_rect(Rect2(cx - 4.4, cue_top_y + 5.5, 8.8, 7.0), Color(0.95, 0.94, 0.89, 0.98), true)
-			# Maple tapered shaft + darker butt handle.
-			var shaft_y0 := cue_top_y + 12.5
+			# 1. Soft dark groove shadow shifted right.
+			draw_rect(Rect2(cx - 3.0, cue_top_y + 6.0, 12.0, cue_bot_y - cue_top_y - 6.0), Color(0.0, 0.0, 0.0, 0.48), true)
+			# 2. Chalked blue leather tip with crisp top chalk specular.
+			draw_circle(Vector2(cx, cue_top_y + 3.8), 4.9, Color(0.10, 0.44, 0.84, 1.0))
+			draw_circle(Vector2(cx - 1.4, cue_top_y + 2.4), 1.8, Color(0.46, 0.84, 1.0, 0.90))
+			# 3. White ivory ferrule with 3D cylindrical right shading.
+			draw_rect(Rect2(cx - 4.8, cue_top_y + 5.8, 9.6, 8.0), Color(0.96, 0.95, 0.91, 1.0), true)
+			draw_rect(Rect2(cx + 1.2, cue_top_y + 5.8, 3.6, 8.0), Color(0.72, 0.72, 0.70, 0.72), true)
+			draw_line(Vector2(cx - 4.8, cue_top_y + 13.8), Vector2(cx + 4.8, cue_top_y + 13.8), Color(0.18, 0.14, 0.10, 0.85), 1.1)
+			# 4. Tapered turned maple shaft (base + left specular highlight + right shadow edge).
+			var shaft_y0 := cue_top_y + 13.8
 			var shaft_len := cue_bot_y - shaft_y0
 			var wrap_y := shaft_y0 + shaft_len * 0.56
 			var shaft_pts := PackedVector2Array([
-				Vector2(cx - 4.4, shaft_y0),
-				Vector2(cx + 4.4, shaft_y0),
-				Vector2(cx + 6.4, wrap_y),
-				Vector2(cx - 6.4, wrap_y),
+				Vector2(cx - 4.8, shaft_y0),
+				Vector2(cx + 4.8, shaft_y0),
+				Vector2(cx + 6.8, wrap_y),
+				Vector2(cx - 6.8, wrap_y),
 			])
-			draw_colored_polygon(shaft_pts, Color(0.88, 0.74, 0.52, 0.96))
+			draw_colored_polygon(shaft_pts, Color(0.90, 0.74, 0.48, 1.0))
+			var shaft_hi := PackedVector2Array([
+				Vector2(cx - 3.2, shaft_y0),
+				Vector2(cx - 0.5, shaft_y0),
+				Vector2(cx - 0.8, wrap_y),
+				Vector2(cx - 4.4, wrap_y),
+			])
+			draw_colored_polygon(shaft_hi, Color(1.0, 0.94, 0.78, 0.62))
+			var shaft_sh := PackedVector2Array([
+				Vector2(cx + 1.8, shaft_y0),
+				Vector2(cx + 4.8, shaft_y0),
+				Vector2(cx + 6.8, wrap_y),
+				Vector2(cx + 2.6, wrap_y),
+			])
+			draw_colored_polygon(shaft_sh, Color(0.50, 0.34, 0.18, 0.58))
+			# 5. Matte carbon-black techwear butt handle with neon energy inlay.
 			var butt_pts := PackedVector2Array([
-				Vector2(cx - 6.4, wrap_y),
-				Vector2(cx + 6.4, wrap_y),
-				Vector2(cx + 7.6, cue_bot_y),
-				Vector2(cx - 7.6, cue_bot_y),
+				Vector2(cx - 6.8, wrap_y),
+				Vector2(cx + 6.8, wrap_y),
+				Vector2(cx + 8.4, cue_bot_y),
+				Vector2(cx - 8.4, cue_bot_y),
 			])
-			draw_colored_polygon(butt_pts, Color(0.18, 0.14, 0.12, 0.96))
-			# Brass joint ring.
-			draw_line(Vector2(cx - 6.4, wrap_y), Vector2(cx + 6.4, wrap_y), Color(0.96, 0.80, 0.34, 0.95), 2.2)
+			draw_colored_polygon(butt_pts, Color(0.10, 0.12, 0.16, 1.0))
+			var butt_hi := PackedVector2Array([
+				Vector2(cx - 4.8, wrap_y),
+				Vector2(cx - 2.4, wrap_y),
+				Vector2(cx - 3.0, cue_bot_y),
+				Vector2(cx - 6.0, cue_bot_y),
+			])
+			draw_colored_polygon(butt_hi, Color(0.28, 0.34, 0.44, 0.52))
+			var inlay_col := top_accent_col if dragging else MobileUiTheme.NEON_LIME
+			draw_line(Vector2(cx, wrap_y + 6.0), Vector2(cx, cue_bot_y - 5.0), Color(inlay_col.r, inlay_col.g, inlay_col.b, 0.82), 2.0, true)
+			# 6. Double metallic joint collar.
+			draw_line(Vector2(cx - 6.9, wrap_y), Vector2(cx + 6.9, wrap_y), Color(0.92, 0.95, 0.98, 0.96), 2.6)
+			draw_line(Vector2(cx - 6.9, wrap_y + 3.0), Vector2(cx + 6.9, wrap_y + 3.0), Color(0.98, 0.78, 0.28, 0.92), 1.4)
 
 		# Subtle in-groove lateral pull-alignment cue (realistic mode only, while dragging).
 		if _realistic_stroke_enabled and dragging and not _in_cancel_zone:
 			var ind_y := track_top + track_h * 0.5
-			var rail_half := track_w * 0.42
-			draw_rect(Rect2(track_x + 2.0, ind_y - 5.5, track_w - 4.0, 11.0), Color(0.02, 0.04, 0.06, 0.70), true)
-			draw_line(Vector2(cx - rail_half, ind_y), Vector2(cx + rail_half, ind_y), Color(0.68, 0.84, 0.92, 0.36), 1.0, true)
-			draw_line(Vector2(cx, ind_y - 5.0), Vector2(cx, ind_y + 5.0), Color(0.86, 0.95, 1.0, 0.78), 1.3, true)
-			var bias_col := Color(0.24, 0.92, 0.68, 0.94)
+			var rail_half := track_w * 0.40
+			draw_rect(Rect2(track_x + 2.0, ind_y - 6.0, track_w - 4.0, 12.0), Color(0.02, 0.03, 0.05, 0.80), true)
+			draw_line(Vector2(cx - rail_half, ind_y), Vector2(cx + rail_half, ind_y), Color(0.68, 0.84, 0.92, 0.42), 1.0, true)
+			draw_line(Vector2(cx, ind_y - 5.0), Vector2(cx, ind_y + 5.0), MobileUiTheme.TEXT_PRIMARY, 1.4, true)
+			var bias_col := MobileUiTheme.NEON_LIME
 			if _stroke_live_quality == "slight_drift":
-				bias_col = Color(0.98, 0.78, 0.24, 0.95)
+				bias_col = MobileUiTheme.STREET_ORANGE
 			elif _stroke_live_quality == "off_axis":
-				bias_col = Color(0.98, 0.36, 0.32, 0.96)
+				bias_col = MobileUiTheme.DANGER_RED
 			var bx := cx + clampf(_stroke_live_bias, -1.0, 1.0) * rail_half
 			var d_pts := PackedVector2Array([
-				Vector2(bx, ind_y - 4.5),
-				Vector2(bx + 4.5, ind_y),
-				Vector2(bx, ind_y + 4.5),
-				Vector2(bx - 4.5, ind_y),
+				Vector2(bx, ind_y - 4.8),
+				Vector2(bx + 4.8, ind_y),
+				Vector2(bx, ind_y + 4.8),
+				Vector2(bx - 4.8, ind_y),
 			])
 			draw_colored_polygon(d_pts, bias_col)
-			draw_polyline(PackedVector2Array([d_pts[0], d_pts[1], d_pts[2], d_pts[3], d_pts[0]]), Color(1.0, 1.0, 1.0, 0.82), 1.0, true)
+			draw_polyline(PackedVector2Array([d_pts[0], d_pts[1], d_pts[2], d_pts[3], d_pts[0]]), Color.WHITE, 1.0, true)
 
-		# Top numeric readout & bottom instruction caption.
-		if ui_font != null:
-			if dragging and _in_cancel_zone:
-				_draw_centered_text("取消", Vector2(size.x * 0.5, 22.0), 16, Color(1.0, 0.42, 0.42))
-				_draw_centered_text("松手取消", Vector2(size.x * 0.5, size.y - 17.0), 12, Color(1.0, 0.48, 0.48))
-			elif dragging:
-				var pcol := _power_color(_pull_ratio).lightened(0.18)
-				_draw_centered_text("%.1f" % _power_mps, Vector2(size.x * 0.5, 19.0), 18, pcol)
-				_draw_centered_text("m/s", Vector2(size.x * 0.5, 35.0), 10, Color(0.76, 0.88, 0.95, 0.88))
-				_draw_centered_text("松手出杆", Vector2(size.x * 0.5, size.y - 17.0), 12, Color(0.38, 0.96, 0.68))
-			else:
-				_draw_centered_text("%.1f" % _display_power_mps, Vector2(size.x * 0.5, 19.0), 16, Color(0.90, 0.95, 1.0, 0.92))
-				_draw_centered_text("m/s", Vector2(size.x * 0.5, 34.0), 10, Color(0.64, 0.78, 0.88, 0.80))
-				_draw_centered_text("下拉出杆", Vector2(size.x * 0.5, size.y - 17.0), 12, Color(0.74, 0.86, 0.94, 0.88))
+		# Top bold display-italic fluorescent speed readout & bottom caption.
+		var disp_f := MobileUiTheme.get_display_italic_font()
+		var bold_f := MobileUiTheme.get_bold_font()
+		if dragging and _in_cancel_zone:
+			_draw_centered_text_with_font(disp_f, "取消", Vector2(size.x * 0.5, 25.0), 18, MobileUiTheme.DANGER_RED)
+			_draw_centered_text_with_font(bold_f, "松手取消", Vector2(size.x * 0.5, size.y - 16.0), 12, MobileUiTheme.DANGER_RED)
+		elif dragging:
+			var pcol := _power_color(_pull_ratio)
+			_draw_centered_text_with_font(disp_f, "%.1f" % _power_mps, Vector2(size.x * 0.5, 22.0), 22, pcol)
+			_draw_centered_text_with_font(bold_f, "M/S", Vector2(size.x * 0.5, 39.0), 9, MobileUiTheme.TEXT_SECONDARY)
+			_draw_centered_text_with_font(bold_f, "松手出杆", Vector2(size.x * 0.5, size.y - 16.0), 12, MobileUiTheme.NEON_LIME)
+		else:
+			_draw_centered_text_with_font(disp_f, "%.1f" % _display_power_mps, Vector2(size.x * 0.5, 22.0), 20, MobileUiTheme.NEON_LIME)
+			_draw_centered_text_with_font(bold_f, "M/S", Vector2(size.x * 0.5, 39.0), 9, MobileUiTheme.TEXT_MUTED)
+			_draw_centered_text_with_font(bold_f, "下拉蓄力", Vector2(size.x * 0.5, size.y - 16.0), 12, MobileUiTheme.TEXT_SECONDARY)
+
+	func _draw_centered_text_with_font(f: Font, text: String, pt: Vector2, fsize: int, col: Color) -> void:
+		if f == null:
+			return
+		var sz := f.get_string_size(text, HORIZONTAL_ALIGNMENT_LEFT, -1, fsize)
+		var ascent := f.get_ascent(fsize)
+		var descent := f.get_descent(fsize)
+		draw_string(f, Vector2(pt.x - sz.x * 0.5, pt.y + (ascent - descent) * 0.5), text, HORIZONTAL_ALIGNMENT_LEFT, -1, fsize, col)
 
 	func _draw_centered_text(text: String, pt: Vector2, fsize: int, col: Color) -> void:
-		var sz := ui_font.get_string_size(text, HORIZONTAL_ALIGNMENT_LEFT, -1, fsize)
-		var ascent := ui_font.get_ascent(fsize)
-		var descent := ui_font.get_descent(fsize)
-		draw_string(ui_font, Vector2(pt.x - sz.x * 0.5, pt.y + (ascent - descent) * 0.5), text, HORIZONTAL_ALIGNMENT_LEFT, -1, fsize, col)
+		_draw_centered_text_with_font(ui_font, text, pt, fsize, col)
 
 
 # ---------------------------------------------------------------------------
@@ -664,8 +748,7 @@ class MiniSpinButton extends Control:
 		custom_minimum_size = Vector2(86, 86)
 		mouse_filter = Control.MOUSE_FILTER_STOP
 		focus_mode = Control.FOCUS_NONE
-		_bg_style = StyleBoxFlat.new()
-		_bg_style.set_corner_radius_all(16)
+		_bg_style = MobileUiTheme.make_panel_style(MobileUiTheme.BG_PANEL, MobileUiTheme.CYBER_CYAN, 2, 3, 4, Vector2(4, 4))
 
 	func cancel_touch() -> void:
 		if active_touch_index != -1 or _pressed_mouse:
@@ -737,53 +820,70 @@ class MiniSpinButton extends Control:
 		var rect := Rect2(Vector2.ZERO, size)
 		var is_pressed := (active_touch_index != -1 or _pressed_mouse)
 
-		_bg_style.bg_color = Color(0.055, 0.090, 0.130, 0.92 if (popover_open or is_pressed) else 0.80)
+		# Scheme B chamfered carbon frame + cyan/orange tech accent.
+		_bg_style.bg_color = MobileUiTheme.BG_ELEVATED if (popover_open or is_pressed) else Color(0.067, 0.078, 0.110, 0.94)
+		var top_col := MobileUiTheme.CYBER_CYAN
 		if popover_open:
-			_bg_style.border_color = Color(0.32, 0.92, 1.0, 0.95)
+			_bg_style.border_color = MobileUiTheme.CYBER_CYAN
 		elif auto_lifted:
-			_bg_style.border_color = Color(1.0, 0.78, 0.28, 0.90)
+			_bg_style.border_color = MobileUiTheme.STREET_ORANGE
+			top_col = MobileUiTheme.STREET_ORANGE
 		else:
-			_bg_style.border_color = Color(0.34, 0.60, 0.74, 0.56)
-		_bg_style.set_border_width_all(2 if (popover_open or auto_lifted) else 1)
+			_bg_style.border_color = Color(MobileUiTheme.CYBER_CYAN.r, MobileUiTheme.CYBER_CYAN.g, MobileUiTheme.CYBER_CYAN.b, 0.72)
+		_bg_style.set_border_width_all(2)
+		_bg_style.border_width_top = 3
 		draw_style_box(_bg_style, rect)
+		draw_rect(Rect2(2.0, 1.0, size.x - 4.0, 3.0), top_col, true)
 
-		# Ivory cue-ball icon disc.
+		# 3D shaded ivory cue ball with spherical shadow + resin specular highlight.
 		var center := Vector2(size.x * 0.5, 34.0)
-		var rad := 25.0
-		draw_circle(center, rad + 2.5, Color(0.08, 0.12, 0.16, 0.96))
+		var rad := 24.5
+		draw_circle(center + Vector2(2.0, 3.0), rad + 1.2, Color(0.0, 0.0, 0.0, 0.58))
+		draw_circle(center, rad + 1.8, Color(0.04, 0.05, 0.08, 0.96))
 		draw_circle(center, rad, Color(0.955, 0.945, 0.895, 1.0))
-		draw_arc(center, rad, 0.0, TAU, 48, Color(0.62, 0.66, 0.66, 0.92), 1.4, true)
-		draw_line(center + Vector2(-rad, 0.0), center + Vector2(rad, 0.0), Color(0.24, 0.30, 0.36, 0.30), 1.0)
-		draw_line(center + Vector2(0.0, -rad), center + Vector2(0.0, rad), Color(0.24, 0.30, 0.36, 0.30), 1.0)
-		draw_arc(center, rad * 0.80, 0.0, TAU, 40, Color(0.88, 0.22, 0.22, 0.56), 1.2, true)
-		draw_arc(center, rad * 0.40, 0.0, TAU, 32, Color(0.08, 0.62, 0.78, 0.68), 1.2, true)
+		# 3D lower-right spherical shading crescent.
+		draw_arc(center + Vector2(1.5, 1.5), rad * 0.78, 0.14 * PI, 0.92 * PI, 24, Color(0.18, 0.22, 0.28, 0.26), rad * 0.30, true)
+		# Subtle upper-left ivory bounce highlight.
+		draw_circle(center + Vector2(-rad * 0.34, -rad * 0.36), rad * 0.28, Color(1.0, 1.0, 1.0, 0.64))
+		draw_circle(center + Vector2(-rad * 0.42, -rad * 0.44), rad * 0.11, Color(1.0, 1.0, 1.0, 0.92))
+		draw_arc(center, rad, 0.0, TAU, 48, Color(0.54, 0.60, 0.68, 0.85), 1.4, true)
 
-		# Golden coach guide ring on mini cue ball.
+		# Precision crosshair & 40%/80% spin rings.
+		draw_line(center + Vector2(-rad * 0.92, 0.0), center + Vector2(rad * 0.92, 0.0), Color(0.20, 0.26, 0.34, 0.34), 1.0)
+		draw_line(center + Vector2(0.0, -rad * 0.92), center + Vector2(0.0, rad * 0.92), Color(0.20, 0.26, 0.34, 0.34), 1.0)
+		draw_arc(center, rad * 0.80, 0.0, TAU, 40, Color(0.96, 0.24, 0.30, 0.60), 1.2, true)
+		draw_arc(center, rad * 0.40, 0.0, TAU, 32, Color(0.08, 0.72, 0.88, 0.78), 1.3, true)
+
+		# Fluorescent lime coach guide ring on mini cue ball.
 		if coach_guide_enabled:
 			var gpos := center + Vector2(coach_tip_x, -coach_tip_y) * rad
-			draw_arc(gpos, 6.2, 0.0, TAU, 24, Color(1.0, 0.82, 0.16, 0.96), 2.0, true)
+			draw_arc(gpos, 6.2, 0.0, TAU, 24, MobileUiTheme.NEON_LIME, 2.2, true)
 
-		# Live red spin contact dot.
+		# Crisp crimson contact dot with white halo + micro shadow.
 		var tpos := center + Vector2(tip_x, -tip_y) * rad
-		draw_circle(tpos, 4.6, Color(0.88, 0.12, 0.14, 0.98))
-		draw_arc(tpos, 4.6, 0.0, TAU, 20, Color(1.0, 1.0, 1.0, 0.96), 1.2, true)
+		draw_circle(tpos + Vector2(0.8, 1.2), 5.0, Color(0.0, 0.0, 0.0, 0.42))
+		draw_circle(tpos, 4.8, Color(0.95, 0.14, 0.20, 1.0))
+		draw_arc(tpos, 4.8, 0.0, TAU, 20, Color(1.0, 1.0, 1.0, 0.96), 1.3, true)
 
-		# Compact elevation badge at bottom.
-		if ui_font != null:
-			var elev_txt := ("抬杆 %.0f°" % elevation_deg) if auto_lifted else ("杆角 %.0f°" % elevation_deg)
-			var elev_col := Color(1.0, 0.80, 0.30) if auto_lifted else Color(0.84, 0.92, 0.98)
-			var sz := ui_font.get_string_size(elev_txt, HORIZONTAL_ALIGNMENT_LEFT, -1, 12)
-			var ascent := ui_font.get_ascent(12)
-			var descent := ui_font.get_descent(12)
-			draw_string(
-				ui_font,
-				Vector2(size.x * 0.5 - sz.x * 0.5, size.y - 12.0 + (ascent - descent) * 0.5),
-				elev_txt,
-				HORIZONTAL_ALIGNMENT_LEFT,
-				-1,
-				12,
-				elev_col
-			)
+		# Compact bottom elevation angle pill.
+		var pill_rect := Rect2(8.0, size.y - 21.0, size.x - 16.0, 16.0)
+		draw_rect(pill_rect, MobileUiTheme.BG_VOID, true)
+		draw_rect(pill_rect, MobileUiTheme.STREET_ORANGE if auto_lifted else MobileUiTheme.BORDER_STRONG, false, 1.0)
+		var elev_f := MobileUiTheme.get_mono_num_font()
+		var elev_txt := ("抬 %.0f°" % elevation_deg) if auto_lifted else ("杆角 %.0f°" % elevation_deg)
+		var elev_col := MobileUiTheme.STREET_ORANGE if auto_lifted else MobileUiTheme.CYBER_CYAN
+		var sz := elev_f.get_string_size(elev_txt, HORIZONTAL_ALIGNMENT_LEFT, -1, 11)
+		var ascent := elev_f.get_ascent(11)
+		var descent := elev_f.get_descent(11)
+		draw_string(
+			elev_f,
+			Vector2(size.x * 0.5 - sz.x * 0.5, size.y - 13.0 + (ascent - descent) * 0.5),
+			elev_txt,
+			HORIZONTAL_ALIGNMENT_LEFT,
+			-1,
+			11,
+			elev_col
+		)
 
 
 # ---------------------------------------------------------------------------
@@ -803,8 +903,7 @@ class PeekCrouchButton extends Control:
 		custom_minimum_size = Vector2(64, 62)
 		mouse_filter = Control.MOUSE_FILTER_STOP
 		focus_mode = Control.FOCUS_NONE
-		_bg_style = StyleBoxFlat.new()
-		_bg_style.set_corner_radius_all(16)
+		_bg_style = MobileUiTheme.make_panel_style(MobileUiTheme.BG_PANEL, MobileUiTheme.CYBER_CYAN, 2, 0, 4, Vector2(3, 3))
 
 	func is_held() -> bool:
 		return _held
@@ -861,22 +960,32 @@ class PeekCrouchButton extends Control:
 	func _draw() -> void:
 		var rect := Rect2(Vector2.ZERO, size)
 		if _held:
-			_bg_style.bg_color = Color(0.08, 0.24, 0.30, 0.94)
-			_bg_style.border_color = Color(0.32, 0.94, 1.0, 0.96)
+			_bg_style.bg_color = MobileUiTheme.CYBER_CYAN
+			_bg_style.border_color = Color.WHITE
 			_bg_style.set_border_width_all(2)
+			_bg_style.border_width_bottom = 2
 		else:
-			_bg_style.bg_color = Color(0.045, 0.072, 0.105, 0.80)
-			_bg_style.border_color = Color(0.34, 0.62, 0.76, 0.56)
-			_bg_style.set_border_width_all(1)
+			_bg_style.bg_color = Color(0.067, 0.078, 0.110, 0.94)
+			_bg_style.border_color = Color(MobileUiTheme.CYBER_CYAN.r, MobileUiTheme.CYBER_CYAN.g, MobileUiTheme.CYBER_CYAN.b, 0.78)
+			_bg_style.set_border_width_all(2)
+			_bg_style.border_width_bottom = 3
 		draw_style_box(_bg_style, rect)
 
-		if ui_font != null:
-			var icon_txt := "◉" if _held else "◎"
-			var icon_col := Color(0.38, 0.98, 0.88) if _held else Color(0.66, 0.88, 0.98)
-			var lbl_txt := "贴杆" if _held else "趴台"
-			var lbl_col := Color(0.98, 0.99, 1.0) if _held else Color(0.84, 0.92, 0.98)
-			_draw_centered_text(icon_txt, Vector2(size.x * 0.5, 22.0), 17, icon_col)
-			_draw_centered_text(lbl_txt, Vector2(size.x * 0.5, 45.0), 12, lbl_col)
+		# Vector ic_eye_crouch icon (zero symbol prefixes).
+		var eye_tex := MobileUiTheme.get_icon("eye_crouch")
+		var ic_col := MobileUiTheme.TEXT_DARK if _held else MobileUiTheme.CYBER_CYAN
+		if eye_tex != null:
+			var ic_sz := 24.0
+			draw_texture_rect(eye_tex, Rect2((size.x - ic_sz) * 0.5, 9.0, ic_sz, ic_sz), false, ic_col)
+
+		var lbl_txt := "贴杆" if _held else "趴台"
+		var lbl_col := MobileUiTheme.TEXT_DARK if _held else MobileUiTheme.TEXT_PRIMARY
+		var bf := MobileUiTheme.get_bold_font()
+		if bf != null:
+			var sz := bf.get_string_size(lbl_txt, HORIZONTAL_ALIGNMENT_LEFT, -1, 12)
+			var ascent := bf.get_ascent(12)
+			var descent := bf.get_descent(12)
+			draw_string(bf, Vector2(size.x * 0.5 - sz.x * 0.5, 47.0 + (ascent - descent) * 0.5), lbl_txt, HORIZONTAL_ALIGNMENT_LEFT, -1, 12, lbl_col)
 
 	func _draw_centered_text(text: String, pt: Vector2, fsize: int, col: Color) -> void:
 		var sz := ui_font.get_string_size(text, HORIZONTAL_ALIGNMENT_LEFT, -1, fsize)
@@ -1096,18 +1205,15 @@ func set_bih_valid(valid: bool) -> void:
 	if _bih_hint_lbl != null:
 		if valid:
 			_bih_hint_lbl.text = "拖动台面摆放白球"
-			_bih_hint_lbl.add_theme_color_override("font_color", Color(0.94, 0.98, 1.0))
+			_bih_hint_lbl.add_theme_color_override("font_color", MobileUiTheme.TEXT_PRIMARY)
 		else:
 			_bih_hint_lbl.text = "此处不可摆球（重叠/靠袋）"
-			_bih_hint_lbl.add_theme_color_override("font_color", Color(1.0, 0.46, 0.44))
+			_bih_hint_lbl.add_theme_color_override("font_color", MobileUiTheme.DANGER_RED)
 	if _bih_ok_btn != null:
-		_bih_ok_btn.text = "✓ 确认摆球"
-		if valid:
-			_style_pill_button(_bih_ok_btn, Color(0.14, 0.62, 0.42, 0.98), true)
-			_bih_ok_btn.add_theme_color_override("font_color", Color(0.98, 1.0, 0.98))
-		else:
-			_style_pill_button(_bih_ok_btn, Color(0.20, 0.23, 0.27, 0.88), false)
-			_bih_ok_btn.add_theme_color_override("font_color", Color(0.62, 0.66, 0.72))
+		_bih_ok_btn.text = "确认摆球"
+		_bih_ok_btn.icon = MobileUiTheme.get_icon("check")
+		MobileUiTheme.style_cta_button(_bih_ok_btn, "lime" if valid else "dark", 15)
+		_bih_ok_btn.disabled = not valid
 	if _bih_bar != null:
 		if _bih_bar_style_valid != null and _bih_bar_style_invalid != null:
 			_bih_bar.add_theme_stylebox_override("panel", _bih_bar_style_valid if valid else _bih_bar_style_invalid)
@@ -1140,7 +1246,7 @@ func apply_capabilities(caps: Dictionary) -> void:
 		_btn_bih.visible = allow_bih
 	if _btn_undo != null:
 		_btn_undo.visible = allow_undo
-		_btn_undo.text = "← 重打" if allow_stages else "← 撤销"
+		_btn_undo.text = "重打" if allow_stages else "撤销"
 	if _btn_replay != null:
 		_btn_replay.visible = allow_replay
 	if _btn_assist != null:
@@ -1182,9 +1288,10 @@ func set_phase_state(
 
 	if _btn_camera != null:
 		var _unused_cam := camera_mode_name
-		var next_cam := "◎ 俯视" if is_aim_camera else "◎ 瞄准"
+		var next_cam := "俯视" if is_aim_camera else "实战"
 		if _btn_camera.text != next_cam:
 			_btn_camera.text = next_cam
+			_btn_camera.icon = MobileUiTheme.get_icon("cam_top" if is_aim_camera else "cam_pro")
 
 	if _btn_assist != null:
 		var short_assist := "辅助"
@@ -1196,9 +1303,8 @@ func set_phase_state(
 			short_assist = "盲打"
 		elif assist_name.contains("透视") or assist_name.contains("详解"):
 			short_assist = "透视"
-		var next_assist := "◆ " + short_assist
-		if _btn_assist.text != next_assist:
-			_btn_assist.text = next_assist
+		if _btn_assist.text != short_assist:
+			_btn_assist.text = short_assist
 
 	if _btn_preset != null:
 		var short_preset := "换阵"
@@ -1208,15 +1314,14 @@ func set_phase_state(
 			short_preset = "切球"
 		elif free_preset_label.contains("双球"):
 			short_preset = "双球"
-		var next_preset := "◉ " + short_preset
-		if _btn_preset.text != next_preset:
-			_btn_preset.text = next_preset
+		if _btn_preset.text != short_preset:
+			_btn_preset.text = short_preset
 
 	if _btn_bih != null:
 		var bih_state := 1 if is_ball_in_hand else 0
 		if bih_state != _last_bih_styled_state:
 			_last_bih_styled_state = bih_state
-			_style_pill_button(_btn_bih, Color(0.14, 0.56, 0.42, 0.94) if is_ball_in_hand else Color(0.055, 0.088, 0.125, 0.84), is_ball_in_hand)
+			_style_hud_icon_button(_btn_bih, "lime" if is_ball_in_hand else "dark")
 
 	_apply_visibility_state()
 
@@ -1371,12 +1476,8 @@ func set_post_shot_actions_visible(show_review: bool, show_retry: bool, review_a
 	_post_review_active = review_active
 	if _btn_post_review != null:
 		_btn_post_review.visible = show_review
-		_btn_post_review.text = "◆ 关闭复盘" if review_active else "◆ 误差复盘"
-		_style_pill_button(
-			_btn_post_review,
-			Color(0.10, 0.42, 0.56, 0.96) if review_active else Color(0.055, 0.095, 0.140, 0.88),
-			review_active
-		)
+		_btn_post_review.text = "关闭复盘" if review_active else "误差复盘"
+		_style_hud_icon_button(_btn_post_review, "cyan" if review_active else "dark")
 	if _btn_post_retry != null:
 		_btn_post_retry.visible = show_retry
 	_apply_visibility_state()
@@ -1389,23 +1490,19 @@ func set_sandbox_hud_state(active: bool, consecutive_hits: int = 0, mastered: bo
 	_sandbox_lab_on = physics_lab_on
 	if _sandbox_status_lbl != null:
 		if mastered:
-			_sandbox_status_lbl.text = "★ 已掌握 (%d/3)！点右侧返回" % _sandbox_hits
-			_sandbox_status_lbl.add_theme_color_override("font_color", Color(1.0, 0.86, 0.34))
+			_sandbox_status_lbl.text = "已掌握 (%d/3)！点右侧返回" % _sandbox_hits
+			_sandbox_status_lbl.add_theme_color_override("font_color", MobileUiTheme.NEON_LIME)
 		else:
-			_sandbox_status_lbl.text = "◆ 单杆沙盒 · 连进 %d/3" % _sandbox_hits
-			_sandbox_status_lbl.add_theme_color_override("font_color", Color(0.98, 0.88, 0.58))
+			_sandbox_status_lbl.text = "单杆沙盒 · 连进 %d/3" % _sandbox_hits
+			_sandbox_status_lbl.add_theme_color_override("font_color", MobileUiTheme.STREET_ORANGE)
 	if _btn_sandbox_lab != null:
 		_btn_sandbox_lab.text = "物理透视:开" if physics_lab_on else "物理透视:关"
-		_style_pill_button(
-			_btn_sandbox_lab,
-			Color(0.10, 0.42, 0.56, 0.96) if physics_lab_on else Color(0.070, 0.105, 0.150, 0.90),
-			physics_lab_on
-		)
+		_style_hud_icon_button(_btn_sandbox_lab, "cyan" if physics_lab_on else "dark")
 	_apply_visibility_state()
 
 
 func set_aim_stub_hint(text: String) -> void:
-	_aim_stub_hint_text = text.strip_edges()
+	_aim_stub_hint_text = MobileUiTheme.sanitize_mobile_text(text)
 	if _aim_stub_hint_lbl != null:
 		_aim_stub_hint_lbl.text = _aim_stub_hint_text
 	_apply_visibility_state()
@@ -1785,8 +1882,8 @@ func _update_safe_area_layout() -> void:
 	_safe_margin.add_theme_constant_override("margin_bottom", int(round(margin_b)))
 
 	if _popover_card != null:
-		var pop_w := minf(340.0, vp_size.x - 160.0)
-		var pop_h := minf(386.0, vp_size.y - 60.0)
+		var pop_w := minf(344.0, vp_size.x - 160.0)
+		var pop_h := minf(414.0, vp_size.y - 48.0)
 		_popover_card.offset_right = -int(round(margin_r + 106.0))
 		_popover_card.offset_left = _popover_card.offset_right - int(round(pop_w))
 		_popover_card.offset_top = -int(round(pop_h * 0.5))
@@ -1824,7 +1921,7 @@ func _build_ui() -> void:
 
 
 func _build_top_action_strips() -> void:
-	# Left floating pill cluster.
+	# Left floating Scheme B chamfered vector icon toolbar.
 	var left_bar := HBoxContainer.new()
 	_top_left_bar = left_bar
 	left_bar.name = "TopLeftStrip"
@@ -1832,36 +1929,36 @@ func _build_top_action_strips() -> void:
 	left_bar.anchor_top = 0.0
 	left_bar.offset_left = 0
 	left_bar.offset_top = 0
-	left_bar.offset_bottom = 46
-	left_bar.add_theme_constant_override("separation", 8)
+	left_bar.offset_bottom = 44
+	left_bar.add_theme_constant_override("separation", 6)
 	left_bar.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_safe_overlay.add_child(left_bar)
 
-	_btn_menu = _make_pill_button("≡ 菜单", "main_menu")
+	_btn_menu = _make_hud_icon_button("menu", "菜单", "main_menu", "dark")
 	left_bar.add_child(_btn_menu)
 
-	_btn_stages = _make_pill_button("◆ 课程", "stage_select")
+	_btn_stages = _make_hud_icon_button("academy", "课程", "stage_select", "dark")
 	_btn_stages.visible = false
 	left_bar.add_child(_btn_stages)
 
-	_btn_coach = _make_pill_button("▶ 示范", "coach_demo", Color(0.42, 0.30, 0.09, 0.88))
+	_btn_coach = _make_hud_icon_button("play", "示范", "coach_demo", "orange")
 	_btn_coach.visible = false
 	left_bar.add_child(_btn_coach)
 
-	_btn_glossary = _make_pill_button("◆ 术语", "open_glossary", Color(0.10, 0.32, 0.42, 0.90))
+	_btn_glossary = _make_hud_icon_button("book", "术语", "open_glossary", "cyan")
 	_btn_glossary.visible = false
 	left_bar.add_child(_btn_glossary)
 
-	_btn_preset = _make_pill_button("◉ 换阵", "cycle_free_preset")
+	_btn_preset = _make_hud_icon_button("table", "换阵", "cycle_free_preset", "dark")
 	left_bar.add_child(_btn_preset)
 
-	_btn_undo = _make_pill_button("← 撤销", "undo")
+	_btn_undo = _make_hud_icon_button("reset", "撤销", "undo", "dark")
 	left_bar.add_child(_btn_undo)
 
-	_btn_replay = _make_pill_button("⇄ 回放", "replay")
+	_btn_replay = _make_hud_icon_button("replay", "回放", "replay", "dark")
 	left_bar.add_child(_btn_replay)
 
-	# Right floating pill cluster.
+	# Right floating Scheme B chamfered vector icon toolbar.
 	var right_bar := HBoxContainer.new()
 	_top_right_bar = right_bar
 	right_bar.name = "TopRightStrip"
@@ -1871,26 +1968,24 @@ func _build_top_action_strips() -> void:
 	right_bar.grow_horizontal = Control.GROW_DIRECTION_BEGIN
 	right_bar.offset_right = 0
 	right_bar.offset_top = 0
-	right_bar.offset_bottom = 46
-	right_bar.add_theme_constant_override("separation", 8)
+	right_bar.offset_bottom = 44
+	right_bar.add_theme_constant_override("separation", 6)
 	right_bar.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_safe_overlay.add_child(right_bar)
 
-	_btn_camera = _make_pill_button("◎ 俯视", "toggle_camera")
+	_btn_camera = _make_hud_icon_button("cam_top", "俯视", "toggle_camera", "dark")
 	right_bar.add_child(_btn_camera)
 
-	_btn_assist = _make_pill_button("◆ 实战", "assist")
+	_btn_assist = _make_hud_icon_button("target", "实战", "assist", "dark")
 	right_bar.add_child(_btn_assist)
 
-	_btn_bih = _make_pill_button("● 摆球", "ball_in_hand")
+	_btn_bih = _make_hud_icon_button("target", "摆球", "ball_in_hand", "dark")
 	right_bar.add_child(_btn_bih)
 
-	_btn_equipment = _make_pill_button("器材", "open_equipment")
-	_btn_equipment.custom_minimum_size = Vector2(54, 46)
+	_btn_equipment = _make_hud_icon_button("cue", "器材", "open_equipment", "dark")
 	right_bar.add_child(_btn_equipment)
 
-	_btn_settings = _make_pill_button("设置", "open_settings")
-	_btn_settings.custom_minimum_size = Vector2(58, 46)
+	_btn_settings = _make_hud_icon_button("gear", "设置", "open_settings", "dark")
 	right_bar.add_child(_btn_settings)
 
 
@@ -1936,18 +2031,14 @@ func _build_post_shot_bar() -> void:
 	_post_shot_bar.anchor_bottom = 1.0
 	_post_shot_bar.grow_horizontal = Control.GROW_DIRECTION_BOTH
 	_post_shot_bar.grow_vertical = Control.GROW_DIRECTION_BEGIN
-	_post_shot_bar.offset_left = -162
-	_post_shot_bar.offset_right = 162
+	_post_shot_bar.offset_left = -168
+	_post_shot_bar.offset_right = 168
 	_post_shot_bar.offset_bottom = -10
 	_post_shot_bar.offset_top = -62
 	_post_shot_bar.visible = false
 	_post_shot_bar.mouse_filter = Control.MOUSE_FILTER_STOP
 
-	var st := StyleBoxFlat.new()
-	st.bg_color = Color(0.042, 0.072, 0.108, 0.90)
-	st.border_color = Color(0.30, 0.72, 0.88, 0.62)
-	st.set_border_width_all(1)
-	st.set_corner_radius_all(14)
+	var st := MobileUiTheme.make_panel_style(MobileUiTheme.BG_PANEL, MobileUiTheme.CYBER_CYAN, 2, 3, 4, Vector2(4, 4))
 	st.content_margin_left = 10
 	st.content_margin_right = 10
 	st.content_margin_top = 6
@@ -1960,30 +2051,20 @@ func _build_post_shot_bar() -> void:
 	hbox.add_theme_constant_override("separation", 10)
 	_post_shot_bar.add_child(hbox)
 
-	_btn_post_review = Button.new()
-	_btn_post_review.text = "◆ 误差复盘"
+	_btn_post_review = MobileUiTheme.make_icon_button("info", "误差复盘", "dark", 14)
 	_btn_post_review.focus_mode = Control.FOCUS_NONE
 	_btn_post_review.mouse_filter = Control.MOUSE_FILTER_STOP
 	_btn_post_review.custom_minimum_size = Vector2(126, 40)
-	if _ui_font != null:
-		_btn_post_review.add_theme_font_override("font", _ui_font)
-	_btn_post_review.add_theme_font_size_override("font_size", 14)
-	_style_pill_button(_btn_post_review, Color(0.055, 0.095, 0.140, 0.88), false)
 	_btn_post_review.pressed.connect(func() -> void:
 		haptic_ui_tap.emit()
 		action_requested.emit("toggle_error_review")
 	)
 	hbox.add_child(_btn_post_review)
 
-	_btn_post_retry = Button.new()
-	_btn_post_retry.text = "▶ 沙盒练此杆"
+	_btn_post_retry = MobileUiTheme.make_icon_button("play", "沙盒练此杆", "lime", 14)
 	_btn_post_retry.focus_mode = Control.FOCUS_NONE
 	_btn_post_retry.mouse_filter = Control.MOUSE_FILTER_STOP
 	_btn_post_retry.custom_minimum_size = Vector2(138, 40)
-	if _ui_font != null:
-		_btn_post_retry.add_theme_font_override("font", _ui_font)
-	_btn_post_retry.add_theme_font_size_override("font_size", 14)
-	_style_pill_button(_btn_post_retry, Color(0.14, 0.48, 0.38, 0.94), true)
 	_btn_post_retry.pressed.connect(func() -> void:
 		haptic_ui_tap.emit()
 		action_requested.emit("enter_retry_sandbox")
@@ -1999,18 +2080,14 @@ func _build_sandbox_bar() -> void:
 	_sandbox_bar.anchor_top = 0.0
 	_sandbox_bar.anchor_bottom = 0.0
 	_sandbox_bar.grow_horizontal = Control.GROW_DIRECTION_BOTH
-	_sandbox_bar.offset_left = -304
-	_sandbox_bar.offset_right = 304
+	_sandbox_bar.offset_left = -316
+	_sandbox_bar.offset_right = 316
 	_sandbox_bar.offset_top = 52
 	_sandbox_bar.offset_bottom = 98
 	_sandbox_bar.visible = false
 	_sandbox_bar.mouse_filter = Control.MOUSE_FILTER_STOP
 
-	var st := StyleBoxFlat.new()
-	st.bg_color = Color(0.068, 0.064, 0.042, 0.92)
-	st.border_color = Color(0.98, 0.76, 0.28, 0.78)
-	st.set_border_width_all(1)
-	st.set_corner_radius_all(14)
+	var st := MobileUiTheme.make_panel_style(MobileUiTheme.BG_PANEL, MobileUiTheme.STREET_ORANGE, 2, 3, 4, Vector2(4, 4))
 	st.content_margin_left = 12
 	st.content_margin_right = 10
 	st.content_margin_top = 5
@@ -2023,48 +2100,35 @@ func _build_sandbox_bar() -> void:
 	hbox.add_theme_constant_override("separation", 8)
 	_sandbox_bar.add_child(hbox)
 
-	_sandbox_status_lbl = _make_label("◆ 单杆沙盒 · 连进 0/3", 13, Color(0.98, 0.88, 0.58))
+	hbox.add_child(MobileUiTheme.make_icon_rect("sandbox", 16, MobileUiTheme.STREET_ORANGE))
+	_sandbox_status_lbl = _make_label("单杆沙盒 · 连进 0/3", 13, MobileUiTheme.STREET_ORANGE)
+	_sandbox_status_lbl.add_theme_font_override("font", MobileUiTheme.get_bold_font())
 	hbox.add_child(_sandbox_status_lbl)
 
-	_btn_sandbox_reset = Button.new()
-	_btn_sandbox_reset.text = "重摆此杆"
+	_btn_sandbox_reset = MobileUiTheme.make_icon_button("reset", "重摆此杆", "dark", 13)
 	_btn_sandbox_reset.focus_mode = Control.FOCUS_NONE
 	_btn_sandbox_reset.mouse_filter = Control.MOUSE_FILTER_STOP
-	_btn_sandbox_reset.custom_minimum_size = Vector2(88, 34)
-	if _ui_font != null:
-		_btn_sandbox_reset.add_theme_font_override("font", _ui_font)
-	_btn_sandbox_reset.add_theme_font_size_override("font_size", 13)
-	_style_pill_button(_btn_sandbox_reset, Color(0.14, 0.42, 0.36, 0.94), false)
+	_btn_sandbox_reset.custom_minimum_size = Vector2(96, 34)
 	_btn_sandbox_reset.pressed.connect(func() -> void:
 		haptic_ui_tap.emit()
 		action_requested.emit("sandbox_reset_shot")
 	)
 	hbox.add_child(_btn_sandbox_reset)
 
-	_btn_sandbox_lab = Button.new()
-	_btn_sandbox_lab.text = "物理透视:关"
+	_btn_sandbox_lab = MobileUiTheme.make_icon_button("target", "物理透视:关", "dark", 13)
 	_btn_sandbox_lab.focus_mode = Control.FOCUS_NONE
 	_btn_sandbox_lab.mouse_filter = Control.MOUSE_FILTER_STOP
-	_btn_sandbox_lab.custom_minimum_size = Vector2(106, 34)
-	if _ui_font != null:
-		_btn_sandbox_lab.add_theme_font_override("font", _ui_font)
-	_btn_sandbox_lab.add_theme_font_size_override("font_size", 13)
-	_style_pill_button(_btn_sandbox_lab, Color(0.070, 0.105, 0.150, 0.90), false)
+	_btn_sandbox_lab.custom_minimum_size = Vector2(114, 34)
 	_btn_sandbox_lab.pressed.connect(func() -> void:
 		haptic_ui_tap.emit()
 		action_requested.emit("sandbox_toggle_physics_lab")
 	)
 	hbox.add_child(_btn_sandbox_lab)
 
-	_btn_sandbox_exit = Button.new()
-	_btn_sandbox_exit.text = "▶ 返回原局"
+	_btn_sandbox_exit = MobileUiTheme.make_icon_button("play", "返回原局", "lime", 13)
 	_btn_sandbox_exit.focus_mode = Control.FOCUS_NONE
 	_btn_sandbox_exit.mouse_filter = Control.MOUSE_FILTER_STOP
-	_btn_sandbox_exit.custom_minimum_size = Vector2(110, 34)
-	if _ui_font != null:
-		_btn_sandbox_exit.add_theme_font_override("font", _ui_font)
-	_btn_sandbox_exit.add_theme_font_size_override("font_size", 13)
-	_style_pill_button(_btn_sandbox_exit, Color(0.14, 0.58, 0.42, 0.96), true)
+	_btn_sandbox_exit.custom_minimum_size = Vector2(108, 34)
 	_btn_sandbox_exit.pressed.connect(func() -> void:
 		haptic_ui_tap.emit()
 		action_requested.emit("exit_retry_sandbox")
@@ -2145,10 +2209,18 @@ func _build_right_shoot_cluster() -> void:
 	_cancel_badge.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_safe_overlay.add_child(_cancel_badge)
 
-	_cancel_badge_lbl = _make_label("× 滑此取消", 14, Color(1.0, 0.86, 0.86))
+	var cancel_hb := HBoxContainer.new()
+	cancel_hb.alignment = BoxContainer.ALIGNMENT_CENTER
+	cancel_hb.add_theme_constant_override("separation", 6)
+	cancel_hb.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_cancel_badge.add_child(cancel_hb)
+	cancel_hb.add_child(MobileUiTheme.make_icon_rect("close", 14, MobileUiTheme.TEXT_PRIMARY))
+
+	_cancel_badge_lbl = _make_label("滑此取消", 14, MobileUiTheme.TEXT_PRIMARY)
+	_cancel_badge_lbl.add_theme_font_override("font", MobileUiTheme.get_bold_font())
 	_cancel_badge_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	_cancel_badge_lbl.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
-	_cancel_badge.add_child(_cancel_badge_lbl)
+	cancel_hb.add_child(_cancel_badge_lbl)
 	_style_cancel_badge(false)
 
 
@@ -2167,29 +2239,21 @@ func _style_cancel_badge(armed_cancel: bool) -> void:
 		return
 	_last_cancel_armed = state
 	if _cancel_style_armed == null:
-		_cancel_style_armed = StyleBoxFlat.new()
-		_cancel_style_armed.bg_color = Color(0.76, 0.14, 0.18, 0.94)
-		_cancel_style_armed.border_color = Color(1.0, 0.62, 0.62, 0.96)
-		_cancel_style_armed.set_border_width_all(2)
-		_cancel_style_armed.set_corner_radius_all(12)
+		_cancel_style_armed = MobileUiTheme.make_panel_style(Color("C81D3D"), Color.WHITE, 2, 0, 4, Vector2(4, 4))
 		_cancel_style_armed.content_margin_left = 12
 		_cancel_style_armed.content_margin_right = 12
 		_cancel_style_armed.content_margin_top = 8
 		_cancel_style_armed.content_margin_bottom = 8
 	if _cancel_style_idle == null:
-		_cancel_style_idle = StyleBoxFlat.new()
-		_cancel_style_idle.bg_color = Color(0.36, 0.10, 0.14, 0.78)
-		_cancel_style_idle.border_color = Color(0.95, 0.34, 0.36, 0.68)
-		_cancel_style_idle.set_border_width_all(1)
-		_cancel_style_idle.set_corner_radius_all(12)
+		_cancel_style_idle = MobileUiTheme.make_panel_style(Color("36101B"), MobileUiTheme.DANGER_RED, 2, 0, 4, Vector2(3, 3))
 		_cancel_style_idle.content_margin_left = 12
 		_cancel_style_idle.content_margin_right = 12
 		_cancel_style_idle.content_margin_top = 8
 		_cancel_style_idle.content_margin_bottom = 8
 	_cancel_badge.add_theme_stylebox_override("panel", _cancel_style_armed if armed_cancel else _cancel_style_idle)
 	if _cancel_badge_lbl != null:
-		_cancel_badge_lbl.text = "× 松手取消" if armed_cancel else "× 滑此取消"
-		_cancel_badge_lbl.add_theme_color_override("font_color", Color(1.0, 0.98, 0.98) if armed_cancel else Color(1.0, 0.82, 0.82))
+		_cancel_badge_lbl.text = "松手取消" if armed_cancel else "滑此取消"
+		_cancel_badge_lbl.add_theme_color_override("font_color", Color.WHITE if armed_cancel else Color("FF8AA0"))
 
 
 func _build_aim_stub_hint() -> void:
@@ -2207,11 +2271,7 @@ func _build_aim_stub_hint() -> void:
 	_aim_stub_hint_panel.offset_top = -44
 	_aim_stub_hint_panel.visible = false
 	_aim_stub_hint_panel.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	var st := StyleBoxFlat.new()
-	st.bg_color = Color(0.095, 0.072, 0.032, 0.86)
-	st.border_color = Color(0.96, 0.76, 0.30, 0.62)
-	st.set_border_width_all(1)
-	st.set_corner_radius_all(12)
+	var st := MobileUiTheme.make_panel_style(MobileUiTheme.BG_PANEL, MobileUiTheme.STREET_ORANGE, 2, 0, 3, Vector2(3, 3))
 	st.content_margin_left = 12
 	st.content_margin_right = 12
 	st.content_margin_top = 4
@@ -2219,7 +2279,8 @@ func _build_aim_stub_hint() -> void:
 	_aim_stub_hint_panel.add_theme_stylebox_override("panel", st)
 	_safe_overlay.add_child(_aim_stub_hint_panel)
 
-	_aim_stub_hint_lbl = _make_label("", 12, Color(1.0, 0.88, 0.56))
+	_aim_stub_hint_lbl = _make_label("", 12, MobileUiTheme.STREET_ORANGE)
+	_aim_stub_hint_lbl.add_theme_font_override("font", MobileUiTheme.get_bold_font())
 	_aim_stub_hint_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	_aim_stub_hint_lbl.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
 	_aim_stub_hint_panel.add_child(_aim_stub_hint_lbl)
@@ -2242,23 +2303,15 @@ func _build_bih_bar() -> void:
 	_bih_bar.visible = false
 	_bih_bar.mouse_filter = Control.MOUSE_FILTER_STOP
 
-	_bih_bar_style_valid = StyleBoxFlat.new()
-	_bih_bar_style_valid.bg_color = Color(0.042, 0.075, 0.108, 0.94)
-	_bih_bar_style_valid.border_color = Color(0.26, 0.94, 0.66, 0.88)
-	_bih_bar_style_valid.set_border_width_all(2)
-	_bih_bar_style_valid.set_corner_radius_all(16)
-	_bih_bar_style_valid.content_margin_left = 20
-	_bih_bar_style_valid.content_margin_right = 16
+	_bih_bar_style_valid = MobileUiTheme.make_panel_style(MobileUiTheme.BG_PANEL, MobileUiTheme.NEON_LIME, 2, 3, 4, Vector2(5, 5))
+	_bih_bar_style_valid.content_margin_left = 18
+	_bih_bar_style_valid.content_margin_right = 14
 	_bih_bar_style_valid.content_margin_top = 10
 	_bih_bar_style_valid.content_margin_bottom = 10
 
-	_bih_bar_style_invalid = StyleBoxFlat.new()
-	_bih_bar_style_invalid.bg_color = Color(0.115, 0.045, 0.055, 0.94)
-	_bih_bar_style_invalid.border_color = Color(1.0, 0.34, 0.34, 0.90)
-	_bih_bar_style_invalid.set_border_width_all(2)
-	_bih_bar_style_invalid.set_corner_radius_all(16)
-	_bih_bar_style_invalid.content_margin_left = 20
-	_bih_bar_style_invalid.content_margin_right = 16
+	_bih_bar_style_invalid = MobileUiTheme.make_panel_style(Color("240B12"), MobileUiTheme.DANGER_RED, 2, 3, 4, Vector2(5, 5))
+	_bih_bar_style_invalid.content_margin_left = 18
+	_bih_bar_style_invalid.content_margin_right = 14
 	_bih_bar_style_invalid.content_margin_top = 10
 	_bih_bar_style_invalid.content_margin_bottom = 10
 
@@ -2267,39 +2320,30 @@ func _build_bih_bar() -> void:
 
 	var hbox := HBoxContainer.new()
 	hbox.alignment = BoxContainer.ALIGNMENT_CENTER
-	hbox.add_theme_constant_override("separation", 14)
+	hbox.add_theme_constant_override("separation", 12)
 	_bih_bar.add_child(hbox)
 
-	_bih_hint_lbl = _make_label("拖动台面摆放白球", 16, Color(0.94, 0.98, 1.0))
+	_bih_hint_lbl = _make_label("拖动台面摆放白球", 15, MobileUiTheme.TEXT_PRIMARY)
+	_bih_hint_lbl.add_theme_font_override("font", MobileUiTheme.get_bold_font())
 	hbox.add_child(_bih_hint_lbl)
 
-	var ok_btn := Button.new()
+	var ok_btn := MobileUiTheme.make_icon_button("check", "确认摆球", "lime", 15)
 	_bih_ok_btn = ok_btn
-	ok_btn.text = "✓ 确认摆球"
 	ok_btn.focus_mode = Control.FOCUS_NONE
 	ok_btn.mouse_filter = Control.MOUSE_FILTER_STOP
-	ok_btn.custom_minimum_size = Vector2(142, 48)
-	if _ui_font != null:
-		ok_btn.add_theme_font_override("font", _ui_font)
-	ok_btn.add_theme_font_size_override("font_size", 16)
-	_style_pill_button(ok_btn, Color(0.14, 0.62, 0.42, 0.98), true)
+	ok_btn.custom_minimum_size = Vector2(140, 46)
 	ok_btn.pressed.connect(func() -> void:
 		haptic_ui_tap.emit()
 		bih_confirm_requested.emit()
 	)
 	hbox.add_child(ok_btn)
 
-	var cancel_btn := Button.new()
+	var cancel_btn := MobileUiTheme.make_icon_button("close", "取消", "dark", 14)
 	_bih_cancel_btn = cancel_btn
-	cancel_btn.text = "取消"
 	cancel_btn.visible = _bih_cancel_allowed
 	cancel_btn.focus_mode = Control.FOCUS_NONE
 	cancel_btn.mouse_filter = Control.MOUSE_FILTER_STOP
-	cancel_btn.custom_minimum_size = Vector2(78, 48)
-	if _ui_font != null:
-		cancel_btn.add_theme_font_override("font", _ui_font)
-	cancel_btn.add_theme_font_size_override("font_size", 15)
-	_style_pill_button(cancel_btn, Color(0.10, 0.14, 0.20, 0.90), false)
+	cancel_btn.custom_minimum_size = Vector2(88, 46)
 	cancel_btn.pressed.connect(func() -> void: bih_cancel_requested.emit())
 	hbox.add_child(cancel_btn)
 
@@ -2318,7 +2362,7 @@ func _build_spin_popover() -> void:
 	# Translucent dim scrim: tap outside to dismiss cleanly.
 	var scrim := ColorRect.new()
 	scrim.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
-	scrim.color = Color(0.015, 0.025, 0.042, 0.44)
+	scrim.color = Color(0.035, 0.04, 0.06, 0.68)
 	scrim.mouse_filter = Control.MOUSE_FILTER_STOP
 	scrim.gui_input.connect(func(ev: InputEvent) -> void:
 		if ev is InputEventScreenTouch and (ev as InputEventScreenTouch).pressed:
@@ -2340,19 +2384,16 @@ func _build_spin_popover() -> void:
 	_popover_card.anchor_bottom = 0.5
 	_popover_card.offset_right = -132
 	_popover_card.offset_left = -472
-	_popover_card.offset_top = -193
-	_popover_card.offset_bottom = 193
+	_popover_card.offset_top = -196
+	_popover_card.offset_bottom = 196
 	_popover_card.mouse_filter = Control.MOUSE_FILTER_STOP
-	var cstyle := StyleBoxFlat.new()
-	cstyle.bg_color = Color(0.044, 0.072, 0.106, 0.95)
-	cstyle.border_color = Color(0.32, 0.82, 0.96, 0.78)
-	cstyle.set_border_width_all(1)
-	cstyle.set_corner_radius_all(16)
+	var cstyle := MobileUiTheme.make_panel_style(MobileUiTheme.BG_PANEL, MobileUiTheme.CYBER_CYAN, 2, 4, 4, Vector2(6, 6))
 	cstyle.content_margin_left = 18
 	cstyle.content_margin_right = 18
 	cstyle.content_margin_top = 14
 	cstyle.content_margin_bottom = 14
 	_popover_card.add_theme_stylebox_override("panel", cstyle)
+	_popover_card.material = MobileUiTheme.create_street_panel_material(MobileUiTheme.CYBER_CYAN, 0.04, 0.032, 0.14, 0.20, 0.09)
 	_spin_popover_overlay.add_child(_popover_card)
 
 	var vbox := VBoxContainer.new()
@@ -2360,18 +2401,19 @@ func _build_spin_popover() -> void:
 	_popover_card.add_child(vbox)
 
 	var hdr := HBoxContainer.new()
+	hdr.add_theme_constant_override("separation", 8)
 	vbox.add_child(hdr)
-	var title := _make_label("击球点与杆角 (青圈=40%)", 15, Color(0.94, 0.97, 1.0))
+	hdr.add_child(MobileUiTheme.make_icon_rect("target", 18, MobileUiTheme.CYBER_CYAN))
+	var title := Label.new()
+	title.text = "击球点与杆角"
 	title.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	title.add_theme_font_override("font", MobileUiTheme.get_display_italic_font())
+	title.add_theme_font_size_override("font_size", 17)
+	title.add_theme_color_override("font_color", MobileUiTheme.TEXT_PRIMARY)
 	hdr.add_child(title)
-	var x_btn := Button.new()
-	x_btn.text = "×"
+	var x_btn := MobileUiTheme.make_icon_button("close", "", "ghost", 14)
 	x_btn.focus_mode = Control.FOCUS_NONE
-	x_btn.custom_minimum_size = Vector2(32, 30)
-	if _ui_font != null:
-		x_btn.add_theme_font_override("font", _ui_font)
-	x_btn.add_theme_font_size_override("font_size", 14)
-	_style_pill_button(x_btn, Color(0.10, 0.15, 0.22, 0.90), false)
+	x_btn.custom_minimum_size = Vector2(36, 32)
 	x_btn.pressed.connect(close_spin_popover)
 	hdr.add_child(x_btn)
 
@@ -2386,7 +2428,8 @@ func _build_spin_popover() -> void:
 	)
 	pad_center.add_child(_popover_strike_pad)
 
-	_popover_spin_lbl = _make_label("塞 X:+0.00   高低 Y:+0.00", 14, Color(0.92, 0.96, 1.0))
+	_popover_spin_lbl = _make_label("塞 X:+0.00   高低 Y:+0.00", 14, MobileUiTheme.TEXT_PRIMARY)
+	_popover_spin_lbl.add_theme_font_override("font", MobileUiTheme.get_mono_num_font())
 	_popover_spin_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	vbox.add_child(_popover_spin_lbl)
 
@@ -2394,8 +2437,9 @@ func _build_spin_popover() -> void:
 	elev_row.add_theme_constant_override("separation", 10)
 	vbox.add_child(elev_row)
 
-	_popover_elev_lbl = _make_label("杆角：3°", 14, Color(0.88, 0.94, 0.98))
-	_popover_elev_lbl.custom_minimum_size = Vector2(146, 0)
+	_popover_elev_lbl = _make_label("杆角：3°", 14, MobileUiTheme.TEXT_PRIMARY)
+	_popover_elev_lbl.add_theme_font_override("font", MobileUiTheme.get_bold_font())
+	_popover_elev_lbl.custom_minimum_size = Vector2(96, 0)
 	elev_row.add_child(_popover_elev_lbl)
 
 	_popover_elev_slider = HSlider.new()
@@ -2407,6 +2451,7 @@ func _build_spin_popover() -> void:
 	_popover_elev_slider.custom_minimum_size = Vector2(0, 32)
 	_popover_elev_slider.focus_mode = Control.FOCUS_NONE
 	_popover_elev_slider.mouse_filter = Control.MOUSE_FILTER_STOP
+	MobileUiTheme.style_slider(_popover_elev_slider, MobileUiTheme.CYBER_CYAN)
 	_popover_elev_slider.value_changed.connect(func(v: float) -> void:
 		if not _updating_popover_slider:
 			haptic_ui_tap.emit()
@@ -2418,66 +2463,79 @@ func _build_spin_popover() -> void:
 	btn_row.add_theme_constant_override("separation", 10)
 	vbox.add_child(btn_row)
 
-	var reset_btn := Button.new()
-	reset_btn.text = "回中"
-	reset_btn.focus_mode = Control.FOCUS_NONE
+	var reset_btn := _make_centered_cta_button("reset", "回中", "dark", 15, MobileUiTheme.TEXT_PRIMARY)
 	reset_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	reset_btn.custom_minimum_size = Vector2(0, 40)
-	if _ui_font != null:
-		reset_btn.add_theme_font_override("font", _ui_font)
-	reset_btn.add_theme_font_size_override("font_size", 15)
-	_style_pill_button(reset_btn, Color(0.10, 0.16, 0.22, 0.92), false)
+	reset_btn.custom_minimum_size = Vector2(0, 42)
 	reset_btn.pressed.connect(func() -> void:
 		haptic_ui_tap.emit()
 		tip_reset_requested.emit()
 	)
 	btn_row.add_child(reset_btn)
 
-	var done_btn := Button.new()
-	done_btn.text = "完成"
-	done_btn.focus_mode = Control.FOCUS_NONE
+	var done_btn := _make_centered_cta_button("check", "完成", "lime", 15, MobileUiTheme.TEXT_DARK)
 	done_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	done_btn.custom_minimum_size = Vector2(0, 40)
-	if _ui_font != null:
-		done_btn.add_theme_font_override("font", _ui_font)
-	done_btn.add_theme_font_size_override("font_size", 15)
-	_style_pill_button(done_btn, Color(0.14, 0.56, 0.42, 0.96), true)
+	done_btn.custom_minimum_size = Vector2(0, 42)
 	done_btn.pressed.connect(close_spin_popover)
 	btn_row.add_child(done_btn)
 
 
-func _make_pill_button(label_text: String, act_id: String, bg_col: Color = Color(0.055, 0.088, 0.125, 0.84)) -> Button:
+func _make_centered_cta_button(icon_name: String, label_text: String, variant: String, font_size: int, fg_col: Color) -> Button:
 	var btn := Button.new()
-	btn.text = label_text
+	btn.text = ""
 	btn.focus_mode = Control.FOCUS_NONE
 	btn.mouse_filter = Control.MOUSE_FILTER_STOP
-	btn.custom_minimum_size = Vector2(0, 46)
-	if _ui_font != null:
-		btn.add_theme_font_override("font", _ui_font)
-	btn.add_theme_font_size_override("font_size", 14)
-	_style_pill_button(btn, bg_col, false)
+	MobileUiTheme.style_cta_button(btn, variant, font_size)
+	var hb := HBoxContainer.new()
+	hb.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	hb.alignment = BoxContainer.ALIGNMENT_CENTER
+	hb.add_theme_constant_override("separation", 7)
+	hb.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	btn.add_child(hb)
+	if not icon_name.is_empty():
+		hb.add_child(MobileUiTheme.make_icon_rect(icon_name, 16, fg_col))
+	var lbl := Label.new()
+	lbl.text = label_text
+	lbl.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	lbl.add_theme_font_override("font", MobileUiTheme.get_display_italic_font() if variant == "lime" else MobileUiTheme.get_bold_font())
+	lbl.add_theme_font_size_override("font_size", font_size)
+	lbl.add_theme_color_override("font_color", fg_col)
+	hb.add_child(lbl)
+	return btn
+
+
+func _make_hud_icon_button(icon_name: String, label_text: String, act_id: String, variant: String = "dark") -> Button:
+	var btn := MobileUiTheme.make_icon_button(icon_name, label_text, variant, 14)
+	btn.focus_mode = Control.FOCUS_NONE
+	btn.mouse_filter = Control.MOUSE_FILTER_STOP
+	btn.custom_minimum_size = Vector2(0, 44)
+	_style_hud_icon_button(btn, variant)
 	btn.pressed.connect(func() -> void: action_requested.emit(act_id))
 	return btn
 
 
-func _style_pill_button(btn: Button, bg_col: Color, emphasized: bool) -> void:
-	var normal := StyleBoxFlat.new()
-	normal.bg_color = bg_col
-	normal.border_color = Color(0.38, 0.94, 0.78, 0.88) if emphasized else Color(0.32, 0.58, 0.72, 0.52)
-	normal.set_border_width_all(1)
-	normal.set_corner_radius_all(12)
-	normal.content_margin_left = 12
-	normal.content_margin_right = 12
-	normal.content_margin_top = 6
-	normal.content_margin_bottom = 6
-	btn.add_theme_stylebox_override("normal", normal)
+func _style_hud_icon_button(btn: Button, variant: String = "dark") -> void:
+	if btn == null:
+		return
+	MobileUiTheme.style_cta_button(btn, variant, 13)
+	btn.add_theme_constant_override("icon_max_width", 16)
+	btn.add_theme_constant_override("h_separation", 6)
+	for st_name in ["normal", "hover", "pressed"]:
+		var sb := btn.get_theme_stylebox(st_name) as StyleBoxFlat
+		if sb != null:
+			sb.content_margin_left = 10
+			sb.content_margin_right = 10
+			sb.content_margin_top = 6
+			sb.content_margin_bottom = 6
 
-	var hover := normal.duplicate() as StyleBoxFlat
-	hover.bg_color = bg_col.lightened(0.10)
-	hover.border_color = Color(0.42, 0.88, 1.0, 0.85)
-	btn.add_theme_stylebox_override("hover", hover)
-	btn.add_theme_stylebox_override("pressed", hover)
-	btn.add_theme_color_override("font_color", Color(0.96, 0.98, 1.0))
+
+func _make_pill_button(label_text: String, act_id: String, bg_col: Color = Color(0.055, 0.088, 0.125, 0.84)) -> Button:
+	var _unused_bg := bg_col
+	return _make_hud_icon_button("", MobileUiTheme.sanitize_mobile_text(label_text), act_id, "dark")
+
+
+func _style_pill_button(btn: Button, bg_col: Color, emphasized: bool) -> void:
+	var _unused_bg := bg_col
+	_style_hud_icon_button(btn, "lime" if emphasized else "dark")
 
 
 func _make_label(text: String, font_size: int, col: Color) -> Label:
