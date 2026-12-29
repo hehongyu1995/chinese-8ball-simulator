@@ -7,7 +7,40 @@ extends RefCounted
 const PROTOCOL_VERSION := 2
 const PHYSICS_REVISION := "c8b-phys-2"
 const RULES_SCHEMA_VERSION := 4
-const SUPPORTED_CAPABILITIES: Array[String] = ["aim_mode_str_v2", "equipment_v1", "race_to_v1"]
+const CAP_AIM_MODE_STR_V2 := "aim_mode_str_v2"
+const CAP_EQUIPMENT_V1 := "equipment_v1"
+const CAP_RACE_TO_V1 := "race_to_v1"
+const CAP_QUICK_CHAT_V1 := "quick_chat_v1"
+const CAP_PING_RTT_V1 := "ping_rtt_v1"
+const REQUIRED_CAPABILITIES: Array[String] = [
+	CAP_AIM_MODE_STR_V2,
+	CAP_EQUIPMENT_V1,
+	CAP_RACE_TO_V1,
+]
+const OPTIONAL_CAPABILITIES: Array[String] = [
+	CAP_QUICK_CHAT_V1,
+	CAP_PING_RTT_V1,
+]
+const SUPPORTED_CAPABILITIES: Array[String] = [
+	CAP_AIM_MODE_STR_V2,
+	CAP_EQUIPMENT_V1,
+	CAP_RACE_TO_V1,
+	CAP_QUICK_CHAT_V1,
+	CAP_PING_RTT_V1,
+]
+const RTT_QUALITY_EXCELLENT_MAX_MS := 35
+const RTT_QUALITY_GOOD_MAX_MS := 90
+const RTT_QUALITY_FAIR_MAX_MS := 180
+const QUICK_CHAT_PRESETS: Array[Dictionary] = [
+	{"id": "nice_shot", "text": "好球！这杆稳", "tone": "praise"},
+	{"id": "god_shape", "text": "神仙走位！", "tone": "praise"},
+	{"id": "respect", "text": "承让了兄弟", "tone": "respect"},
+	{"id": "give_chance", "text": "留口饭吃啊！", "tone": "banter"},
+	{"id": "no_way", "text": "这也能进？！", "tone": "shock"},
+	{"id": "watch_bank", "text": "看我一库翻袋", "tone": "taunt"},
+	{"id": "stay_calm", "text": "稳住，不慌", "tone": "focus"},
+	{"id": "rematch", "text": "再来一局！", "tone": "respect"},
+]
 const DEFAULT_RACE_TO := 1
 const VALID_RACE_TO: Array[int] = [1, 2, 3, 5]
 const VALID_AIM_MODES: Array[String] = ["geometric_pro", "sight_line", "pro_none", "physics_lab"]
@@ -100,15 +133,15 @@ static func extract_frames(buffer: PackedByteArray) -> Dictionary:
 
 		var body := buffer.slice(offset + 4, offset + 4 + frame_len)
 		var json_text := body.get_string_from_utf8()
-		var parsed: Variant = JSON.parse_string(json_text)
-		if not (parsed is Dictionary):
+		var parser := JSON.new()
+		if parser.parse(json_text) != OK or not (parser.data is Dictionary):
 			return {
 				"frames": frames,
 				"remaining": PackedByteArray(),
 				"error": "malformed json frame",
 			}
 
-		var dict := parsed as Dictionary
+		var dict := parser.data as Dictionary
 		if not dict.has("t") or not (dict["t"] is String) or str(dict["t"]).is_empty():
 			return {
 				"frames": frames,
@@ -481,7 +514,7 @@ static func build_canonical_rules(
 	allow_top_down: bool,
 	physics_rev: String = PHYSICS_REVISION,
 	rules_schema: int = RULES_SCHEMA_VERSION,
-	req_caps: Array = SUPPORTED_CAPABILITIES,
+	req_caps: Array = REQUIRED_CAPABILITIES,
 	table_model_id: String = DEFAULT_TABLE_MODEL,
 	allow_custom_cue: bool = true,
 	race_to: int = DEFAULT_RACE_TO,
@@ -592,6 +625,160 @@ static func validate_rules_snapshot(raw: Variant) -> Dictionary:
 		"rules": canonical,
 		"profile_hash": expected_hash,
 	}
+
+
+static func get_quick_chat_presets() -> Array[Dictionary]:
+	var out: Array[Dictionary] = []
+	for entry in QUICK_CHAT_PRESETS:
+		out.append(entry.duplicate(true))
+	return out
+
+
+static func get_quick_chat_preset(preset_id: Variant) -> Dictionary:
+	if not (preset_id is String):
+		return {}
+	var target := (preset_id as String).strip_edges()
+	if target.is_empty():
+		return {}
+	for entry in QUICK_CHAT_PRESETS:
+		if str(entry.get("id", "")) == target:
+			return entry.duplicate(true)
+	return {}
+
+
+static func is_valid_quick_chat_id(preset_id: Variant) -> bool:
+	return not get_quick_chat_preset(preset_id).is_empty()
+
+
+static func make_quick_chat_payload(preset_id: String, client_ms: int = -1) -> Dictionary:
+	var preset := get_quick_chat_preset(preset_id)
+	if preset.is_empty():
+		return {}
+	var ts_ms := client_ms if client_ms >= 0 else Time.get_ticks_msec()
+	return {
+		"preset_id": str(preset["id"]),
+		"client_ms": maxi(0, ts_ms),
+	}
+
+
+static func encode_quick_chat(preset_id: String, client_ms: int = -1) -> PackedByteArray:
+	var payload := make_quick_chat_payload(preset_id, client_ms)
+	if payload.is_empty():
+		return PackedByteArray()
+	return encode_message("quick_chat", payload)
+
+
+static func validate_quick_chat_payload(raw: Variant) -> Dictionary:
+	if not (raw is Dictionary):
+		return {"ok": false, "error": "quick_chat payload must be a dictionary"}
+	var d := raw as Dictionary
+	var pid_var: Variant = d.get("preset_id", null)
+	if not (pid_var is String):
+		return {"ok": false, "error": "missing or invalid preset_id"}
+	var preset := get_quick_chat_preset(pid_var)
+	if preset.is_empty():
+		return {"ok": false, "error": "unknown quick_chat preset_id"}
+	var client_ms := 0
+	if d.has("client_ms"):
+		var ms_parsed := _parse_non_negative_int(d["client_ms"])
+		if ms_parsed >= 0:
+			client_ms = ms_parsed
+	# Always resolve text & tone strictly from local whitelist, ignoring any wire text.
+	return {
+		"ok": true,
+		"error": "",
+		"preset_id": str(preset["id"]),
+		"text": str(preset["text"]),
+		"tone": str(preset["tone"]),
+		"client_ms": client_ms,
+	}
+
+
+static func make_rtt_ping_payload(seq: int, client_ms: int = -1) -> Dictionary:
+	if seq < 1:
+		return {}
+	var ts_ms := client_ms if client_ms >= 0 else Time.get_ticks_msec()
+	return {
+		"seq": seq,
+		"client_ms": maxi(0, ts_ms),
+	}
+
+
+static func encode_rtt_ping(seq: int, client_ms: int = -1) -> PackedByteArray:
+	var payload := make_rtt_ping_payload(seq, client_ms)
+	if payload.is_empty():
+		return PackedByteArray()
+	return encode_message("rtt_ping", payload)
+
+
+static func validate_rtt_ping_payload(raw: Variant) -> Dictionary:
+	return _validate_rtt_probe_payload(raw)
+
+
+static func make_rtt_pong_payload(seq: int, client_ms: int) -> Dictionary:
+	if seq < 1 or client_ms < 0:
+		return {}
+	return {
+		"seq": seq,
+		"client_ms": client_ms,
+	}
+
+
+static func encode_rtt_pong(seq: int, client_ms: int) -> PackedByteArray:
+	var payload := make_rtt_pong_payload(seq, client_ms)
+	if payload.is_empty():
+		return PackedByteArray()
+	return encode_message("rtt_pong", payload)
+
+
+static func validate_rtt_pong_payload(raw: Variant) -> Dictionary:
+	return _validate_rtt_probe_payload(raw)
+
+
+static func classify_connection_quality(p_rtt_ms: int) -> String:
+	if p_rtt_ms < 0:
+		return "poor"
+	if p_rtt_ms < RTT_QUALITY_EXCELLENT_MAX_MS:
+		return "excellent"
+	if p_rtt_ms < RTT_QUALITY_GOOD_MAX_MS:
+		return "good"
+	if p_rtt_ms < RTT_QUALITY_FAIR_MAX_MS:
+		return "fair"
+	return "poor"
+
+
+static func _validate_rtt_probe_payload(raw: Variant) -> Dictionary:
+	if not (raw is Dictionary):
+		return {"ok": false, "error": "rtt payload must be a dictionary"}
+	var d := raw as Dictionary
+	var seq := _parse_non_negative_int(d.get("seq", null))
+	if seq < 1:
+		return {"ok": false, "error": "invalid rtt seq"}
+	var client_ms := _parse_non_negative_int(d.get("client_ms", null))
+	if client_ms < 0:
+		return {"ok": false, "error": "invalid rtt client_ms"}
+	return {
+		"ok": true,
+		"error": "",
+		"seq": seq,
+		"client_ms": client_ms,
+	}
+
+
+static func _parse_non_negative_int(raw: Variant) -> int:
+	var t := typeof(raw)
+	if t == TYPE_INT:
+		var vi := int(raw)
+		return vi if vi >= 0 else -1
+	if t == TYPE_FLOAT:
+		var vf := float(raw)
+		if not is_finite(vf) or vf < 0.0:
+			return -1
+		var vi := int(vf)
+		if not is_equal_approx(vf, float(vi)):
+			return -1
+		return vi
+	return -1
 
 
 static func _is_ascii_digits(s: String) -> bool:
