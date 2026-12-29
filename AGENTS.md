@@ -17,7 +17,7 @@
   - **物理内核**：独立零依赖 **C++20 事件驱动连续碰撞物理引擎**（`core/`，详见 [docs/PHYSICS_SPEC.md](docs/PHYSICS_SPEC.md)）
   - **跨语言桥接**：原生 **GDExtension C ABI**（`gdext/`，不依赖臃肿第三方绑定，编译生成 `.dylib` 与 Android `.so`）
 - **当前版本与 Git 状态**：
-  - Git `main` 分支里程碑 Tag：`v1.0-pc-complete`（`b2ff348`）→ `v1.1.3-mobile-pve-vr`（`0605079`）→ `v1.2.1-lan-pvp` → `v1.3.0-feel-equipment`（`2ff8cc4`）→ `v1.3.1-tour-ghost-lan4`（`ff1aa93`）→ `v1.3.2-feel-dramatic`（`d6dee3d`）→ `v1.3.3-playtest-polish`（`192a068`）→ `v1.3.5-tour-opponents`（`a45a538`）→ **`v1.4.0-neon-street`**（当前最新）：
+  - Git `main` 分支里程碑 Tag：`v1.0-pc-complete`（`b2ff348`）→ `v1.1.3-mobile-pve-vr`（`0605079`）→ `v1.2.1-lan-pvp` → `v1.3.0-feel-equipment`（`2ff8cc4`）→ `v1.3.1-tour-ghost-lan4`（`ff1aa93`）→ `v1.3.2-feel-dramatic`（`d6dee3d`）→ `v1.3.3-playtest-polish`（`192a068`）→ `v1.3.5-tour-opponents`（`a45a538`）→ `v1.4.0-neon-street`（`82bdf2e`）→ **`v1.4.1-lobby-ost`**（当前最新）：
     - `v1.0.1 ~ v1.0.2`：Android arm64 移植、触控中间层 `InputRouter` + `MobileControls`、崩溃诊断 `CrashDiag` + 原生信号崩溃记录器（`gdext/src/android_crash_logger.hpp`）+ 修复 Godot 4.7 WAV `loop_end` 越界 SIGSEGV。
     - `v1.0.3 ~ v1.0.4`：初始爵士 BGM + 移动端 GPU/CPU 60 FPS 深度优化（全 `CPUParticles3D`、阴影裁剪、打包 16 球接触 AO、2K 屏分辨率归一化、碰撞音效限流）。
     - `v1.0.5 ~ v1.0.6`：3D 陪练助教（`CoachAvatarController`，42K 三角面、`23` 骨骼、视线自动避让、ETC2/BPTC 贴图压缩）+ 修复 `TableReflectionProbe` 绿光溢出问题。
@@ -51,9 +51,13 @@
       - **全新「霓虹极速清台 90s（Neon Rush）」模式**：`NeonRushMode` + `NeonRushHud` + `ProgressStore` 幂等存档（90s 滚动停表倒计时、进袋 `+3s`/技巧 `+2s`/清台 `+10s` 升桌重摆、末 10s OVERDRIVE ×1.5、S+/S/A/B/C 街头评级战报卡）；
       - **5 对手真实 AI 性格大脑 + 3D 双轨战术复盘 + LAN 快捷弹幕/RTT + 内容扩编**：`AiPlayer` 解锁 2 步走位前瞻（林子轩）、真实藏球/贴库斯诺克防守（周爷）与一库翻袋/两球传球破局（陆霆）；`ShotAnalysis` + `SandTableOverlay` + `ReplayController` 新增 3D 科技青/酸橙双轨对比线与 0.25x–1.5x/单帧步进回放；`LanSession` 新增 8 条零 Emoji 快捷短语 + 实时 RTT 心跳 + Wi-Fi 抖动自愈；`WeaknessDrillCatalog` 7→12 项双台物理验证、`BilliardGlossary` 21→36 条全零缺字；
       - **C++20 物理内核 10.55× 加速**：安全飞行包络 + 活跃球集 + 零堆分配 `SmallBuf` + 无 `sqrt` 状态分类，AI 60 杆仿真从 `327ms` 降至 `29.8ms`（终态球位 100% 比特一致 `0.000e+00`），C++ 单测由 119 项扩充至 **158 项**（UBSan 全绿）。
+    - **`v1.4.1-lobby-ost`（首页原创男女对唱中文主题曲唱片机 + 踢馆实战打磨）**：
+      - **2 首 `Lyria 4` D 小调完整版原声中文说唱主题曲**：《一杆惊江湖》（国风江湖说唱 × 冷艳侠女女声 `2:44`，`bgm_lobby_01_jianghu.ogg`）与《八方清台》（岭南孟菲斯说唱 × 慵懒御姐女声 `2:45`，`bgm_lobby_02_memphis.ogg`），全部经全程盲听零错字验收，`-16.2 LUFS` 44.1kHz 立体声 OGG；
+      - **大厅唱片机无缝同调切换**：`MusicManager` 新增 `LOBBY_TRACKS` 与 `set_lobby_mode / next_lobby_track / set_lobby_theme_mode`，主菜单默认双曲轮播（移动端右上角霓虹唱片切歌条一键切歌），进入任意对局 `1.2s` 同调无缝淡切回局内爵士/火热动态配乐（绝不干扰 184 条语音）；`SettingsMenu` 新增 4 档开关（`双曲轮播 / 一杆惊江湖 / 八方清台 / 仅纯爵士`，不污染画质 `preset`）；
+      - **踢馆真机体验修复**：`VoiceManager` 与 `main.gd` 修复 AI 连杆/失误语音排队滞后（新杆出杆即刻打断上一杆残留语音、失误/新反应毫秒抢占不堆队）；`MatchMode` / `MenuController` / `HudController` 全面动态透传 5 位踢馆对手真实姓名（彻底根除踢馆横幅与结算界面残留「小妹」文案）。
     - `1.0.0-vr`（实验性 Meta Quest 2 VR OpenXR 端口，当前搁置保留）：严格隔离于 `godot/scripts/vr/` 与 `godot/openxr_action_map.tres`，实机验证 Quest 2 90 Hz。
-  - **最新已签名导出的安卓包**（**158 项 C++ 单测 + 39 项 Godot 冒烟测试 + 9 套专项单测全部 `0 failure(s)`**）：
-    - 手机端 `[preset.0]` `"Android"`：`dist/Chinese8Ball-arm64-1.4.0.apk`（`com.chinese8ball.simulator`，`versionCode=25`，`versionName="1.4.0"`，非 Gradle 快速导出，5 项权限齐全：`INTERNET` / `ACCESS_NETWORK_STATE` / `ACCESS_WIFI_STATE` / `CHANGE_WIFI_MULTICAST_STATE` / `VIBRATE`）。
+  - **最新已签名导出的安卓包**（**158 项 C++ 单测 + 40 项 Godot 冒烟测试 + 9 套专项单测全部 `0 failure(s)`**）：
+    - 手机端 `[preset.0]` `"Android"`：`dist/Chinese8Ball-arm64-1.4.1.apk`（`com.chinese8ball.simulator`，`versionCode=26`，`versionName="1.4.1"`，非 Gradle 快速导出，5 项权限齐全：`INTERNET` / `ACCESS_NETWORK_STATE` / `ACCESS_WIFI_STATE` / `CHANGE_WIFI_MULTICAST_STATE` / `VIBRATE`）。
     - 实验 VR 端 `[preset.1]` `"Android Quest VR"`：`dist/Chinese8Ball-QuestVR-arm64.apk`（`109.6 MiB`，`com.chinese8ball.simulator.vr`，`versionCode=1`，`versionName="1.0.0-vr"`，`custom_features="quest_vr"`，Gradle 构建 + `GodotVR/godot_openxr_vendors` `5.2.1-stable`）。
 
 ---
@@ -163,7 +167,7 @@ godot --path godot --rendering-method mobile --windowed --resolution 1600x720 --
 ## 6. Android 打包与 APK 分发传输规范
 
 ### 6.1 签名 APK 导出与核验
-1. **手机端 `[preset.0]` `"Android"`**：递增 `godot/export_presets.cfg` 中的 `version/code`（当前 `25` → 下次 `26`）和 `version/name`（当前 `"1.4.0"`）；非 Gradle 快速导出，已开启 5 项权限：`permissions/internet=true`、`permissions/access_network_state=true`、`permissions/access_wifi_state=true`、`permissions/change_wifi_multicast_state=true`、`permissions/vibrate=true`。
+1. **手机端 `[preset.0]` `"Android"`**：递增 `godot/export_presets.cfg` 中的 `version/code`（当前 `26` → 下次 `27`）和 `version/name`（当前 `"1.4.1"`）；非 Gradle 快速导出，已开启 5 项权限：`permissions/internet=true`、`permissions/access_network_state=true`、`permissions/access_wifi_state=true`、`permissions/change_wifi_multicast_state=true`、`permissions/vibrate=true`。
    - **切勿修改** `package/unique_name="com.chinese8ball.simulator"` 与 debug/release keystore，否则手机无法覆盖安装。
 2. 导出命令：
    ```bash

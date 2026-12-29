@@ -13,7 +13,12 @@ All sampled billiard audio clips in this directory are derived from **Creative C
 
 ## Original Soundtrack (`music/`)
 
-All background music tracks in `godot/assets/audio/music/` form a unified **D-Minor Original Soundtrack** (100% instrumental, 44.1 kHz stereo Ogg Vorbis), generated via Google's **`lyria-4`** API (`tools/generate_lounge_bgm.py` and `tools/generate_dynamic_bgm.py`) and studio-mastered with FFmpeg two-pass linear loudnorm:
+All background music tracks in `godot/assets/audio/music/` form a unified **D-Minor Original Soundtrack** (44.1 kHz stereo Ogg Vorbis; instrumental in-match tracks + Chinese vocal lobby themes), generated via Google's **`lyria-4`** API (`tools/generate_lounge_bgm.py` and `tools/generate_dynamic_bgm.py`) and studio-mastered with FFmpeg two-pass linear loudnorm:
+
+### Lobby Vocal Themes — Main Menu Jukebox Rotation (`-16.2 LUFS`)
+
+- `music/bgm_lobby_01_jianghu.ogg`: *"一杆惊江湖 · 国风江湖说唱"* (D minor, `164.26s`, `-16.2 LUFS`) — Project original (Google `lyria-4`)
+- `music/bgm_lobby_02_memphis.ogg`: *"八方清台 · 岭南孟菲斯"* (D minor, `165.20s`, `-16.2 LUFS`) — Project original (Google `lyria-4`)
 
 ### Tier 0 — Lounge Jazz Rotation (`-16.8 LUFS`, `2.2s` fade-out tail)
 

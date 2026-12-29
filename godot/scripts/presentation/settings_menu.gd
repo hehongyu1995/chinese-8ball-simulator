@@ -426,6 +426,12 @@ static func get_all_static_ui_strings() -> Array[String]:
 		"高",
 		"极致",
 		"当前：",
+		"大厅人声主题曲",
+		"主菜单播放原创人声主题曲，进入对局自动平滑切回纯音乐爵士",
+		"双曲轮播",
+		"一杆惊江湖",
+		"八方清台",
+		"仅纯爵士",
 	]
 
 
@@ -1127,6 +1133,12 @@ func _build_audio_tab(parent: Control) -> Control:
 		["开启", true],
 		["关闭", false],
 	])
+	_add_option_row(box, "大厅人声主题曲", "主菜单播放原创人声主题曲，进入对局自动平滑切回纯音乐爵士", "lobby_theme_mode", [
+		["双曲轮播", "both"],
+		["一杆惊江湖", "jianghu"],
+		["八方清台", "memphis"],
+		["仅纯爵士", "jazz"],
+	])
 	_add_music_track_row(box)
 	_add_option_row(box, "线性触感反馈", "安卓线性马达碰撞、微调齿轮与蓄力手感", "haptics_strength", [
 		["关闭", "off"],
@@ -1491,6 +1503,8 @@ func _add_option_row(parent: VBoxContainer, title_text: String, desc_text: Strin
 		var min_w := 92 if options.size() >= 4 else 110
 		if not _mobile_ui:
 			min_w = 88 if options.size() >= 4 else 104
+		if lbl_str.length() >= 5:
+			min_w = maxi(min_w, 102 if _mobile_ui else 96)
 		b.custom_minimum_size = Vector2(min_w, 38 if _mobile_ui else 32)
 		var captured_val: Variant = val
 		b.pressed.connect(func() -> void: _on_option_selected(skey, captured_val))

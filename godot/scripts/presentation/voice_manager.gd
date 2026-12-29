@@ -140,6 +140,7 @@ const INTERRUPT_FADE_SEC := 0.045
 const QUEUE_GAP_SEC := 0.16
 const MAX_VOICE_QUEUE := 5
 const SILENT_DB := -60.0
+const OPPONENT_INTERRUPT_FADE_SEC := 0.045
 
 var loaded_sample_count: int = 0
 var last_played_id: String = ""
@@ -164,6 +165,7 @@ var _fade_elapsed: float = 0.0
 var _fade_duration: float = 0.14
 var _fade_start_db: float = 0.0
 var _pending_clip_id: String = ""
+var _current_clip_id: String = ""
 var _voice_queue: Array[String] = []
 var _queue_gap_timer: float = 0.0
 var _was_speaking_frame: bool = false
@@ -201,6 +203,7 @@ func _process(delta: float) -> void:
 		if frac >= 1.0:
 			_fading_out = false
 			_player.stop()
+			_current_clip_id = ""
 			_player.volume_db = 0.0
 			var next_id := _pending_clip_id
 			_pending_clip_id = ""
@@ -245,6 +248,8 @@ func _update_peak_and_speaking_state(delta: float) -> void:
 		_smoothed_peak_level = move_toward(_smoothed_peak_level, 0.0, 14.0 * delta)
 
 	var speaking_now := is_speaking()
+	if _player != null and not _player.playing and not _fading_out:
+		_current_clip_id = ""
 	if _was_speaking_frame and not speaking_now:
 		_smoothed_peak_level = 0.0
 		voice_playback_ended.emit()
@@ -337,6 +342,7 @@ func stop_voice(fade_sec: float = 0.14) -> void:
 	if fade_sec <= 0.005:
 		_fading_out = false
 		_player.stop()
+		_current_clip_id = ""
 		_player.volume_db = 0.0
 		_smoothed_peak_level = 0.0
 		if _was_speaking_frame:
@@ -524,11 +530,35 @@ func play_opponent_event(
 	if not _opponent_clips.has(opp_key):
 		return info
 
-	var ok := _enqueue_clip_id(opp_key) if queue_mode else _play_clip_id(opp_key)
+	var ok := false
+	if queue_mode:
+		# Prune any stale non-callout clips so consecutive opponent reactions NEVER pile up;
+		# only wait behind an active same-shot announcer callout ("callout_*").
+		var kept_queue: Array[String] = []
+		for qid in _voice_queue:
+			if _is_callout_clip(qid):
+				kept_queue.append(qid)
+		_voice_queue = kept_queue
+		var callout_busy := (
+			(_player != null and _player.playing and not _fading_out and _is_callout_clip(_current_clip_id))
+			or _is_callout_clip(_pending_clip_id)
+			or not _voice_queue.is_empty()
+		)
+		ok = _enqueue_clip_id(opp_key) if callout_busy else _play_clip_id(opp_key, OPPONENT_INTERRUPT_FADE_SEC)
+	else:
+		ok = _play_clip_id(opp_key, OPPONENT_INTERRUPT_FADE_SEC)
 	info["played"] = ok
 	if ok and (not _audio_available or _player == null):
 		opponent_line_started.emit(opponent_id, chosen_id, info)
 	return info
+
+
+static func _is_callout_clip(clip_id: String) -> bool:
+	return clip_id.begins_with("callout_")
+
+
+static func _is_opponent_clip(clip_id: String) -> bool:
+	return clip_id.contains(":")
 
 
 func _pick_opponent_line(pool_key: String, opponent_id: String, pool: Array[Dictionary]) -> Dictionary:
@@ -620,7 +650,7 @@ func _enqueue_clip_id(clip_id: String) -> bool:
 	return true
 
 
-func _play_clip_id(clip_id: String) -> bool:
+func _play_clip_id(clip_id: String, interrupt_fade_sec: float = INTERRUPT_FADE_SEC) -> bool:
 	if not _voice_enabled or _voice_volume <= 0.001:
 		return false
 	if not _has_stream(clip_id):
@@ -632,20 +662,22 @@ func _play_clip_id(clip_id: String) -> bool:
 	last_queued_sequence.append(clip_id)
 
 	if not _audio_available or _player == null:
+		_current_clip_id = clip_id
 		return true
 
+	var eff_fade := clampf(interrupt_fade_sec, 0.015, INTERRUPT_FADE_SEC)
 	if _player.playing:
 		_pending_clip_id = clip_id
 		if _fading_out:
 			var remaining := maxf(0.0, _fade_duration - _fade_elapsed)
-			if remaining > INTERRUPT_FADE_SEC:
+			if remaining > eff_fade:
 				_fade_start_db = _player.volume_db
 				_fade_elapsed = 0.0
-				_fade_duration = INTERRUPT_FADE_SEC
+				_fade_duration = eff_fade
 		else:
 			_fading_out = true
 			_fade_elapsed = 0.0
-			_fade_duration = INTERRUPT_FADE_SEC
+			_fade_duration = eff_fade
 			_fade_start_db = _player.volume_db
 		return true
 
@@ -661,6 +693,7 @@ func _start_player(clip_id: String) -> void:
 	var stream := _resolve_stream(clip_id)
 	if stream == null:
 		return
+	_current_clip_id = clip_id
 	_player.stream = stream
 	_player.volume_db = 0.0
 	_player.pitch_scale = 1.0

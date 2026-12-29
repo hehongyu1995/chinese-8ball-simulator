@@ -204,6 +204,12 @@ func start_match(
 		tour_station_id = str(p_tour_station.get("id", ""))
 		tour_station_name = str(p_tour_station.get("name", ""))
 		tour_rules_revision = int(p_tour_station.get("station_rules_revision", 1))
+		var opp_meta := OpponentCatalog.get_opponent_for_station(tour_station_id)
+		var opp_name := str(opp_meta.get("short_name", opp_meta.get("display_name", ""))).strip_edges()
+		if opp_name.is_empty():
+			opp_name = str(p_tour_station.get("ai_persona_name", "")).strip_edges()
+		if not opp_name.is_empty():
+			guest_name = opp_name
 		var st_diff := str(p_tour_station.get("difficulty", diff))
 		difficulty = st_diff if DIFFICULTIES.has(st_diff) else (diff if DIFFICULTIES.has(diff) else "medium")
 		if p_tour_station.has("race_to"):
@@ -553,6 +559,7 @@ func get_match_snapshot() -> Dictionary:
 		"local_side": local_side,
 		"host_name": host_name,
 		"guest_name": guest_name,
+		"opponent_name": guest_name,
 		"local_name": host_name if local_side == Side.PLAYER else guest_name,
 		"remote_name": guest_name if local_side == Side.PLAYER else host_name,
 		"local_group": local_grp,
@@ -982,7 +989,8 @@ func evaluate_turn(summary: Dictionary, final_state: Dictionary) -> Dictionary:
 				if is_pvp:
 					frame_reason_this_shot = "%s 误进黑八，%s 获胜" % [_side_label(shooter), _side_label(opponent)]
 				else:
-					frame_reason_this_shot = "误进黑八，小妹获胜" if shooter == Side.PLAYER else "小妹误进黑八，你获胜"
+					var ai_lbl := _side_label(Side.AI)
+					frame_reason_this_shot = ("误进黑八，%s获胜" % ai_lbl) if shooter == Side.PLAYER else ("%s误进黑八，你获胜" % ai_lbl)
 			elif foul:
 				is_opponent_forfeit = true
 				last_foul_reason = foul_reason
@@ -992,7 +1000,8 @@ func evaluate_turn(summary: Dictionary, final_state: Dictionary) -> Dictionary:
 				if is_pvp:
 					frame_reason_this_shot = "%s 打进黑八同时犯规，%s 获胜" % [_side_label(shooter), _side_label(opponent)]
 				else:
-					frame_reason_this_shot = "打进黑八同时犯规，小妹获胜" if shooter == Side.PLAYER else "小妹打进黑八同时犯规，你获胜"
+					var ai_lbl2 := _side_label(Side.AI)
+					frame_reason_this_shot = ("打进黑八同时犯规，%s获胜" % ai_lbl2) if shooter == Side.PLAYER else ("%s打进黑八同时犯规，你获胜" % ai_lbl2)
 			else:
 				last_foul_reason = ""
 				legal_pots.append(8)
@@ -1001,7 +1010,7 @@ func evaluate_turn(summary: Dictionary, final_state: Dictionary) -> Dictionary:
 				if is_pvp:
 					frame_reason_this_shot = "黑八精准落袋，%s 赢得本局！" % _side_label(shooter)
 				else:
-					frame_reason_this_shot = "黑八精准落袋，你赢得本局！" if shooter == Side.PLAYER else "小妹稳稳收掉黑八，拿下本局！"
+					frame_reason_this_shot = "黑八精准落袋，你赢得本局！" if shooter == Side.PLAYER else ("%s稳稳收掉黑八，拿下本局！" % _side_label(Side.AI))
 
 			if scratched:
 				_respot_cue_ball()
@@ -1230,9 +1239,9 @@ func _reset_streak(side: int) -> void:
 
 
 func _side_label(side: int) -> String:
-	if not is_pvp:
-		return _side_name(side)
-	return host_name if side == Side.PLAYER else guest_name
+	if side == Side.PLAYER:
+		return host_name if not host_name.is_empty() else "你"
+	return guest_name if not guest_name.is_empty() else "小妹"
 
 
 static func _side_name(side: int) -> String:
@@ -1325,6 +1334,7 @@ func export_full_snapshot() -> Dictionary:
 		"pvp_allow_custom_cue": pvp_allow_custom_cue,
 		"host_name": host_name,
 		"guest_name": guest_name,
+		"opponent_name": guest_name,
 		"local_side": local_side,
 		"current_turn": current_turn,
 		"breaker_side": breaker_side,

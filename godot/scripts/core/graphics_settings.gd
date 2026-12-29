@@ -51,6 +51,13 @@ const VALID_DRAMATIC_CAM_MODES: Array[String] = [
 	"cinematic",
 ]
 
+const LOBBY_THEME_MODES: Array[String] = [
+	"both",
+	"jianghu",
+	"memphis",
+	"jazz",
+]
+
 const PRESETS := {
 	"low": {
 		"msaa_3d": 0,
@@ -171,6 +178,7 @@ var voice_space: String = "hall"
 var music_enabled: bool = true
 var music_volume: float = 0.45
 var dynamic_hot_music: bool = true
+var lobby_theme_mode: String = "both"
 var haptics_strength: String = "medium"
 var haptics_roll_enabled: bool = true
 
@@ -228,6 +236,13 @@ static func migrate_aim_assist_mode(raw_val: Variant) -> String:
 	return "geometric_pro"
 
 
+static func normalize_lobby_theme_mode(raw_val: Variant) -> String:
+	var s := str(raw_val).strip_edges().to_lower()
+	if LOBBY_THEME_MODES.has(s):
+		return s
+	return "both"
+
+
 func get_save_path() -> String:
 	return _save_path
 
@@ -257,6 +272,7 @@ func reset_defaults() -> void:
 	music_enabled = true
 	music_volume = 0.45
 	dynamic_hot_music = true
+	lobby_theme_mode = "both"
 	haptics_strength = "medium"
 	haptics_roll_enabled = true
 	if is_mobile_platform():
@@ -400,6 +416,8 @@ func set_value(key: String, value: Variant) -> void:
 			music_volume = clampf(float(value), 0.0, 1.0)
 		"dynamic_hot_music":
 			dynamic_hot_music = bool(value)
+		"lobby_theme_mode":
+			lobby_theme_mode = normalize_lobby_theme_mode(value)
 		"haptics_strength":
 			var hs := str(value).to_lower()
 			if hs in ["off", "light", "medium", "strong"]:
@@ -521,6 +539,7 @@ func to_dict() -> Dictionary:
 		"music_enabled": music_enabled,
 		"music_volume": music_volume,
 		"dynamic_hot_music": dynamic_hot_music,
+		"lobby_theme_mode": lobby_theme_mode,
 		"haptics_strength": haptics_strength,
 		"haptics_roll_enabled": haptics_roll_enabled,
 	}
@@ -542,7 +561,7 @@ func from_dict(d: Dictionary) -> void:
 		"stroke_mode", "miscue_enabled", "thumb_arc_profile", "thumb_arc_left_hand", "dramatic_cam_mode",
 		"master_volume", "sfx_volume", "roll_volume",
 		"voice_enabled", "voice_volume", "voice_space",
-		"music_enabled", "music_volume", "dynamic_hot_music",
+		"music_enabled", "music_volume", "dynamic_hot_music", "lobby_theme_mode",
 		"haptics_strength", "haptics_roll_enabled",
 	]:
 		if d.has(k):

@@ -167,6 +167,8 @@ var _ai_end_shot_pending: bool = false
 var _pending_match_over: bool = false
 var _ai_cue_power_ratio: float = 0.0
 var _ai_shot_in_flight: bool = false
+var _ai_early_miss_time: float = -1.0
+var _ai_miss_voiced_this_shot: bool = false
 var _saved_state_for_replay: Dictionary = {}
 var _pending_shot_summary: Dictionary = {}
 var _last_shot_input: Dictionary = {}
@@ -304,8 +306,10 @@ func _ready() -> void:
 		mobile_ctrl.haptic_power_bow_max.connect(haptics.play_power_bow_max)
 		mobile_ctrl.haptic_cancel_zone.connect(haptics.play_cancel_zone_enter)
 		mobile_ctrl.haptic_ui_tap.connect(haptics.play_ui_tap)
-	music.track_changed.connect(func(_info: Dictionary) -> void:
+	music.track_changed.connect(func(info: Dictionary) -> void:
 		settings_menu.set_current_music_track(music.get_current_track_display())
+		if menu_ctrl != null:
+			menu_ctrl.set_lobby_track_info(info, music.is_lobby_vocal_active())
 	)
 	_sync_ui_scale_index_from_settings()
 	_last_applied_cloth_theme = graphics_settings.cloth_theme
@@ -314,8 +318,13 @@ func _ready() -> void:
 	stroke_calibrator.import_profile(graphics_settings.thumb_arc_profile)
 	stroke_calibrator.set_left_hand_mirror(graphics_settings.thumb_arc_left_hand)
 	dramatic_cam.set_mode(graphics_settings.dramatic_cam_mode)
+	music.set_lobby_theme_mode(graphics_settings.lobby_theme_mode)
+	if app_mode == AppMode.MENU:
+		music.set_lobby_mode(true, true)
 	music.start_playback()
 	settings_menu.set_current_music_track(music.get_current_track_display())
+	if menu_ctrl != null:
+		menu_ctrl.set_lobby_track_info(music.get_current_track_info(), music.is_lobby_vocal_active())
 
 	equipment_modal = EquipmentModal.new()
 	equipment_modal.name = "EquipmentModal"
@@ -413,6 +422,7 @@ func _ready() -> void:
 	menu_ctrl.open_glossary_requested.connect(open_stage_glossary)
 	menu_ctrl.open_encyclopedia_requested.connect(func() -> void: open_glossary_encyclopedia(""))
 	menu_ctrl.equipment_requested.connect(open_equipment_modal)
+	menu_ctrl.next_lobby_track_requested.connect(_on_next_lobby_track_requested)
 
 	if lan_discovery != null:
 		lan_discovery.rooms_updated.connect(_on_lan_rooms_updated)
@@ -1300,6 +1310,97 @@ func _sync_tour_coach_and_portrait() -> void:
 			opponent_portrait.hide_portrait()
 
 
+func _compute_ai_early_miss_time(summary: Dictionary) -> float:
+	if not _is_tour_match() or shot_sandbox.active or match_mode == null or match_mode.is_break_shot:
+		return -1.0
+	if str(_ai_plan.get("shot_intent", "")) == "snooker_safety":
+		return -1.0
+	var duration := float(summary.get("duration", 0.0))
+	if duration <= 0.35:
+		return -1.0
+
+	var potted_raw: Array = summary.get("potted_balls", [])
+	var scratched := false
+	var potted_legal := false
+	for bv in potted_raw:
+		var bid := int(bv)
+		if bid == 8:
+			# 8-ball ends the frame -> let frame/match result voice handle it at shot end.
+			return -1.0
+		if bid == 0:
+			scratched = true
+		elif bid >= 1 and bid <= 15:
+			var is_solid := (bid >= 1 and bid <= 7)
+			if match_mode.ai_group == MatchMode.Group.SOLIDS:
+				if is_solid:
+					potted_legal = true
+			elif match_mode.ai_group == MatchMode.Group.STRIPES:
+				if not is_solid:
+					potted_legal = true
+			else:
+				potted_legal = true
+
+	if not scratched and potted_legal:
+		return -1.0
+
+	var events: Array = summary.get("events", [])
+	var t_miss := -1.0
+	if scratched:
+		for ev_v in events:
+			if not (ev_v is Dictionary):
+				continue
+			var ev := ev_v as Dictionary
+			if str(ev.get("type", "")) == "ball_pocketed" and int(ev.get("ball_a", -1)) == 0:
+				t_miss = float(ev.get("time", duration))
+				break
+	else:
+		var t_hit := -1.0
+		var target_id := -1
+		for ev_v in events:
+			if not (ev_v is Dictionary):
+				continue
+			var ev := ev_v as Dictionary
+			if str(ev.get("type", "")) == "ball_ball":
+				var a := int(ev.get("ball_a", -1))
+				var b := int(ev.get("ball_b", -1))
+				if a == 0 or b == 0:
+					t_hit = float(ev.get("time", 0.0))
+					target_id = b if a == 0 else a
+					break
+		if target_id > 0:
+			for ev_v in events:
+				if not (ev_v is Dictionary):
+					continue
+				var ev := ev_v as Dictionary
+				var et := str(ev.get("type", ""))
+				var etime := float(ev.get("time", 0.0))
+				if etime <= t_hit:
+					continue
+				if int(ev.get("ball_a", -1)) == target_id and (et == "ball_jaw" or et == "ball_cushion"):
+					t_miss = etime + (0.12 if et == "ball_jaw" else 0.15)
+					break
+			if t_miss < 0.0:
+				t_miss = minf(duration, t_hit + 0.85)
+		else:
+			for ev_v in events:
+				if not (ev_v is Dictionary):
+					continue
+				var ev := ev_v as Dictionary
+				var et := str(ev.get("type", ""))
+				if int(ev.get("ball_a", -1)) == 0 and (et == "ball_jaw" or et == "ball_cushion"):
+					t_miss = float(ev.get("time", 0.0)) + 0.10
+					break
+			if t_miss < 0.0:
+				t_miss = minf(duration, 0.70)
+
+	if t_miss < 0.0:
+		return -1.0
+	t_miss = maxf(0.15, t_miss)
+	if t_miss >= duration - 0.05:
+		return -1.0
+	return t_miss
+
+
 func _play_tour_opponent_event(
 	event_name: String,
 	queue_mode: bool = false,
@@ -1712,6 +1813,8 @@ func _start_warmup_free_play(table_id: String, aim_mode: String, allow_top_down:
 	app_mode = AppMode.FREE_PLAY
 	active_mode = free_play_mode
 	game_mode = free_play_mode
+	if music != null:
+		music.set_lobby_mode(false)
 	_sync_tour_coach_and_portrait()
 	_apply_rule_policy(warmup_policy, def_aim)
 
@@ -1766,6 +1869,8 @@ func enter_main_menu(keep_lan: bool = false) -> void:
 	active_mode = free_play_mode
 	game_mode = free_play_mode
 	phase = PlayPhase.AIMING
+	if music != null:
+		music.set_lobby_mode(true)
 	_sync_tour_coach_and_portrait()
 	_sync_stroke_and_miscue_runtime()
 	sand_table.clear_all()
@@ -1795,6 +1900,8 @@ func enter_main_menu(keep_lan: bool = false) -> void:
 		progress_store.get_pvp_stats(),
 		_build_ghost_summary_for_menu()
 	)
+	if menu_ctrl != null and music != null:
+		menu_ctrl.set_lobby_track_info(music.get_current_track_info(), music.is_lobby_vocal_active())
 	if not was_in_menu:
 		_play_ui_back_fx()
 	_sync_mobile_and_input_state()
@@ -1824,6 +1931,8 @@ func enter_free_play() -> void:
 	app_mode = AppMode.FREE_PLAY
 	active_mode = free_play_mode
 	game_mode = free_play_mode
+	if music != null:
+		music.set_lobby_mode(false)
 	_sync_tour_coach_and_portrait()
 	_sync_stroke_and_miscue_runtime()
 	sand_table.clear_all()
@@ -2005,6 +2114,8 @@ func _start_pve_match_internal(
 	app_mode = AppMode.PVE_MATCH
 	active_mode = match_mode
 	game_mode = match_mode
+	if music != null:
+		music.set_lobby_mode(false)
 	shot_history.clear()
 	_pending_shot_summary = {}
 	_saved_state_for_replay = {}
@@ -2496,6 +2607,8 @@ func start_ghost_run(cfg: Dictionary) -> bool:
 	app_mode = AppMode.GHOST_CHALLENGE
 	active_mode = ghost_mode
 	game_mode = ghost_mode
+	if music != null:
+		music.set_lobby_mode(false)
 	_sync_tour_coach_and_portrait()
 	shot_history.clear()
 	_pending_shot_summary = {}
@@ -2614,6 +2727,8 @@ func resume_daily_first_ghost(daily_id: String = "") -> bool:
 	app_mode = AppMode.GHOST_CHALLENGE
 	active_mode = ghost_mode
 	game_mode = ghost_mode
+	if music != null:
+		music.set_lobby_mode(false)
 	_sync_tour_coach_and_portrait()
 	shot_history.clear()
 	_pending_shot_summary = {}
@@ -2991,6 +3106,8 @@ func start_weakness_drill(archetype_id: String, _drill_cfg: Dictionary = {}) -> 
 		_cancel_active_actions()
 		_clear_post_shot_analysis_ui(true)
 		_reset_hot_hand_chain(true)
+		if music != null:
+			music.set_lobby_mode(false)
 
 	var drill := WeaknessDrillCatalog.build_drill_state(norm_id, sim_bridge.get_table_geometry())
 	var balls_var: Variant = drill.get("balls", [])
@@ -3420,6 +3537,8 @@ func enter_neon_rush(seed: int = 0) -> void:
 	app_mode = AppMode.NEON_RUSH
 	active_mode = neon_rush_mode
 	game_mode = neon_rush_mode
+	if music != null:
+		music.set_lobby_mode(false)
 	_sync_tour_coach_and_portrait()
 
 	if table_builder != null:
@@ -3634,6 +3753,8 @@ func open_stage_select() -> void:
 	voice.stop_voice()
 	_reset_aim_idle_timer()
 	app_mode = AppMode.MENU
+	if music != null:
+		music.set_lobby_mode(true)
 	_sync_tour_coach_and_portrait()
 	sand_table.clear_all()
 	aim_assist.clear()
@@ -3675,6 +3796,8 @@ func start_challenge_stage(stage_idx: int, show_sand_table: bool = true, mastery
 	app_mode = AppMode.CHALLENGE
 	active_mode = challenge_mode
 	game_mode = challenge_mode
+	if music != null:
+		music.set_lobby_mode(false)
 	_sync_tour_coach_and_portrait()
 	challenge_mode.set_mastery_trial(mastery_trial)
 	var acad_policy := SessionRulePolicy.for_academy(mastery_trial)
@@ -3752,6 +3875,8 @@ func start_coach_guided() -> void:
 	app_mode = AppMode.CHALLENGE
 	active_mode = challenge_mode
 	game_mode = challenge_mode
+	if music != null:
+		music.set_lobby_mode(false)
 	_sync_tour_coach_and_portrait()
 	current_state = challenge_mode.start_stage(stage, false)
 	challenge_mode.set_guided_mode(true)
@@ -3792,6 +3917,8 @@ func start_challenge_solo() -> void:
 	app_mode = AppMode.CHALLENGE
 	active_mode = challenge_mode
 	game_mode = challenge_mode
+	if music != null:
+		music.set_lobby_mode(false)
 	_sync_tour_coach_and_portrait()
 	challenge_mode.set_guided_mode(false)
 	_apply_stage_start_aim(stage)
@@ -4260,8 +4387,12 @@ func trigger_shot(custom_speed: float = -1.0, from_ai: bool = false) -> Dictiona
 		)
 	)
 	voice.reset_queued_sequence()
+	_ai_early_miss_time = -1.0
+	_ai_miss_voiced_this_shot = false
 	if not from_ai:
 		voice.stop_voice()
+	elif _is_tour_match():
+		_ai_early_miss_time = _compute_ai_early_miss_time(summary)
 	_reset_aim_idle_timer()
 	if not from_ai:
 		var pull := 0.025 + clampf((speed - MIN_POWER) / (MAX_POWER - MIN_POWER), 0.0, 1.0) * 0.28
@@ -4994,6 +5125,8 @@ func enter_lan_pvp_match(payload: Dictionary) -> void:
 	app_mode = AppMode.LAN_PVP
 	active_mode = match_mode
 	game_mode = match_mode
+	if music != null:
+		music.set_lobby_mode(false)
 	_sync_tour_coach_and_portrait()
 	shot_history.clear()
 	_pending_shot_summary = {}
@@ -6035,6 +6168,10 @@ func _on_graphics_settings_changed() -> void:
 	_last_applied_cloth_theme = graphics_settings.cloth_theme
 	_sync_ui_scale_index_from_settings()
 	graphics_mgr.apply_all(graphics_settings)
+	if music != null:
+		music.set_lobby_theme_mode(graphics_settings.lobby_theme_mode)
+		if menu_ctrl != null:
+			menu_ctrl.set_lobby_track_info(music.get_current_track_info(), music.is_lobby_vocal_active())
 	if not cloth_changed and table_builder != null and sim_bridge != null and sim_bridge.is_ready():
 		var active_prof := sim_bridge.get_active_physics_profile()
 		var table_p: Variant = active_prof.get("table_profile", {})
@@ -6059,8 +6196,27 @@ func _on_next_music_requested() -> void:
 		if settings_menu != null and settings_menu.is_open():
 			settings_menu.refresh_from_settings()
 		graphics_settings.save_settings()
-	music.next_track()
+	if app_mode == AppMode.MENU and music.is_lobby_vocal_active():
+		music.next_lobby_track()
+	else:
+		music.next_track()
 	hud.show_banner("♪ 正在播放：" + music.get_current_track_display(), Color(0.98, 0.86, 0.50), 2.2)
+
+
+func _on_next_lobby_track_requested() -> void:
+	if music == null:
+		return
+	if not graphics_settings.music_enabled:
+		graphics_settings.set_value("music_enabled", true)
+		graphics_mgr.apply_all(graphics_settings)
+		if settings_menu != null and settings_menu.is_open():
+			settings_menu.refresh_from_settings()
+		graphics_settings.save_settings()
+	music.next_lobby_track()
+	if audio != null:
+		audio.play_ui_tab()
+	if haptics != null:
+		haptics.pulse_ui_tab()
 
 
 func _on_stroke_mode_changed(mode: String) -> void:
@@ -6512,6 +6668,14 @@ func _process(delta: float) -> void:
 					if coach_avatar != null:
 						coach_avatar.end_pve_shot()
 		var t := replay_ctrl.advance(delta)
+		if phase == PlayPhase.SIMULATING and not replay_ctrl.is_replay and _ai_shot_in_flight and not _ai_miss_voiced_this_shot and _ai_early_miss_time >= 0.0:
+			if replay_ctrl.physics_time >= _ai_early_miss_time:
+				_ai_miss_voiced_this_shot = true
+				_ai_early_miss_time = -1.0
+				if _is_tour_match():
+					if opponent_portrait != null:
+						opponent_portrait.set_ai_turn_active(false)
+					_play_tour_opponent_event("ai_miss", false, "rage", 4.6)
 		if phase == PlayPhase.SIMULATING:
 			var sample := sim_bridge.sample_last_shot(t)
 			if not sample.is_empty():
@@ -7396,12 +7560,6 @@ func _on_playback_finished(was_replay: bool) -> void:
 				var next_f := match_mode.frame_index + 1
 				var next_breaker := match_mode.series.compute_breaker_for_frame(next_f)
 				var opp_name := _get_pve_opponent_short_name()
-				var opp_full_name := opp_name
-				if not match_mode.tour_station_id.is_empty():
-					var st_info := TourCatalog.get_station(match_mode.tour_station_id)
-					var persona := str(st_info.get("ai_persona_name", "")).strip_edges()
-					if not persona.is_empty():
-						opp_full_name = persona
 				var clear_badge := ""
 				if frame_player_won:
 					if is_bnr:
@@ -7420,7 +7578,7 @@ func _on_playback_finished(was_replay: bool) -> void:
 					"next_frame": next_f,
 					"next_breaker_side": next_breaker,
 					"next_breaker_name": "你" if next_breaker == MatchMode.Side.PLAYER else opp_name,
-					"opponent_name": opp_full_name,
+					"opponent_name": opp_name,
 					"is_break_and_run": is_bnr and frame_player_won,
 					"is_run_out": is_ro and frame_player_won,
 					"clear_badge": clear_badge,
@@ -7510,12 +7668,15 @@ func _on_playback_finished(was_replay: bool) -> void:
 				if _is_tour_match():
 					if opponent_portrait != null:
 						opponent_portrait.set_ai_turn_active(false)
-					_play_tour_opponent_event("ai_miss", false, "rage", 4.6)
+					if not _ai_miss_voiced_this_shot:
+						_play_tour_opponent_event("ai_miss", false, "rage", 4.6)
 				else:
 					if coach_avatar != null and coach_avatar.is_effectively_enabled():
 						coach_avatar.end_pve_shot()
 						coach_avatar.trigger_reaction("tease")
 					voice.play_pve_ai_miss()
+				_ai_early_miss_time = -1.0
+				_ai_miss_voiced_this_shot = false
 
 			camera_rig.end_shot()
 			user_elevation_deg = 3.0

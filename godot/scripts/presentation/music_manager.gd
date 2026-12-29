@@ -60,9 +60,28 @@ const HOT_TRACKS: Dictionary = {
 	},
 }
 
+const LOBBY_TRACKS: Array[Dictionary] = [
+	{
+		"id": "lobby_jianghu",
+		"file": "bgm_lobby_01_jianghu.ogg",
+		"title_cn": "一杆惊江湖 · 国风江湖",
+		"short_cn": "一杆惊江湖",
+	},
+	{
+		"id": "lobby_memphis",
+		"file": "bgm_lobby_02_memphis.ogg",
+		"title_cn": "八方清台 · 岭南孟菲斯",
+		"short_cn": "八方清台",
+	},
+]
+
+const LOBBY_THEME_MODES: Array[String] = ["both", "jianghu", "memphis", "jazz"]
+
 const SILENT_DB := -60.0
 const INITIAL_FADE_IN_SEC := 1.6
 const RESUME_FADE_IN_SEC := 0.8
+const LOBBY_TRANSITION_FADE_SEC := 1.2
+const LOBBY_SKIP_FADE_SEC := 0.6
 const AUTO_CROSSFADE_LEAD_SEC := 2.4
 const MIN_AUTO_CROSSFADE_LEN_SEC := 8.0
 const HOT_FADE_IN_SEC := {
@@ -79,6 +98,7 @@ const DUCK_RELEASE_DB_PER_SEC := 10.0
 
 var loaded_track_count: int = 0
 var loaded_hot_track_count: int = 0
+var loaded_lobby_track_count: int = 0
 var current_track_idx: int = 0
 
 var _audio_available: bool = true
@@ -87,6 +107,11 @@ var _dynamic_music_enabled: bool = true
 var _music_volume: float = 0.45
 var _app_paused: bool = false
 var _started: bool = false
+
+var _in_lobby: bool = false
+var _lobby_vocal_active: bool = false
+var _lobby_theme_mode: String = "both"
+var _lobby_track_idx: int = 0
 
 var _requested_hot_tier: int = 0
 var _active_hot_tier: int = 0
@@ -99,6 +124,8 @@ var _streams: Array[AudioStream] = []
 var _missing_tracks: Array[String] = []
 var _hot_streams: Dictionary = {} # int (1..3) -> AudioStream
 var _missing_hot_tracks: Array[String] = []
+var _lobby_streams: Array[AudioStream] = []
+var _missing_lobby_tracks: Array[String] = []
 var _playlist_order: Array[int] = []
 var _playlist_pos: int = 0
 
@@ -178,7 +205,7 @@ func _process(delta: float) -> void:
 			_fading_in_only = false
 			_set_deck_gain(_active_deck, 1.0)
 
-	# Automatic end-of-track crossfade (Lounge Jazz only; hot tracks loop seamlessly).
+	# Automatic end-of-track crossfade (Lobby Vocal & Lounge Jazz; hot tracks loop seamlessly).
 	if _started and _active_hot_tier == 0 and not _crossfading and _music_enabled and _music_volume > 0.001:
 		var active_p := _players[_active_deck]
 		if active_p.playing and not active_p.stream_paused and active_p.stream != null:
@@ -186,7 +213,10 @@ func _process(delta: float) -> void:
 			if stream_len > MIN_AUTO_CROSSFADE_LEN_SEC:
 				var remaining := stream_len - active_p.get_playback_position()
 				if remaining <= AUTO_CROSSFADE_LEAD_SEC:
-					next_track(AUTO_CROSSFADE_LEAD_SEC)
+					if _lobby_vocal_active:
+						_advance_lobby_track_auto(AUTO_CROSSFADE_LEAD_SEC)
+					else:
+						next_track(AUTO_CROSSFADE_LEAD_SEC)
 
 
 func get_loaded_track_count() -> int:
@@ -211,6 +241,87 @@ func get_expected_hot_track_count() -> int:
 
 func get_missing_hot_tracks() -> Array[String]:
 	return _missing_hot_tracks.duplicate()
+
+
+func get_loaded_lobby_track_count() -> int:
+	return loaded_lobby_track_count
+
+
+func get_expected_lobby_track_count() -> int:
+	return LOBBY_TRACKS.size()
+
+
+func get_missing_lobby_tracks() -> Array[String]:
+	return _missing_lobby_tracks.duplicate()
+
+
+func is_lobby_vocal_active() -> bool:
+	return _lobby_vocal_active
+
+
+func is_in_lobby() -> bool:
+	return _in_lobby
+
+
+func get_lobby_theme_mode() -> String:
+	return _lobby_theme_mode
+
+
+func set_lobby_theme_mode(mode: String) -> void:
+	var norm := mode.strip_edges().to_lower()
+	if not LOBBY_THEME_MODES.has(norm):
+		norm = "both"
+	_lobby_theme_mode = norm
+	if not _in_lobby:
+		return
+	if norm == "jazz":
+		if _lobby_vocal_active:
+			_transition_to_lounge(LOBBY_TRANSITION_FADE_SEC, false)
+		return
+	if loaded_lobby_track_count <= 0:
+		return
+	var target_idx := _resolve_lobby_idx_for_mode(norm)
+	if _lobby_vocal_active and _lobby_track_idx == target_idx:
+		return
+	var fade_sec := LOBBY_SKIP_FADE_SEC if _lobby_vocal_active else LOBBY_TRANSITION_FADE_SEC
+	_transition_to_lobby_track(target_idx, fade_sec, false)
+
+
+func set_lobby_mode(in_lobby: bool, instant: bool = false) -> void:
+	_in_lobby = in_lobby
+	if in_lobby:
+		_requested_hot_tier = 0
+		_active_hot_tier = 0
+		var want_vocal := (_lobby_theme_mode != "jazz") and (loaded_lobby_track_count > 0)
+		if want_vocal:
+			var target_idx := _resolve_lobby_idx_for_mode(_lobby_theme_mode)
+			if _lobby_vocal_active and _lobby_track_idx == target_idx and _started:
+				return
+			var fade_sec := INITIAL_FADE_IN_SEC if instant else LOBBY_TRANSITION_FADE_SEC
+			_transition_to_lobby_track(target_idx, fade_sec, instant)
+		else:
+			if _lobby_vocal_active:
+				_transition_to_lounge(INITIAL_FADE_IN_SEC if instant else LOBBY_TRANSITION_FADE_SEC, instant)
+			elif not _started:
+				start_playback()
+	else:
+		if not _lobby_vocal_active:
+			return
+		_transition_to_lounge(INITIAL_FADE_IN_SEC if instant else LOBBY_TRANSITION_FADE_SEC, instant)
+
+
+func next_lobby_track(fade_sec: float = LOBBY_SKIP_FADE_SEC) -> Dictionary:
+	if loaded_lobby_track_count <= 0 or LOBBY_TRACKS.is_empty():
+		return next_track(fade_sec)
+	var target_idx := _lobby_track_idx
+	if _lobby_vocal_active:
+		target_idx = _pick_next_loaded_lobby_idx(_lobby_track_idx)
+	else:
+		target_idx = clampi(_lobby_track_idx, 0, LOBBY_TRACKS.size() - 1)
+		if _get_lobby_stream(target_idx) == null:
+			target_idx = _pick_first_loaded_lobby_idx()
+	_transition_to_lobby_track(target_idx, maxf(0.15, fade_sec), false)
+	return get_current_track_info()
 
 
 func get_hot_tier() -> int:
@@ -238,15 +349,26 @@ func set_hot_tier(tier: int, instant: bool = false) -> void:
 
 
 func get_current_track_info() -> Dictionary:
+	if _lobby_vocal_active and not LOBBY_TRACKS.is_empty():
+		var lidx := clampi(_lobby_track_idx, 0, LOBBY_TRACKS.size() - 1)
+		var lobby_info: Dictionary = LOBBY_TRACKS[lidx].duplicate()
+		lobby_info["tier"] = -1
+		lobby_info["category"] = "lobby_vocal"
+		lobby_info["is_lobby_vocal"] = true
+		return lobby_info
 	if _active_hot_tier > 0 and HOT_TRACKS.has(_active_hot_tier):
 		var hot_info: Dictionary = (HOT_TRACKS[_active_hot_tier] as Dictionary).duplicate()
 		hot_info["tier"] = _active_hot_tier
+		hot_info["category"] = "hot"
+		hot_info["is_lobby_vocal"] = false
 		return hot_info
 	if TRACKS.is_empty():
 		return {}
 	var idx := clampi(current_track_idx, 0, TRACKS.size() - 1)
 	var lounge_info: Dictionary = TRACKS[idx].duplicate()
 	lounge_info["tier"] = 0
+	lounge_info["category"] = "lounge"
+	lounge_info["is_lobby_vocal"] = false
 	return lounge_info
 
 
@@ -254,7 +376,11 @@ func get_current_track_display() -> String:
 	var info := get_current_track_info()
 	if info.is_empty():
 		return ""
-	return "%s (%s)" % [str(info.get("title_cn", "")), str(info.get("title_en", ""))]
+	var cn := str(info.get("title_cn", ""))
+	var en := str(info.get("title_en", ""))
+	if en.is_empty():
+		return cn
+	return "%s (%s)" % [cn, en]
 
 
 func is_voice_ducking() -> bool:
@@ -336,6 +462,7 @@ func get_music_settings() -> Dictionary:
 		"enabled": _music_enabled,
 		"volume": _music_volume,
 		"dynamic_hot_music": _dynamic_music_enabled,
+		"lobby_theme_mode": _lobby_theme_mode,
 	}
 
 
@@ -364,6 +491,7 @@ func next_track(fade_sec: float = 1.1) -> Dictionary:
 			_playlist_pos = 0
 
 	current_track_idx = _playlist_order[_playlist_pos]
+	_lobby_vocal_active = false
 	_active_hot_tier = 0
 	_requested_hot_tier = 0
 	_saved_lounge_pos = 0.0
@@ -393,12 +521,113 @@ func next_track(fade_sec: float = 1.1) -> Dictionary:
 
 
 func _resolve_effective_hot_tier(requested: int) -> int:
+	if _lobby_vocal_active:
+		return 0
 	var clamped := clampi(requested, 0, 3)
 	if clamped <= 0 or not _dynamic_music_enabled:
 		return 0
 	if _hot_streams.get(clamped) != null:
 		return clamped
 	return 0
+
+
+func _resolve_lobby_idx_for_mode(mode: String) -> int:
+	if LOBBY_TRACKS.is_empty():
+		return 0
+	var desired := clampi(_lobby_track_idx, 0, LOBBY_TRACKS.size() - 1)
+	if mode == "jianghu":
+		desired = 0
+	elif mode == "memphis":
+		desired = mini(1, LOBBY_TRACKS.size() - 1)
+	if _get_lobby_stream(desired) != null:
+		return desired
+	return _pick_first_loaded_lobby_idx()
+
+
+func _pick_first_loaded_lobby_idx() -> int:
+	for i in range(_lobby_streams.size()):
+		if _lobby_streams[i] != null:
+			return i
+	return 0
+
+
+func _pick_next_loaded_lobby_idx(cur_idx: int) -> int:
+	var n := LOBBY_TRACKS.size()
+	if n <= 1:
+		return 0
+	for step in range(1, n + 1):
+		var cand := (cur_idx + step) % n
+		if _get_lobby_stream(cand) != null:
+			return cand
+	return clampi(cur_idx, 0, n - 1)
+
+
+func _transition_to_lobby_track(target_idx: int, fade_sec: float, soft_start: bool) -> void:
+	if not _lobby_vocal_active and _active_hot_tier == 0 and _started:
+		_capture_lounge_position()
+	_lobby_track_idx = clampi(target_idx, 0, maxi(0, LOBBY_TRACKS.size() - 1))
+	_lobby_vocal_active = true
+	_active_hot_tier = 0
+	_requested_hot_tier = 0
+	_started = true
+
+	if _audio_available and _players.size() >= 2:
+		if _music_enabled and _music_volume > 0.001 and not _app_paused:
+			var target_stream := _get_lobby_stream(_lobby_track_idx)
+			if target_stream != null:
+				var active_p := _players[_active_deck]
+				if not soft_start and active_p.playing and not active_p.stream_paused:
+					_begin_crossfade_stream(target_stream, fade_sec, 0.0)
+				else:
+					_start_deck_fade_in_stream(_active_deck, target_stream, maxf(0.15, fade_sec), 0.0)
+		else:
+			_stop_all_decks_silent()
+
+	track_changed.emit(get_current_track_info())
+
+
+func _transition_to_lounge(fade_sec: float, soft_start: bool) -> void:
+	_lobby_vocal_active = false
+	_active_hot_tier = 0
+	_requested_hot_tier = 0
+	if _playlist_order.is_empty():
+		_build_initial_playlist()
+	current_track_idx = _playlist_order[_playlist_pos]
+	_started = true
+
+	if _audio_available and _players.size() >= 2:
+		if _music_enabled and _music_volume > 0.001 and not _app_paused:
+			var target_stream := _get_stream(current_track_idx)
+			if target_stream != null:
+				var active_p := _players[_active_deck]
+				if not soft_start and active_p.playing and not active_p.stream_paused:
+					_begin_crossfade_stream(target_stream, fade_sec, _saved_lounge_pos)
+				else:
+					_start_deck_fade_in_stream(_active_deck, target_stream, maxf(0.15, fade_sec), _saved_lounge_pos)
+		else:
+			_stop_all_decks_silent()
+
+	track_changed.emit(get_current_track_info())
+
+
+func _advance_lobby_track_auto(fade_sec: float) -> void:
+	if not _lobby_vocal_active or loaded_lobby_track_count <= 0:
+		next_track(fade_sec)
+		return
+	var next_idx := _lobby_track_idx
+	if _lobby_theme_mode == "both":
+		next_idx = _pick_next_loaded_lobby_idx(_lobby_track_idx)
+	_transition_to_lobby_track(next_idx, fade_sec, false)
+
+
+func _stop_all_decks_silent() -> void:
+	_crossfading = false
+	_fading_in_only = false
+	for p in _players:
+		p.stop()
+		p.stream_paused = false
+	_set_deck_gain(0, 0.0)
+	_set_deck_gain(1, 0.0)
 
 
 func _capture_lounge_position() -> void:
@@ -419,6 +648,10 @@ func _clamp_stream_pos(stream: AudioStream, pos: float) -> float:
 
 
 func _get_active_stream() -> AudioStream:
+	if _lobby_vocal_active:
+		var ls := _get_lobby_stream(_lobby_track_idx)
+		if ls != null:
+			return ls
 	if _active_hot_tier > 0:
 		return _hot_streams.get(_active_hot_tier, null) as AudioStream
 	return _get_stream(current_track_idx)
@@ -540,7 +773,10 @@ func _on_player_finished(deck_idx: int) -> void:
 		return
 	if not _music_enabled or _music_volume <= 0.001:
 		return
-	next_track(1.1)
+	if _lobby_vocal_active:
+		_advance_lobby_track_auto(1.1)
+	else:
+		next_track(1.1)
 
 
 func _build_initial_playlist() -> void:
@@ -576,10 +812,13 @@ func _reshuffle_cycle(last_played_idx: int) -> void:
 func _load_all_tracks() -> void:
 	loaded_track_count = 0
 	loaded_hot_track_count = 0
+	loaded_lobby_track_count = 0
 	_missing_tracks.clear()
 	_streams.clear()
 	_hot_streams.clear()
 	_missing_hot_tracks.clear()
+	_lobby_streams.clear()
+	_missing_lobby_tracks.clear()
 
 	for entry in TRACKS:
 		var filename := str(entry.get("file", ""))
@@ -620,11 +859,37 @@ func _load_all_tracks() -> void:
 			_missing_hot_tracks.append(hot_file)
 			push_warning("Dynamic hot music asset is not AudioStream: " + hot_path)
 
+	for lentry in LOBBY_TRACKS:
+		var lfile := str(lentry.get("file", ""))
+		var lpath := MUSIC_DIR + lfile
+		if not ResourceLoader.exists(lpath):
+			_missing_lobby_tracks.append(lfile)
+			_lobby_streams.append(null)
+			push_warning("Missing lobby vocal music asset: " + lpath)
+			continue
+		var lres: Resource = load(lpath)
+		if lres is AudioStream:
+			var lstream := lres as AudioStream
+			if lstream is AudioStreamOggVorbis:
+				(lstream as AudioStreamOggVorbis).loop = false
+			_lobby_streams.append(lstream)
+			loaded_lobby_track_count += 1
+		else:
+			_missing_lobby_tracks.append(lfile)
+			_lobby_streams.append(null)
+			push_warning("Lobby vocal music asset is not AudioStream: " + lpath)
+
 
 func _get_stream(idx: int) -> AudioStream:
 	if idx < 0 or idx >= _streams.size():
 		return null
 	return _streams[idx]
+
+
+func _get_lobby_stream(idx: int) -> AudioStream:
+	if idx < 0 or idx >= _lobby_streams.size():
+		return null
+	return _lobby_streams[idx]
 
 
 func _ensure_music_bus() -> void:

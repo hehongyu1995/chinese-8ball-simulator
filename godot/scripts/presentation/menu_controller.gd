@@ -36,6 +36,7 @@ signal replay_briefing_voice_requested()
 signal open_glossary_requested(term_ids: Array, focus_term_id: String)
 signal open_encyclopedia_requested()
 signal equipment_requested()
+signal next_lobby_track_requested()
 
 var _ui_font: Font = null
 var _root: Control = null
@@ -150,6 +151,14 @@ var _mob_eq_tip_lbl: Label = null
 var _mob_brief_stars_box: HBoxContainer = null
 var _mob_res_stars_box: HBoxContainer = null
 var _mob_portrait_tex_cache: Dictionary = {}
+var _mob_jukebox_btn: Button = null
+var _mob_jukebox_icon: TextureRect = null
+var _mob_jukebox_title_lbl: Label = null
+var _mob_jukebox_skip_lbl: Label = null
+var _mob_jukebox_chevron: TextureRect = null
+var _lobby_jukebox_text: String = "一杆惊江湖"
+var _cached_lobby_track_info: Dictionary = {}
+var _cached_lobby_is_vocal: bool = true
 
 
 class _MobileLobbyBackdrop extends Control:
@@ -509,6 +518,62 @@ func set_equipment_summary(table_name: String, cue_name: String, tip_name: Strin
 	_equipment_summary_lbl.text = "◆ %s · %s · %s" % [t, c, tp]
 
 
+func set_lobby_track_info(info: Dictionary, is_vocal: bool) -> void:
+	_cached_lobby_track_info = info.duplicate()
+	_cached_lobby_is_vocal = is_vocal
+	var short_text := "爵士酒廊"
+	if is_vocal:
+		short_text = str(info.get("short_cn", "")).strip_edges()
+		if short_text.is_empty():
+			var full_cn := str(info.get("title_cn", "")).strip_edges()
+			short_text = full_cn.split("·")[0].strip_edges() if not full_cn.is_empty() else "一杆惊江湖"
+	_lobby_jukebox_text = short_text
+	if _mob_jukebox_title_lbl != null:
+		_mob_jukebox_title_lbl.text = short_text
+	_refresh_mobile_jukebox_style()
+
+
+func get_lobby_track_label_text() -> String:
+	return _lobby_jukebox_text
+
+
+func _refresh_mobile_jukebox_style() -> void:
+	if _mob_jukebox_btn == null:
+		return
+	var accent := MobileUiTheme.NEON_LIME if _cached_lobby_is_vocal else MobileUiTheme.CYBER_CYAN
+	var border_col := MobileUiTheme.NEON_LIME if _cached_lobby_is_vocal else MobileUiTheme.BORDER_STRONG
+	var norm := MobileUiTheme.make_panel_style(Color(0.064, 0.078, 0.112, 0.94), border_col, 1, 0, 3, Vector2(3, 3))
+	norm.border_width_left = 4
+	norm.content_margin_left = 10
+	norm.content_margin_right = 10
+	norm.content_margin_top = 4
+	norm.content_margin_bottom = 4
+	var hov := MobileUiTheme.make_panel_style(MobileUiTheme.BG_ELEVATED, accent, 1, 0, 3, Vector2(3, 3))
+	hov.border_width_left = 4
+	hov.content_margin_left = 10
+	hov.content_margin_right = 10
+	hov.content_margin_top = 4
+	hov.content_margin_bottom = 4
+	var prs := MobileUiTheme.make_panel_style(MobileUiTheme.BG_PANEL, accent, 1, 0, 3, Vector2(1, 1))
+	prs.border_width_left = 4
+	prs.content_margin_left = 10
+	prs.content_margin_right = 10
+	prs.content_margin_top = 4
+	prs.content_margin_bottom = 4
+	_mob_jukebox_btn.add_theme_stylebox_override("normal", norm)
+	_mob_jukebox_btn.add_theme_stylebox_override("hover", hov)
+	_mob_jukebox_btn.add_theme_stylebox_override("pressed", prs)
+	_mob_jukebox_btn.add_theme_stylebox_override("focus", StyleBoxEmpty.new())
+	if _mob_jukebox_icon != null:
+		_mob_jukebox_icon.modulate = accent
+	if _mob_jukebox_title_lbl != null:
+		_mob_jukebox_title_lbl.add_theme_color_override("font_color", MobileUiTheme.TEXT_PRIMARY if _cached_lobby_is_vocal else MobileUiTheme.TEXT_SECONDARY)
+	if _mob_jukebox_skip_lbl != null:
+		_mob_jukebox_skip_lbl.add_theme_color_override("font_color", accent)
+	if _mob_jukebox_chevron != null:
+		_mob_jukebox_chevron.modulate = accent
+
+
 func set_rank_badge(tier: int, rank_name: String, tour_cleared: int = 0) -> void:
 	_cached_rank_tier = maxi(1, tier)
 	_cached_rank_name = rank_name.strip_edges() if not rank_name.strip_edges().is_empty() else "初入球房"
@@ -577,6 +642,10 @@ static func get_all_static_ui_strings() -> Array[String]:
 		"你已准备第 2 局，等待对手播放完毕并准备…",
 		"▶ 对手已就绪 · 进入第 2 局",
 		"对手已准备就绪，等你点击进入第 2 局！",
+		"一杆惊江湖",
+		"八方清台",
+		"爵士酒廊",
+		"切歌",
 	]
 
 
@@ -852,17 +921,29 @@ func show_match_result(match_snapshot: Dictionary, pve_stats: Dictionary) -> voi
 	var win_reason := str(match_snapshot.get("win_reason", ""))
 	var rounds := maxi(1, int(match_snapshot.get("turn_index", 1)) - 1)
 
+	var opp_name := ""
+	var tour_st_id := str(match_snapshot.get("tour_station_id", "")).strip_edges()
+	if not tour_st_id.is_empty():
+		var opp_meta := OpponentCatalog.get_opponent_for_station(tour_st_id)
+		opp_name = str(opp_meta.get("short_name", opp_meta.get("display_name", ""))).strip_edges()
+	if opp_name.is_empty():
+		var snap_opp := str(match_snapshot.get("opponent_name", match_snapshot.get("guest_name", ""))).strip_edges()
+		if not snap_opp.is_empty() and snap_opp != "小妹":
+			opp_name = snap_opp
+	var right_hdr_name := opp_name if not opp_name.is_empty() else "陪练小妹"
+	var lose_opp_name := opp_name if not opp_name.is_empty() else "小妹"
+
 	if _mres_left_hdr_lbl != null:
 		_mres_left_hdr_lbl.text = "我"
 	if _mres_right_hdr_lbl != null:
-		_mres_right_hdr_lbl.text = "陪练小妹"
+		_mres_right_hdr_lbl.text = right_hdr_name
 
 	if _mres_title_lbl != null:
 		if is_mob:
-			_mres_title_lbl.text = "本局胜利！" if player_won else "对手拿下本局"
+			_mres_title_lbl.text = "本局胜利！" if player_won else ("%s拿下本局" % lose_opp_name)
 			_mres_title_lbl.add_theme_color_override("font_color", MobileUiTheme.NEON_LIME if player_won else MobileUiTheme.STREET_ORANGE)
 		else:
-			_mres_title_lbl.text = "◆ 本局胜利！" if player_won else "小妹拿下本局"
+			_mres_title_lbl.text = "◆ 本局胜利！" if player_won else ("%s拿下本局" % lose_opp_name)
 			_mres_title_lbl.add_theme_color_override("font_color", Color(0.32, 0.96, 0.68) if player_won else Color(1.0, 0.72, 0.34))
 	var race_to := int(match_snapshot.get("race_to", 1))
 	var p_frames := int(match_snapshot.get("player_frames", -1))
@@ -1020,10 +1101,10 @@ func show_frame_result_modal(info: Dictionary) -> void:
 
 	if _fres_title_lbl != null:
 		if is_mob:
-			_fres_title_lbl.text = "本局拿下！" if player_won else "对手赢下本局"
+			_fres_title_lbl.text = "本局拿下！" if player_won else ("%s赢下本局" % opp_name)
 			_fres_title_lbl.add_theme_color_override("font_color", MobileUiTheme.NEON_LIME if player_won else MobileUiTheme.STREET_ORANGE)
 		else:
-			_fres_title_lbl.text = "◆ 本局拿下！" if player_won else "对手赢下本局"
+			_fres_title_lbl.text = "◆ 本局拿下！" if player_won else ("%s赢下本局" % opp_name)
 			_fres_title_lbl.add_theme_color_override("font_color", Color(0.32, 0.96, 0.68) if player_won else Color(1.0, 0.72, 0.34))
 	if _fres_score_lbl != null:
 		_fres_score_lbl.text = "你  %d : %d  %s（抢 %d 局）" % [p_frames, a_frames, opp_name, race_to]
@@ -1977,6 +2058,65 @@ func _build_main_menu_mobile() -> void:
 	tool_hb.add_theme_constant_override("separation", 8)
 	tool_hb.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	top_row.add_child(tool_hb)
+
+	# Scheme B Neon Lobby Jukebox Pill (ic_volume + Track Short Title + mini 切歌 cue)
+	_mob_jukebox_btn = Button.new()
+	_mob_jukebox_btn.name = "MobileLobbyJukeboxBtn"
+	_mob_jukebox_btn.text = ""
+	_mob_jukebox_btn.focus_mode = Control.FOCUS_NONE
+	_mob_jukebox_btn.mouse_filter = Control.MOUSE_FILTER_STOP
+	_mob_jukebox_btn.custom_minimum_size = Vector2(204, 42)
+	_mob_jukebox_btn.pressed.connect(func() -> void: next_lobby_track_requested.emit())
+	tool_hb.add_child(_mob_jukebox_btn)
+
+	var jb_hb := HBoxContainer.new()
+	jb_hb.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	jb_hb.offset_left = 12
+	jb_hb.offset_right = -10
+	jb_hb.offset_top = 4
+	jb_hb.offset_bottom = -4
+	jb_hb.alignment = BoxContainer.ALIGNMENT_CENTER
+	jb_hb.add_theme_constant_override("separation", 7)
+	jb_hb.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_mob_jukebox_btn.add_child(jb_hb)
+
+	_mob_jukebox_icon = MobileUiTheme.make_icon_rect("volume", 15, MobileUiTheme.NEON_LIME)
+	jb_hb.add_child(_mob_jukebox_icon)
+
+	_mob_jukebox_title_lbl = Label.new()
+	_mob_jukebox_title_lbl.name = "MobileJukeboxTitleLabel"
+	_mob_jukebox_title_lbl.text = _lobby_jukebox_text
+	_mob_jukebox_title_lbl.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_mob_jukebox_title_lbl.add_theme_font_override("font", MobileUiTheme.get_bold_font())
+	_mob_jukebox_title_lbl.add_theme_font_size_override("font_size", 13)
+	_mob_jukebox_title_lbl.add_theme_color_override("font_color", MobileUiTheme.TEXT_PRIMARY)
+	jb_hb.add_child(_mob_jukebox_title_lbl)
+
+	var jb_sep := ColorRect.new()
+	jb_sep.custom_minimum_size = Vector2(1, 16)
+	jb_sep.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	jb_sep.color = MobileUiTheme.BORDER_STRONG
+	jb_sep.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	jb_hb.add_child(jb_sep)
+
+	var jb_skip_hb := HBoxContainer.new()
+	jb_skip_hb.alignment = BoxContainer.ALIGNMENT_CENTER
+	jb_skip_hb.add_theme_constant_override("separation", 2)
+	jb_skip_hb.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	jb_hb.add_child(jb_skip_hb)
+
+	_mob_jukebox_skip_lbl = Label.new()
+	_mob_jukebox_skip_lbl.text = "切歌"
+	_mob_jukebox_skip_lbl.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_mob_jukebox_skip_lbl.add_theme_font_override("font", MobileUiTheme.get_bold_font())
+	_mob_jukebox_skip_lbl.add_theme_font_size_override("font_size", 11)
+	_mob_jukebox_skip_lbl.add_theme_color_override("font_color", MobileUiTheme.NEON_LIME)
+	jb_skip_hb.add_child(_mob_jukebox_skip_lbl)
+
+	_mob_jukebox_chevron = MobileUiTheme.make_icon_rect("chevron_right", 12, MobileUiTheme.NEON_LIME)
+	jb_skip_hb.add_child(_mob_jukebox_chevron)
+
+	_refresh_mobile_jukebox_style()
 
 	var tb_eq := _make_mob_btn("cue", "器材", "dark", 14, func() -> void: equipment_requested.emit())
 	tb_eq.custom_minimum_size = Vector2(88, 42)

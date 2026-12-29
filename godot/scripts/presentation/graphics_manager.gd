@@ -263,6 +263,7 @@ func apply_all(s: GraphicsSettings, force_vr: bool = false) -> void:
 	if _music_mgr != null:
 		_music_mgr.set_music_settings(s.music_enabled, s.music_volume)
 		_music_mgr.set_dynamic_music_enabled(s.dynamic_hot_music)
+		_music_mgr.set_lobby_theme_mode(s.lobby_theme_mode)
 
 	if _coach_avatar != null:
 		if is_vr:

@@ -1392,9 +1392,11 @@ func update_match_hud(snapshot: Dictionary, ai_status_text: String = "", extra_b
 		if short_opp_name == "小妹" and not persona.is_empty():
 			short_opp_name = persona
 	if opp_title_name.is_empty():
-		opp_title_name = str(snapshot.get("ai_persona_name", "")).strip_edges()
+		opp_title_name = str(snapshot.get("opponent_name", snapshot.get("guest_name", snapshot.get("ai_persona_name", "")))).strip_edges()
 	if opp_title_name.is_empty():
 		opp_title_name = "小妹"
+	if short_opp_name == "小妹" and not opp_title_name.is_empty() and opp_title_name != "小妹":
+		short_opp_name = opp_title_name
 
 	if _match_ai_title_lbl != null:
 		_match_ai_title_lbl.text = "%s · %s" % [opp_title_name, _short_group_label(a_grp)]

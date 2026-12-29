@@ -147,6 +147,8 @@ var _s34_host_store: ProgressStore = null
 var _s34_guest_store: ProgressStore = null
 var _s34_host_gfx: GraphicsSettings = null
 var _s34_guest_gfx: GraphicsSettings = null
+var _boot_lobby_vocal_active: bool = false
+var _boot_lobby_track_id: String = ""
 
 
 func _process(_delta: float) -> bool:
@@ -170,6 +172,8 @@ func _process(_delta: float) -> bool:
 		_pending_root.graphics_settings = iso_gfx
 		_pending_root._sync_ui_scale_index_from_settings()
 		_pending_root.graphics_mgr.apply_all(iso_gfx)
+		_boot_lobby_vocal_active = _pending_root.music != null and _pending_root.music.is_lobby_vocal_active()
+		_boot_lobby_track_id = str(_pending_root.music.get_current_track_info().get("id", "")) if _pending_root.music != null else ""
 
 		var init_env: Environment = _pending_root.world_env.environment
 		_assert_true(init_env != null, "WorldEnvironment has valid Environment resource")
@@ -995,10 +999,10 @@ func _process(_delta: float) -> bool:
 				"Aiming idle nudge fires cleanly after 20s (count=%d, clip=%s)" % [_pending_root._idle_nudge_count, vm.last_played_id]
 			)
 
-			# Verify SettingsMenu Audio tab builds cleanly with all 12 controls (incl. BGM, Dynamic Hot BGM & Haptics).
+			# Verify SettingsMenu Audio tab builds cleanly with all 13 controls (incl. BGM, Dynamic Hot BGM, Lobby Vocal Theme & Haptics).
 			var audio_page: Control = smenu._tab_pages[3]
 			_assert_true(
-				audio_page.get_child_count() == 12
+				audio_page.get_child_count() == 13
 				and smenu._slider_groups.has("master_volume")
 				and smenu._slider_groups.has("sfx_volume")
 				and smenu._slider_groups.has("roll_volume")
@@ -1008,9 +1012,10 @@ func _process(_delta: float) -> bool:
 				and smenu._option_groups.has("voice_space")
 				and smenu._option_groups.has("music_enabled")
 				and smenu._option_groups.has("dynamic_hot_music")
+				and smenu._option_groups.has("lobby_theme_mode")
 				and smenu._option_groups.has("haptics_strength")
 				and smenu._option_groups.has("haptics_roll_enabled"),
-				"SettingsMenu Audio tab contains all 12 audio/voice/BGM/dynamic/haptics controls (rows=%d)" % audio_page.get_child_count()
+				"SettingsMenu Audio tab contains all 13 audio/voice/BGM/dynamic/lobby/haptics controls (rows=%d)" % audio_page.get_child_count()
 			)
 
 		# ------------------------------------------------------------------
@@ -7292,7 +7297,7 @@ func _process(_delta: float) -> bool:
 			and SettingsMenu.TAB_TITLES[4] == "手感与操控"
 			and sm35 != null
 			and sm35.get_tab_content(3) != null
-			and sm35.get_tab_content(3).get_child_count() == 12
+			and sm35.get_tab_content(3).get_child_count() == 13
 		)
 		var sm_cal_ok := false
 		if sm35 != null:
@@ -8696,6 +8701,263 @@ func _process(_delta: float) -> bool:
 			"39e Tactical comparison, 12 weakness drills, 36 glossary entries & 8 LAN quick-chat presets (tac=%s, drills=%s[%d], gloss=%s[%d], qc=%s[%d])" % [
 				str(tac_ok39), str(drills_ok39), WeaknessDrillCatalog.ARCHETYPE_ORDER.size(),
 				str(gloss_ok39), gloss_entries39.size(), str(qc_ok39), qc_presets39.size()
+			]
+		)
+
+		# ------------------------------------------------------------------
+		# 40. v1.4.1 Lobby Vocal OST Jukebox Regression Gate
+		# ------------------------------------------------------------------
+		print("--- Section 40: v1.4.1 Lobby Vocal OST Jukebox Regression Gate ---")
+		var mm40: MusicManager = _pending_root.music
+		var mc40: MenuController = _pending_root.menu_ctrl
+		var sm40: SettingsMenu = _pending_root.settings_menu
+		var gm40: GraphicsManager = _pending_root.graphics_mgr
+		var gs40: GraphicsSettings = _pending_root.graphics_settings
+
+		# 40a. Lobby vocal OGG asset loading (2/2 non-looping), zero regression on 4 lounge + 3 hot, and AppMode.MENU boot activation.
+		var lobby_all_non_loop40 := (mm40._lobby_streams.size() == 2)
+		for lst40 in mm40._lobby_streams:
+			if lst40 == null or (lst40 is AudioStreamOggVorbis and (lst40 as AudioStreamOggVorbis).loop):
+				lobby_all_non_loop40 = false
+		_assert_true(
+			mm40.loaded_lobby_track_count == 2
+			and mm40.get_expected_lobby_track_count() == 2
+			and mm40.get_missing_lobby_tracks().is_empty()
+			and mm40.loaded_track_count == 4
+			and mm40.loaded_hot_track_count == 3
+			and lobby_all_non_loop40
+			and _boot_lobby_vocal_active
+			and _boot_lobby_track_id == "lobby_jianghu",
+			"40a Lobby OST loaded 2/2 non-looping + Lounge 4 + Hot 3 zero regression + Menu boot vocal active (lobby=%d, lounge=%d, hot=%d, nonloop=%s, boot=%s/%s)" % [
+				mm40.loaded_lobby_track_count, mm40.loaded_track_count, mm40.loaded_hot_track_count,
+				str(lobby_all_non_loop40), str(_boot_lobby_vocal_active), _boot_lobby_track_id
+			]
+		)
+
+		# 40b. Menu re-entry activation, idempotency, next_lobby_track() & MenuController jukebox pill sync.
+		gs40.apply_preset("ultra")
+		gs40.set_value("music_enabled", true)
+		gs40.set_value("lobby_theme_mode", "both")
+		gm40.apply_all(gs40)
+		_pending_root.enter_main_menu()
+		var enter_vocal_ok40: bool = (
+			mm40.is_lobby_vocal_active()
+			and str(mm40.get_current_track_info().get("id", "")) == "lobby_jianghu"
+			and mc40.get_lobby_track_label_text() == "一杆惊江湖"
+		)
+		var sig40 := [0]
+		var on_trk40 := func(_info: Dictionary) -> void: sig40[0] += 1
+		mm40.track_changed.connect(on_trk40)
+		mm40.set_lobby_mode(true) # idempotent call -> 0 extra track_changed emits
+		var idemp_ok40: bool = (sig40[0] == 0)
+
+		mc40.next_lobby_track_requested.emit()
+		var skip1_ok40: bool = (
+			sig40[0] == 1
+			and mm40.is_lobby_vocal_active()
+			and str(mm40.get_current_track_info().get("id", "")) == "lobby_memphis"
+			and mc40.get_lobby_track_label_text() == "八方清台"
+			and sm40._music_track_lbl.text == mm40.get_current_track_display()
+			and _pending_root.audio.last_ui_sfx_id == "ui_tab"
+		)
+		var skip2_info40: Dictionary = mm40.next_lobby_track()
+		var skip2_ok40: bool = (
+			sig40[0] == 2
+			and str(skip2_info40.get("id", "")) == "lobby_jianghu"
+			and mc40.get_lobby_track_label_text() == "一杆惊江湖"
+		)
+		mm40.track_changed.disconnect(on_trk40)
+		_assert_true(
+			enter_vocal_ok40 and idemp_ok40 and skip1_ok40 and skip2_ok40,
+			"40b Lobby vocal activation, idempotency, next_lobby_track() & MenuController pill sync (enter=%s, idemp=%s, skip1=%s, skip2=%s, lbl=%s)" % [
+				str(enter_vocal_ok40), str(idemp_ok40), str(skip1_ok40), str(skip2_ok40), mc40.get_lobby_track_label_text()
+			]
+		)
+
+		# 40c. Gameplay mode isolation (FREE_PLAY / PVE_MATCH / NEON_RUSH / CHALLENGE / GHOST) never plays vocal themes; enter_main_menu restores vocal.
+		_pending_root.enter_free_play()
+		var fp_iso40: bool = (not mm40.is_lobby_vocal_active() and int(mm40.get_current_track_info().get("tier", -1)) == 0)
+		_pending_root.enter_main_menu()
+		var back1_ok40: bool = mm40.is_lobby_vocal_active()
+
+		_pending_root.start_tour_station("tour_1_casual")
+		var pve_iso40: bool = (not mm40.is_lobby_vocal_active())
+		_pending_root.enter_main_menu()
+		var back2_ok40: bool = mm40.is_lobby_vocal_active()
+
+		_pending_root.enter_neon_rush(4001)
+		var rush_iso40: bool = (not mm40.is_lobby_vocal_active())
+
+		_pending_root.start_challenge_stage(0, false)
+		var chal_iso40: bool = (not mm40.is_lobby_vocal_active())
+
+		_pending_root.start_ghost_run({"sub_mode": GhostChallengeMode.GhostSubMode.PRACTICE, "ball_count": 3})
+		var ghost_iso40: bool = (not mm40.is_lobby_vocal_active())
+
+		_pending_root.enter_main_menu()
+		var back3_ok40: bool = mm40.is_lobby_vocal_active()
+		_assert_true(
+			fp_iso40 and back1_ok40 and pve_iso40 and back2_ok40 and rush_iso40 and chal_iso40 and ghost_iso40 and back3_ok40,
+			"40c All gameplay modes exit lobby vocal into lounge jazz & enter_main_menu restores vocal (fp=%s, b1=%s, pve=%s, b2=%s, rush=%s, chal=%s, ghost=%s, b3=%s)" % [
+				str(fp_iso40), str(back1_ok40), str(pve_iso40), str(back2_ok40),
+				str(rush_iso40), str(chal_iso40), str(ghost_iso40), str(back3_ok40)
+			]
+		)
+
+		# 40d. GraphicsSettings.lobby_theme_mode 4-mode switching, persistence, reload, legacy default & preset == 'ultra' isolation.
+		gs40.apply_preset("ultra")
+		var modes_ok40 := true
+		gs40.set_value("lobby_theme_mode", "jianghu")
+		gm40.apply_all(gs40)
+		if gs40.preset != "ultra" or not mm40.is_lobby_vocal_active() or str(mm40.get_current_track_info().get("id", "")) != "lobby_jianghu":
+			modes_ok40 = false
+		gs40.set_value("lobby_theme_mode", "memphis")
+		gm40.apply_all(gs40)
+		if gs40.preset != "ultra" or not mm40.is_lobby_vocal_active() or str(mm40.get_current_track_info().get("id", "")) != "lobby_memphis" or mc40.get_lobby_track_label_text() != "八方清台":
+			modes_ok40 = false
+		gs40.set_value("lobby_theme_mode", "jazz")
+		gm40.apply_all(gs40)
+		var jazz_ok40: bool = (
+			gs40.preset == "ultra"
+			and not mm40.is_lobby_vocal_active()
+			and mc40.get_lobby_track_label_text() == "爵士酒廊"
+		)
+		# Clicking next_lobby_track() from 'jazz' smoothly re-activates vocal track & emits track_changed.
+		var sig_jazz40 := [0]
+		var on_j40 := func(_info: Dictionary) -> void: sig_jazz40[0] += 1
+		mm40.track_changed.connect(on_j40)
+		var from_jazz_info40: Dictionary = mm40.next_lobby_track()
+		mm40.track_changed.disconnect(on_j40)
+		var jazz_skip_ok40: bool = (
+			sig_jazz40[0] == 1
+			and mm40.is_lobby_vocal_active()
+			and str(from_jazz_info40.get("id", "")).begins_with("lobby_")
+		)
+		# Save & reload 'memphis' cleanly without polluting 'ultra' preset.
+		gs40.set_value("lobby_theme_mode", "memphis")
+		var saved40: bool = gs40.save_settings()
+		var gs40_reload := GraphicsSettings.new(TEST_GFX_PATH)
+		var reload_ok40: bool = (
+			saved40
+			and gs40_reload.lobby_theme_mode == "memphis"
+			and gs40_reload.preset == "ultra"
+		)
+		# Legacy config without lobby_theme_mode defaults cleanly to 'both' and keeps 'ultra'.
+		var gs40_legacy := GraphicsSettings.new(TEST_GFX_PATH + ".legacy")
+		gs40_legacy.delete_file()
+		gs40_legacy.from_dict({"version": 1, "preset": "ultra", "music_enabled": true})
+		var legacy_ok40: bool = (gs40_legacy.lobby_theme_mode == "both" and gs40_legacy.preset == "ultra")
+		gs40_legacy.delete_file()
+		# Reset defaults restores 'both'.
+		gs40.reset_defaults()
+		var reset_ok40: bool = (gs40.lobby_theme_mode == "both")
+		gm40.apply_all(gs40)
+		var opt_btns40: Array = sm40._option_groups.get("lobby_theme_mode", [])
+		_assert_true(
+			modes_ok40 and jazz_ok40 and jazz_skip_ok40 and reload_ok40 and legacy_ok40 and reset_ok40 and opt_btns40.size() == 4,
+			"40d lobby_theme_mode 4 modes, save/reload, legacy fallback, reset & preset=='ultra' isolation (modes=%s, jazz=%s, jskip=%s, reload=%s, leg=%s, rst=%s, btns=%d)" % [
+				str(modes_ok40), str(jazz_ok40), str(jazz_skip_ok40), str(reload_ok40),
+				str(legacy_ok40), str(reset_ok40), opt_btns40.size()
+			]
+		)
+
+		# 40e. Zero-Tofu & Zero-Emoji audit across all new v1.4.1 Lobby Jukebox strings.
+		var s40_missing := 0
+		var s40_emojis := 0
+		var s40_samples: Array[String] = []
+		var s40_texts: Array[String] = [
+			"大厅人声主题曲",
+			"主菜单播放原创人声主题曲，进入对局自动平滑切回纯音乐爵士",
+			"双曲轮播",
+			"一杆惊江湖",
+			"八方清台",
+			"仅纯爵士",
+			"爵士酒廊",
+			"切歌",
+		]
+		for lt40 in MusicManager.LOBBY_TRACKS:
+			s40_texts.append(str((lt40 as Dictionary).get("title_cn", "")))
+			s40_texts.append(str((lt40 as Dictionary).get("short_cn", "")))
+		for t40 in s40_texts:
+			for mc_c40 in UiFont.find_missing_chars(t40):
+				s40_missing += 1
+				if s40_samples.size() < 8:
+					s40_samples.append(str(mc_c40))
+			s40_emojis += _count_disallowed_emojis(t40)
+		_assert_true(
+			s40_missing == 0 and s40_emojis == 0,
+			"40e All v1.4.1 Lobby Jukebox UI & track strings have 0 missing glyphs & 0 emojis (miss=%d, emj=%d, samp=%s)" % [
+				s40_missing, s40_emojis, ",".join(s40_samples)
+			]
+		)
+
+		# 40f. Tour opponent dynamic naming (no hardcoded "小妹" leaks) & immediate voice preemption on miss.
+		_pending_root.start_tour_station("tour_1_casual")
+		var match40f: MatchMode = _pending_root.match_mode
+		var snap40 := match40f.get_match_snapshot()
+		var tour_name_ok: bool = (
+			match40f.guest_name == "阿强"
+			and str(snap40.get("opponent_name", "")) == "阿强"
+			and match40f._side_label(MatchMode.Side.AI) == "阿强"
+		)
+		var lose_snap40 := snap40.duplicate(true)
+		lose_snap40["winner_side"] = MatchMode.Side.AI
+		lose_snap40["win_reason"] = "阿强稳稳收掉黑八，拿下本局！"
+		_pending_root.menu_ctrl.show_match_result(lose_snap40, _pending_root.progress_store.get_pve_stats())
+		var mres_hdr_ok: bool = (_pending_root.menu_ctrl._mres_right_hdr_lbl.text == "阿强")
+		var mres_title_txt: String = _pending_root.menu_ctrl._mres_title_lbl.text
+		var mres_title_ok: bool = (mres_title_txt.contains("阿强") and not mres_title_txt.contains("小妹"))
+		var vm40: VoiceManager = _pending_root.voice
+		vm40.stop_voice(0.0)
+		vm40._voice_queue.clear()
+		vm40._voice_queue.append("tour_1_huangmao:t1_pot_1")
+		var miss_info40 := vm40.play_opponent_event("tour_1_huangmao", "ai_miss", false)
+		var preempt_ok40: bool = (
+			bool(miss_info40.get("played", false))
+			and vm40.get_queue_size() == 0
+			and vm40.last_played_id.begins_with("tour_1_huangmao:t1_miss_")
+		)
+		vm40._voice_queue.clear()
+		vm40._voice_queue.append("tour_1_huangmao:t1_pot_1")
+		var pot_info40 := vm40.play_opponent_event("tour_1_huangmao", "ai_pot", true)
+		var no_stack_ok40: bool = (
+			bool(pot_info40.get("played", false))
+			and vm40.get_queue_size() == 0
+		)
+		# Verify exact miss-moment timing helper (jaw miss cuts right at bounce; legal pot & 8-ball never trigger early miss).
+		match40f.is_break_shot = false
+		_pending_root._ai_plan = {"shot_intent": "direct_pot"}
+		var jaw_miss_t40: float = _pending_root._compute_ai_early_miss_time({
+			"duration": 2.8,
+			"potted_balls": [],
+			"events": [
+				{"type": "ball_ball", "ball_a": 0, "ball_b": 3, "time": 0.35},
+				{"type": "ball_jaw", "ball_a": 3, "time": 0.80},
+			],
+		})
+		var pot_no_miss_t40: float = _pending_root._compute_ai_early_miss_time({
+			"duration": 2.2,
+			"potted_balls": [3],
+			"events": [
+				{"type": "ball_ball", "ball_a": 0, "ball_b": 3, "time": 0.35},
+				{"type": "ball_pocketed", "ball_a": 3, "time": 0.82},
+			],
+		})
+		var eight_no_miss_t40: float = _pending_root._compute_ai_early_miss_time({
+			"duration": 2.0,
+			"potted_balls": [8],
+			"events": [],
+		})
+		var early_miss_ok40: bool = (
+			absf(jaw_miss_t40 - 0.92) < 0.02
+			and pot_no_miss_t40 < 0.0
+			and eight_no_miss_t40 < 0.0
+		)
+		_pending_root.enter_main_menu()
+		_assert_true(
+			tour_name_ok and mres_hdr_ok and mres_title_ok and preempt_ok40 and no_stack_ok40 and early_miss_ok40,
+			"40f Tour opponent dynamic naming (no XiaoMei leak), immediate miss voice preemption & exact miss-moment trigger (name=%s, hdr=%s, title='%s', preempt=%s, nostack=%s, early_t=%.2f)" % [
+				str(tour_name_ok), str(mres_hdr_ok), mres_title_txt, str(preempt_ok40), str(no_stack_ok40), jaw_miss_t40
 			]
 		)
 
