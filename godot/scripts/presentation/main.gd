@@ -243,6 +243,9 @@ var _best_shot_replay_hold_timer: float = -1.0
 
 # Equipment workshop & mode isolation state.
 var equipment_modal: EquipmentModal = null
+var cue_rack_showroom: CueRackShowroomModal = null
+var _cue_rack_caller: String = ""
+var _cue_rack_just_confirmed: bool = false
 var _active_table_id: String = EquipmentCatalog.DEFAULT_TABLE_ID
 var _active_cue_id: String = EquipmentCatalog.DEFAULT_CUE_ID
 var _active_tip_id: String = EquipmentCatalog.DEFAULT_TIP_ID
@@ -330,7 +333,14 @@ func _ready() -> void:
 	equipment_modal.name = "EquipmentModal"
 	add_child(equipment_modal)
 	equipment_modal.equipment_applied.connect(_on_equipment_applied)
+	equipment_modal.open_cue_rack_requested.connect(_on_equipment_open_cue_rack)
 	equipment_modal.closed.connect(_on_equipment_closed)
+
+	cue_rack_showroom = CueRackShowroomModal.new()
+	cue_rack_showroom.name = "CueRackShowroomModal"
+	add_child(cue_rack_showroom)
+	cue_rack_showroom.loadout_confirmed.connect(_on_cue_rack_loadout_confirmed)
+	cue_rack_showroom.closed.connect(_on_cue_rack_closed)
 
 	tour_select_modal = TourSelectModal.new()
 	tour_select_modal.name = "TourSelectModal"
@@ -344,6 +354,7 @@ func _ready() -> void:
 	add_child(pre_match_modal)
 	pre_match_modal.match_confirmed.connect(_launch_from_pre_match)
 	pre_match_modal.practice_table_requested.connect(_start_warmup_free_play)
+	pre_match_modal.open_cue_rack_requested.connect(_on_pre_match_open_cue_rack)
 	pre_match_modal.closed.connect(_on_secondary_modal_closed)
 
 	profile_modal = ProfileModal.new()
@@ -612,6 +623,15 @@ func _play_ui_open_fx() -> void:
 		haptics.pulse_ui_tab()
 
 
+func _play_ui_confirm_fx() -> void:
+	if not _boot_completed:
+		return
+	if audio != null:
+		audio.play_ui_confirm()
+	if haptics != null:
+		haptics.pulse_ui_confirm()
+
+
 func _play_ui_match_start_fx() -> void:
 	if not _boot_completed:
 		return
@@ -678,6 +698,7 @@ func _is_any_modal_open() -> bool:
 		or (glossary_modal != null and glossary_modal.is_open())
 		or (crash_modal != null and crash_modal.is_open())
 		or (lan_lobby != null and lan_lobby.is_open())
+		or (cue_rack_showroom != null and cue_rack_showroom.is_open())
 		or (equipment_modal != null and equipment_modal.is_open())
 		or (tour_select_modal != null and tour_select_modal.is_open())
 		or (pre_match_modal != null and pre_match_modal.is_open())
@@ -1153,6 +1174,70 @@ func close_equipment_modal() -> void:
 		equipment_modal.close_modal()
 
 
+func open_cue_rack_showroom(
+	cue_id: String,
+	tip_id: String,
+	locked: bool = false,
+	lock_reason: String = "",
+	context_label: String = "",
+	caller: String = "direct"
+) -> void:
+	if cue_rack_showroom == null:
+		return
+	_set_peek_crouch(false)
+	_lmb_dragging = false
+	_rmb_dragging = false
+	if input_router != null:
+		input_router.reset_transient_state()
+	_cue_rack_caller = caller
+	_cue_rack_just_confirmed = false
+	cue_rack_showroom.open_showroom(cue_id, tip_id, locked, lock_reason, context_label)
+	_play_ui_open_fx()
+	_sync_mobile_and_input_state()
+
+
+func _on_pre_match_open_cue_rack(
+	cue_id: String,
+	tip_id: String,
+	locked: bool,
+	lock_reason: String,
+	context_label: String
+) -> void:
+	open_cue_rack_showroom(cue_id, tip_id, locked, lock_reason, context_label, "pre_match")
+
+
+func _on_equipment_open_cue_rack(
+	cue_id: String,
+	tip_id: String,
+	locked: bool,
+	lock_reason: String,
+	context_label: String
+) -> void:
+	open_cue_rack_showroom(cue_id, tip_id, locked, lock_reason, context_label, "equipment")
+
+
+func _on_cue_rack_loadout_confirmed(cue_id: String, tip_id: String) -> void:
+	_cue_rack_just_confirmed = true
+	_play_ui_confirm_fx()
+	var caller := _cue_rack_caller
+	_cue_rack_caller = ""
+	if caller == "pre_match" and pre_match_modal != null:
+		pre_match_modal.apply_cue_tip_selection(cue_id, tip_id)
+	elif caller == "equipment" and equipment_modal != null:
+		equipment_modal.apply_cue_tip_selection(cue_id, tip_id)
+	else:
+		_on_equipment_applied(_active_table_id, cue_id, tip_id)
+	_sync_mobile_and_input_state()
+
+
+func _on_cue_rack_closed() -> void:
+	if not _suppress_modal_close_sfx and not _cue_rack_just_confirmed:
+		_play_ui_back_fx()
+	_cue_rack_just_confirmed = false
+	_cue_rack_caller = ""
+	_sync_mobile_and_input_state()
+
+
 func _on_equipment_applied(table_id: String, cue_id: String, tip_id: String) -> void:
 	if app_mode == AppMode.CHALLENGE:
 		hud.show_banner("单球教学学院锁定标准赛台与标准赛杆", Color(1.0, 0.78, 0.34), 1.8)
@@ -1449,6 +1534,8 @@ func _update_opponent_portrait_frame() -> void:
 func _close_progression_modals() -> void:
 	var prev_sup := _suppress_modal_close_sfx
 	_suppress_modal_close_sfx = true
+	if cue_rack_showroom != null and cue_rack_showroom.is_open():
+		cue_rack_showroom.close_showroom()
 	if pre_match_modal != null and pre_match_modal.is_open():
 		pre_match_modal.close_modal()
 	if tour_select_modal != null and tour_select_modal.is_open():
@@ -4689,6 +4776,7 @@ func toggle_settings_menu() -> void:
 	if (
 		_best_shot_replay_active
 		or (lan_lobby != null and lan_lobby.is_open())
+		or (cue_rack_showroom != null and cue_rack_showroom.is_open())
 		or (equipment_modal != null and equipment_modal.is_open())
 		or (tour_select_modal != null and tour_select_modal.is_open())
 		or (pre_match_modal != null and pre_match_modal.is_open())
@@ -8213,7 +8301,9 @@ func _on_hud_action(action: String) -> void:
 		"stop_best_shot_replay":
 			stop_best_shot_replay()
 		"close_settings":
-			if pre_match_modal != null and pre_match_modal.is_open():
+			if cue_rack_showroom != null and cue_rack_showroom.is_open():
+				cue_rack_showroom.close_showroom()
+			elif pre_match_modal != null and pre_match_modal.is_open():
 				pre_match_modal.close_modal()
 			elif ghost_select_modal != null and ghost_select_modal.is_open():
 				ghost_select_modal.close_modal()
@@ -9465,6 +9555,8 @@ func _enforce_vr_2d_hidden() -> void:
 		settings_menu.visible = false
 	if equipment_modal != null:
 		equipment_modal.visible = false
+	if cue_rack_showroom != null:
+		cue_rack_showroom.visible = false
 	if tour_select_modal != null:
 		tour_select_modal.visible = false
 	if pre_match_modal != null:

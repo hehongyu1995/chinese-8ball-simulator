@@ -8961,6 +8961,137 @@ func _process(_delta: float) -> bool:
 			]
 		)
 
+		print("--- Section 41: v1.4.2 3D Cue Rack Showroom & Mobile PreMatch/Equipment Bus Gate ---")
+
+		# 41a. CueRackShowroomModal mounted at layer 35, closed SubViewport UPDATE_DISABLED -> open UPDATE_ALWAYS, 0 shadow lights, 0 GPUParticles3D.
+		var rack41: CueRackShowroomModal = _pending_root.cue_rack_showroom
+		var rack_mounted41: bool = (rack41 != null and rack41.layer == 35 and not rack41.is_open())
+		var rack_vp41: SubViewport = rack41.find_child("CueRackSubViewport", true, false) as SubViewport
+		if rack_vp41 == null and rack41 != null:
+			var vp_stack41: Array[Node] = [rack41]
+			while not vp_stack41.is_empty():
+				var cur_n: Node = vp_stack41.pop_back()
+				if cur_n is SubViewport:
+					rack_vp41 = cur_n as SubViewport
+					break
+				for ch_n in cur_n.get_children():
+					vp_stack41.append(ch_n)
+		var closed_disabled41: bool = (rack_vp41 != null and rack_vp41.render_target_update_mode == SubViewport.UPDATE_DISABLED)
+		var rack_shadow_lights41 := 0
+		var rack_shadow_meshes41 := 0
+		var rack_gpu_p41 := 0
+		if rack41 != null:
+			var scan41: Array[Node] = [rack41]
+			while not scan41.is_empty():
+				var nd: Node = scan41.pop_back()
+				if nd is Light3D and (nd as Light3D).shadow_enabled:
+					rack_shadow_lights41 += 1
+				elif nd is MeshInstance3D and (nd as MeshInstance3D).cast_shadow != GeometryInstance3D.SHADOW_CASTING_SETTING_OFF:
+					rack_shadow_meshes41 += 1
+				elif nd is GPUParticles3D:
+					rack_gpu_p41 += 1
+				for ch in nd.get_children():
+					scan41.append(ch)
+		_assert_true(
+			rack_mounted41 and closed_disabled41 and rack_shadow_lights41 == 0 and rack_shadow_meshes41 == 0 and rack_gpu_p41 == 0,
+			"41a CueRackShowroomModal layer=35, closed UPDATE_DISABLED, 0 shadow lights, 0 shadow meshes, 0 GPUParticles3D (mnt=%s, dis=%s, sl=%d, sm=%d, gpu=%d)" % [
+				str(rack_mounted41), str(closed_disabled41), rack_shadow_lights41, rack_shadow_meshes41, rack_gpu_p41
+			]
+		)
+
+		# 41b. End-to-end PreMatchModal -> open_cue_rack_requested -> CueRackShowroomModal inspect/select -> loadout_confirmed -> PreMatchModal synced.
+		_pending_root.open_pre_match_for_tour("tour_2_xingpai")
+		var pm41: PreMatchModal = _pending_root.pre_match_modal
+		pm41.open_cue_rack_requested.emit("maple_classic", "tip_medium", false, "", "战前出战选杆")
+		var open_active41: bool = (
+			rack41.is_open()
+			and _pending_root._is_any_modal_open()
+			and rack_vp41 != null
+			and rack_vp41.render_target_update_mode == SubViewport.UPDATE_ALWAYS
+		)
+		rack41.select_cue("carbon_ld")
+		rack41.select_tip("tip_soft")
+		rack41.set_inspect_mode(true, "tip")
+		rack41.set_inspect_zoom(1.45)
+		rack41.rotate_inspect(0.5, 0.2)
+		var inspect_ok41: bool = (
+			rack41.is_inspect_mode()
+			and rack41.get_inspect_part() == "tip"
+			and absf(rack41.get_inspect_zoom() - 1.45) < 0.05
+		)
+		rack41.loadout_confirmed.emit("carbon_ld", "tip_soft")
+		rack41.close_showroom()
+		var pm_lo41 := pm41.get_current_loadout()
+		var pm_synced41: bool = (
+			str(pm_lo41.get("cue_id", "")) == "carbon_ld"
+			and str(pm_lo41.get("tip_id", "")) == "tip_soft"
+			and not rack41.is_open()
+			and rack_vp41 != null
+			and rack_vp41.render_target_update_mode == SubViewport.UPDATE_DISABLED
+		)
+		pm41.close_modal()
+		_assert_true(
+			open_active41 and inspect_ok41 and pm_synced41,
+			"41b PreMatchModal <-> CueRackShowroomModal end-to-end open/inspect/confirm sync & auto-disable on close (open=%s, insp=%s, sync=%s)" % [
+				str(open_active41), str(inspect_ok41), str(pm_synced41)
+			]
+		)
+
+		# 41c. End-to-end EquipmentModal <-> CueRackShowroomModal sync + ESC closes showroom before EquipmentModal.
+		_pending_root.open_equipment_modal()
+		var eq41: EquipmentModal = _pending_root.equipment_modal
+		eq41.open_cue_rack_requested.emit("maple_classic", "tip_medium", false, "", "器材工坊 · 3D 球杆架")
+		var eq_rack_open41: bool = rack41.is_open()
+		rack41.select_cue("heavy_power")
+		rack41.select_tip("tip_hard")
+		rack41.loadout_confirmed.emit("heavy_power", "tip_hard")
+		rack41.close_showroom()
+		var eq_sel41 := eq41.get_selected_equipment()
+		var eq_synced41: bool = (
+			str(eq_sel41.get("cue_id", "")) == "heavy_power"
+			and str(eq_sel41.get("tip_id", "")) == "tip_hard"
+		)
+		# Verify ESC/close_settings closes showroom first while keeping EquipmentModal open.
+		eq41.open_cue_rack_requested.emit("heavy_power", "tip_hard", false, "", "器材工坊 · 3D 球杆架")
+		_pending_root._on_hud_action("close_settings")
+		var esc_layer_ok41: bool = (not rack41.is_open() and eq41.is_open())
+		eq41.close_modal()
+		_assert_true(
+			eq_rack_open41 and eq_synced41 and esc_layer_ok41,
+			"41c EquipmentModal <-> CueRackShowroomModal sync & layered ESC close order (open=%s, sync=%s, esc=%s)" % [
+				str(eq_rack_open41), str(eq_synced41), str(esc_layer_ok41)
+			]
+		)
+
+		# 41d. Zero-Tofu & Zero-Emoji audit across CueRackShowroomModal + updated PreMatchModal + EquipmentModal + full-tree GPUParticles3D == 0.
+		var s41_missing := 0
+		var s41_emojis := 0
+		var s41_samples: Array[String] = []
+		var s41_pool: Array[String] = []
+		s41_pool.append_array(CueRackShowroomModal.get_all_static_ui_strings())
+		s41_pool.append_array(PreMatchModal.get_all_static_ui_strings())
+		s41_pool.append_array(EquipmentModal.get_all_static_ui_strings())
+		for t41 in s41_pool:
+			for ch41 in UiFont.find_missing_chars(t41):
+				s41_missing += 1
+				if s41_samples.size() < 8:
+					s41_samples.append(str(ch41))
+			s41_emojis += _count_disallowed_emojis(t41)
+		var tree_gpu41 := 0
+		var tscan41: Array[Node] = [_pending_root]
+		while not tscan41.is_empty():
+			var tn: Node = tscan41.pop_back()
+			if tn is GPUParticles3D:
+				tree_gpu41 += 1
+			for ch in tn.get_children():
+				tscan41.append(ch)
+		_assert_true(
+			s41_missing == 0 and s41_emojis == 0 and tree_gpu41 == 0,
+			"41d v1.4.2 CueRack/PreMatch/Equipment Zero-Tofu (miss=%d, samp=%s), Zero-Emoji (emj=%d) & full-tree GPUParticles3D == 0 (gpu=%d)" % [
+				s41_missing, ",".join(s41_samples), s41_emojis, tree_gpu41
+			]
+		)
+
 		# Clean up isolated test settings file.
 		if _test_gset != null:
 			_test_gset.delete_file()

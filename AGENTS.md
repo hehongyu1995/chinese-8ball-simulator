@@ -17,7 +17,7 @@
   - **物理内核**：独立零依赖 **C++20 事件驱动连续碰撞物理引擎**（`core/`，详见 [docs/PHYSICS_SPEC.md](docs/PHYSICS_SPEC.md)）
   - **跨语言桥接**：原生 **GDExtension C ABI**（`gdext/`，不依赖臃肿第三方绑定，编译生成 `.dylib` 与 Android `.so`）
 - **当前版本与 Git 状态**：
-  - Git `main` 分支里程碑 Tag：`v1.0-pc-complete`（`b2ff348`）→ `v1.1.3-mobile-pve-vr`（`0605079`）→ `v1.2.1-lan-pvp` → `v1.3.0-feel-equipment`（`2ff8cc4`）→ `v1.3.1-tour-ghost-lan4`（`ff1aa93`）→ `v1.3.2-feel-dramatic`（`d6dee3d`）→ `v1.3.3-playtest-polish`（`192a068`）→ `v1.3.5-tour-opponents`（`a45a538`）→ `v1.4.0-neon-street`（`82bdf2e`）→ **`v1.4.1-lobby-ost`**（当前最新）：
+  - Git `main` 分支里程碑 Tag：`v1.0-pc-complete`（`b2ff348`）→ `v1.1.3-mobile-pve-vr`（`0605079`）→ `v1.2.1-lan-pvp` → `v1.3.0-feel-equipment`（`2ff8cc4`）→ `v1.3.1-tour-ghost-lan4`（`ff1aa93`）→ `v1.3.2-feel-dramatic`（`d6dee3d`）→ `v1.3.3-playtest-polish`（`192a068`）→ `v1.3.5-tour-opponents`（`a45a538`）→ `v1.4.0-neon-street`（`82bdf2e`）→ `v1.4.1-lobby-ost`（`f5433ab`）→ **`v1.4.2-cue-rack-3d`**（当前最新）：
     - `v1.0.1 ~ v1.0.2`：Android arm64 移植、触控中间层 `InputRouter` + `MobileControls`、崩溃诊断 `CrashDiag` + 原生信号崩溃记录器（`gdext/src/android_crash_logger.hpp`）+ 修复 Godot 4.7 WAV `loop_end` 越界 SIGSEGV。
     - `v1.0.3 ~ v1.0.4`：初始爵士 BGM + 移动端 GPU/CPU 60 FPS 深度优化（全 `CPUParticles3D`、阴影裁剪、打包 16 球接触 AO、2K 屏分辨率归一化、碰撞音效限流）。
     - `v1.0.5 ~ v1.0.6`：3D 陪练助教（`CoachAvatarController`，42K 三角面、`23` 骨骼、视线自动避让、ETC2/BPTC 贴图压缩）+ 修复 `TableReflectionProbe` 绿光溢出问题。
@@ -54,10 +54,13 @@
     - **`v1.4.1-lobby-ost`（首页原创男女对唱中文主题曲唱片机 + 踢馆实战打磨）**：
       - **2 首 `Lyria 4` D 小调完整版原声中文说唱主题曲**：《一杆惊江湖》（国风江湖说唱 × 冷艳侠女女声 `2:44`，`bgm_lobby_01_jianghu.ogg`）与《八方清台》（岭南孟菲斯说唱 × 慵懒御姐女声 `2:45`，`bgm_lobby_02_memphis.ogg`），全部经全程盲听零错字验收，`-16.2 LUFS` 44.1kHz 立体声 OGG；
       - **大厅唱片机无缝同调切换**：`MusicManager` 新增 `LOBBY_TRACKS` 与 `set_lobby_mode / next_lobby_track / set_lobby_theme_mode`，主菜单默认双曲轮播（移动端右上角霓虹唱片切歌条一键切歌），进入任意对局 `1.2s` 同调无缝淡切回局内爵士/火热动态配乐（绝不干扰 184 条语音）；`SettingsMenu` 新增 4 档开关（`双曲轮播 / 一杆惊江湖 / 八方清台 / 仅纯爵士`，不污染画质 `preset`）；
-      - **踢馆真机体验修复**：`VoiceManager` 与 `main.gd` 修复 AI 连杆/失误语音排队滞后（新杆出杆即刻打断上一杆残留语音、失误/新反应毫秒抢占不堆队）；`MatchMode` / `MenuController` / `HudController` 全面动态透传 5 位踢馆对手真实姓名（彻底根除踢馆横幅与结算界面残留「小妹」文案）。
+      - **踢馆真机体验修复**：`VoiceManager` 与 `main.gd` 修复 AI 连杆/失误语音排队滞后（新杆出杆/没打进瞬间立即 `45ms` 打断残留吹牛语音、对手语音零堆队）；`MatchMode` / `MenuController` / `HudController` 全面动态透传 5 位踢馆对手真实姓名（彻底根除踢馆横幅与结算界面残留「小妹」文案）。
+    - **`v1.4.2-cue-rack-3d`（全屏实时 3D 球杆架陈列室 + 移动端大字号战前/器材界面重制）**：
+      - **全屏 3D 实木球杆架陈列室（`CueRackShowroomModal`，`layer=35`）**：独立 `SubViewport`（关闭 `UPDATE_DISABLED`、0 阴影光、0 `GPUParticles3D`、全部 Mesh 关阴影），奢华实木/黑金球杆架陈列全部 4 支 32 环面真实贴图 + 多层压制弧面巧克皮头 3D 球杆；全景支持 3D 投影属性铭牌、点击出架自转与实时切换软/中/硬皮头；二次点击或一键进入 **360° 放大检视模式**（`皮头与先角 / 前节材质 / 中轮接牙 / 全杆握把` 4 大微距特写 + 单指 360° 拖拽 + 双指捏合/按钮 `0.55x–1.90x` 缩放）；
+      - **移动端战前页与器材工坊彻底升级（macOS 桌面端零改动）**：`PreMatchModal` 移动端移除拥挤内联 4 杆网格、全面升档 `15–30px` 大字号并改为横向 3D 圆柱质感球杆展示条 + 一键直达「3D 球杆架选杆」；`EquipmentModal` 移动端全面大字号升档、彻底淘汰平面 UV 拼贴方块改为立体圆柱球杆预览窗，并内置直达 3D 球杆架陈列室横幅入口。
     - `1.0.0-vr`（实验性 Meta Quest 2 VR OpenXR 端口，当前搁置保留）：严格隔离于 `godot/scripts/vr/` 与 `godot/openxr_action_map.tres`，实机验证 Quest 2 90 Hz。
-  - **最新已签名导出的安卓包**（**158 项 C++ 单测 + 40 项 Godot 冒烟测试 + 9 套专项单测全部 `0 failure(s)`**）：
-    - 手机端 `[preset.0]` `"Android"`：`dist/Chinese8Ball-arm64-1.4.1.apk`（`com.chinese8ball.simulator`，`versionCode=26`，`versionName="1.4.1"`，非 Gradle 快速导出，5 项权限齐全：`INTERNET` / `ACCESS_NETWORK_STATE` / `ACCESS_WIFI_STATE` / `CHANGE_WIFI_MULTICAST_STATE` / `VIBRATE`）。
+  - **最新已签名导出的安卓包**（**158 项 C++ 单测 + 41 项 Godot 冒烟测试 + 10 套专项单测全部 `0 failure(s)`**）：
+    - 手机端 `[preset.0]` `"Android"`：`dist/Chinese8Ball-arm64-1.4.2.apk`（`com.chinese8ball.simulator`，`versionCode=27`，`versionName="1.4.2"`，非 Gradle 快速导出，5 项权限齐全：`INTERNET` / `ACCESS_NETWORK_STATE` / `ACCESS_WIFI_STATE` / `CHANGE_WIFI_MULTICAST_STATE` / `VIBRATE`）。
     - 实验 VR 端 `[preset.1]` `"Android Quest VR"`：`dist/Chinese8Ball-QuestVR-arm64.apk`（`109.6 MiB`，`com.chinese8ball.simulator.vr`，`versionCode=1`，`versionName="1.0.0-vr"`，`custom_features="quest_vr"`，Gradle 构建 + `GodotVR/godot_openxr_vendors` `5.2.1-stable`）。
 
 ---
