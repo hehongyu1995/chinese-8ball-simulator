@@ -6,7 +6,7 @@
 
 ## 1. 项目概览与当前里程碑快照
 
-- **项目路径**：`/Users/hehongyu/.t3/projects/game-dev`
+- **项目路径**：仓库根目录（本机示例：`~/.t3/projects/game-dev`）
 - **项目目标**：高拟真 **中式八球（Chinese 8-Ball）** 3D 物理模拟器 + 15 关单球教学学院 + 自由练球 + **5 站球房踢馆 & PVE 抢局 AI 对战** + **幽灵清台（认证 / 本地每日双轨 / 练习）** + **LAN v4 抢局局域网联机对战** + 4 球台 × 4 球杆 × 3 皮头真实物理器材系统 + 3D 陪练助教 + 地平线式连杆爽感、Android 线性马达触感与动态原创配乐（含搁置保留的实验性 Meta Quest 2 VR 端口）。
 - **目标平台**：
   - **桌面端**：macOS（Apple M4, Metal 4.0 Forward+, 4K 屏友好 UI 缩放）
@@ -191,20 +191,19 @@ godot --path godot --rendering-method mobile --windowed --resolution 1600x720 --
    - `unzip -l dist/Chinese8Ball-arm64-<ver>.apk`（核验 `.oggvorbisstr` 数量、`libbilliards_gdext.android.arm64.so` 与 `NotoSansSC-Medium.otf`）。
 
 ### 6.2 分发方式 A：Google Drive（首选 · 官方 `gdrive` CLI）
-- 当前 T3 Code 环境已绑定官方 `gdrive` CLI（`hehongyu1995@gmail.com`，token 支持自动续期；若新环境报 `Not logged in`，按 `~/.gemini/config/plugins/gdrive/skills/gdrive/SKILL.md` 启动 `gdrive auth login`，支持手机远程复制 `127.0.0.1` 回调链接粘贴完成授权）。
+- 当前 T3 Code 环境可绑定官方 `gdrive` CLI（个人 Google 账号，token 支持自动续期；若新环境报 `Not logged in`，按 `~/.gemini/config/plugins/gdrive/skills/gdrive/SKILL.md` 启动 `gdrive auth login`，支持手机远程复制 `127.0.0.1` 回调链接粘贴完成授权）。
 - **网盘目标文件夹**：`Chinese8Ball-APK`
-  - Folder ID：`1swyOcjN70TSNo6enUqRI2_gj4bYHn2s3`
-  - 链接：`https://drive.google.com/drive/folders/1swyOcjN70TSNo6enUqRI2_gj4bYHn2s3`
+  - Folder ID：`<GDRIVE_FOLDER_ID>`（实际 ID 建议放在本地 `.env` 或私有 `~/.agent-hub/`，勿提交至公开仓库）
 - **关键避坑（务必带上个人 GCP 配额项目！）**：
-  - 不带 `--quota_project_id` 时，`gdrive` 默认使用 Antigravity 公共项目 `1071006060591`（全局 12,000 req/min），上传 70MB+ APK 高峰期极易触发 `403 RATE_LIMIT_EXCEEDED`。
-  - 必须显式指定用户的个人 GCP 项目 ID **`tidal-beacon-467207-v7`**（项目编号 `923871383116`，需确保已在 GCP 控制台开启免费的 Google Drive API）：
+  - 不带 `--quota_project_id` 时，`gdrive` 默认使用共享公共配额项目，上传 70MB+ APK 高峰期极易触发 `403 RATE_LIMIT_EXCEEDED`。
+  - 必须显式指定个人 GCP 配额项目 ID `<GCP_QUOTA_PROJECT_ID>`（需确保已在 GCP 控制台开启免费的 Google Drive API；具体项目 ID 保存在本机 `.env` / 私有配置中）：
     ```bash
     OUT=$(gdrive mutate upload dist/Chinese8Ball-arm64-<ver>.apk \
-      --parent 1swyOcjN70TSNo6enUqRI2_gj4bYHn2s3 \
+      --parent "${GDRIVE_FOLDER_ID}" \
       --mime-type application/vnd.android.package-archive \
-      --quota_project_id tidal-beacon-467207-v7)
+      --quota_project_id "${GCP_QUOTA_PROJECT_ID}")
     # 提取返回文本里的 "ID: <FILE_ID>" 后获取私有访问链接：
-    gdrive readonly url <FILE_ID> --quota_project_id tidal-beacon-467207-v7
+    gdrive readonly url <FILE_ID> --quota_project_id "${GCP_QUOTA_PROJECT_ID}"
     ```
   - **注意**：若报 `dial tcp ...:443: i/o timeout`，通常是 Mac mini 代理/VPN 节点暂时掉线，告知用户检查网络即可；**不要**擅自执行 `gdrive mutate share --type anyone` 公开分享，除非用户明确要求。
 
